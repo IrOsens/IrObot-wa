@@ -155,7 +155,7 @@ View-once/media:
 Sticker:
 
 - `,s` memakai kualitas maksimum secara default dan membuat canvas 512x512 dengan padding transparan.
-- Gunakan `q=0.00001-100` (boleh desimal) untuk memilih kualitas, contoh `,s q=80`, `,s Judul,Author q=80`, atau `,s q=0.3` untuk stiker super pecah (`q=0.001` tinggal kotak besar, `q=0.00001` satu warna). Di bawah `q=50` audio stiker beraudio ikut turun kualitasnya.
+- Gunakan `q=1-99` untuk menurunkan bitrate gambar/video stiker (resolusi tetap 512), contoh `,s q=80` atau `,s Judul,Author q=80`. `q=99` hampir bersih, `q=1` hancur total. Tanpa `q` = kualitas penuh. Audio stiker beraudio tidak ikut diturunkan.
 - Stiker dari link TikTok/IG/YouTube otomatis membuang frame hitam (letterbox) di sekitar video.
 - `,smeme -up <teks atas> -bottom <teks bawah>` membuat meme dengan teks atas dan bawah sekaligus; `,smeme up <teks>` / `,smeme down <teks>` tetap didukung.
 - Judul stiker default `:3` (`sticker.defaultTitle`); judul yang ditulis manual lewat `,s Judul,Author` tetap dipakai. `,stext` memakai teks yang diketik.

@@ -115,19 +115,30 @@ export async function makeSticker(media, { author, title, tools, quality = 100, 
 }
 
 async function renderStaticStickerWebp(media, outPath, preset) {
-  const size = preset.pixelSize || preset.canvas;
   let image = sharp(media.path, { animated: false })
-    .resize(size, size, { fit: 'contain', background: TRANSPARENT });
-  if (preset.pixelSize) {
-    // Ultra-low quality: shrink hard, then blow the blocks back up so WhatsApp still gets a full sticker.
-    const small = await image.png().toBuffer();
-    image = sharp(small).resize(preset.canvas, preset.canvas, { kernel: 'nearest' });
-  }
+    .resize(preset.canvas, preset.canvas, { fit: 'contain', background: TRANSPARENT });
+  if (preset.jpegQuality) image = await crushBitrate(image, preset.jpegQuality);
   await image
     .webp(preset.lossless
       ? { lossless: true, effort: 6 }
-      : { quality: preset.quality, alphaQuality: preset.pixelSize ? 50 : 100, effort: 6 })
+      : { quality: preset.quality, alphaQuality: 100, effort: 6 })
     .toFile(outPath);
+}
+
+// Low q = low bitrate, not fewer pixels: the colour channels go through a JPEG at that quality
+// (q=1 leaves flat 8x8 blocks and smeared colour) while the alpha channel stays sharp.
+async function crushBitrate(image, jpegQuality) {
+  const { data, info } = await image.ensureAlpha().raw().toBuffer({ resolveWithObject: true });
+  const raw = { width: info.width, height: info.height, channels: 4 };
+  const alpha = await sharp(data, { raw }).extractChannel(3).raw().toBuffer();
+  // The very bottom gets re-compressed a few times (generation loss) so q=1 is truly wrecked.
+  const passes = jpegQuality <= 3 ? 3 : jpegQuality <= 10 ? 2 : 1;
+  let jpeg = await sharp(data, { raw }).removeAlpha()
+    .jpeg({ quality: jpegQuality, chromaSubsampling: '4:2:0' }).toBuffer();
+  for (let pass = 1; pass < passes; pass += 1) {
+    jpeg = await sharp(jpeg).jpeg({ quality: jpegQuality, chromaSubsampling: '4:2:0' }).toBuffer();
+  }
+  return sharp(jpeg).joinChannel(alpha, { raw: { width: info.width, height: info.height, channels: 1 } });
 }
 
 async function renderAnimatedStickerWebp(media, outPath, tools, preset) {
@@ -136,7 +147,7 @@ async function renderAnimatedStickerWebp(media, outPath, tools, preset) {
       canvas: preset.canvas,
       quality: preset.quality,
       lossless: preset.lossless,
-      pixelSize: preset.pixelSize,
+      jpegQuality: preset.jpegQuality,
       maxDurationMs: preset.durationSeconds * 1000
     });
     return;
@@ -146,18 +157,75 @@ async function renderAnimatedStickerWebp(media, outPath, tools, preset) {
   const encodeArgs = preset.lossless
     ? ['-lossless', '1']
     : ['-quality', String(preset.quality)];
-  const size = preset.pixelSize || preset.canvas;
+  const size = preset.canvas;
+  let input = media.path;
+  let crop = media.crop;
+  const temp = [];
+  try {
+    if (preset.videoKbps) {
+      input = makeTempPath('sticker-lowbitrate', '.mp4');
+      temp.push(input);
+      await encodeLowBitrateVideo(tools, media, input, preset);
+      crop = null;
+    }
+    if (!preset.jpegQuality) {
+      await encodeAnimatedStickerWebp(tools, input, outPath, { ...preset, crop, size, encodeArgs });
+      return;
+    }
+    // Then crush every frame like a still (JPEG at the same q) so low q is just as wrecked as images.
+    const frames = makeTempPath('sticker-frames', '.webp');
+    temp.push(frames);
+    await encodeAnimatedStickerWebp(tools, input, frames, {
+      ...preset, crop, size, encodeArgs: ['-lossless', '1', '-compression_level', '0']
+    });
+    await animatedWebpToStickerWebp(frames, outPath, {
+      canvas: preset.canvas,
+      quality: preset.quality,
+      jpegQuality: preset.jpegQuality,
+      maxDurationMs: preset.durationSeconds * 1000
+    });
+  } finally {
+    await cleanupFiles(temp);
+  }
+}
+
+// Video bitrate for q (1-99): q=99 ~4 Mbps (clean), q=50 ~120 kbps, q=1 = 4 kbps (pure mush).
+export function stickerVideoKbps(quality) {
+  const q = Math.min(99, Math.max(1, Number(quality)));
+  return Math.max(4, Math.round(4 * 1000 ** ((q - 1) / 98)));
+}
+
+// Pre-encode the clip at the requested bitrate (same resolution) so the sticker shows real
+// compression artifacts; libx264 first, mpeg4 when the build has no x264.
+async function encodeLowBitrateVideo(tools, media, outPath, preset) {
+  const kbps = preset.videoKbps;
   const filters = [
     media.crop ? `crop=${media.crop}` : null,
     `fps=${preset.fps}`,
+    `scale=${preset.canvas}:${preset.canvas}:force_original_aspect_ratio=decrease:force_divisible_by=2`,
+    'format=yuv420p'
+  ].filter(Boolean);
+  const base = ['-y', '-i', media.path, '-t', String(preset.durationSeconds), '-vf', filters.join(','), '-an'];
+  const rate = ['-b:v', `${kbps}k`, '-maxrate', `${kbps}k`, '-bufsize', `${kbps * 2}k`];
+  try {
+    await runTool(tools.ffmpeg, [...base, '-c:v', 'libx264', '-preset', 'veryfast', ...rate,
+      '-x264-params', 'qpmax=51:no-deblock=1', outPath]);
+  } catch {
+    await runTool(tools.ffmpeg, [...base, '-c:v', 'mpeg4', ...rate, '-qmax', '31', outPath]);
+  }
+}
+
+async function encodeAnimatedStickerWebp(tools, input, outPath, { crop, size, encodeArgs, ...preset }) {
+  const filters = [
+    crop ? `crop=${crop}` : null,
+    `fps=${preset.fps}`,
     `scale=${size}:${size}:force_original_aspect_ratio=decrease`,
     `pad=${size}:${size}:-1:-1:color=0x00000000`,
-    preset.pixelSize ? `scale=${preset.canvas}:${preset.canvas}:flags=neighbor` : null,
     'format=rgba'
   ].filter(Boolean);
   await runTool(tools.ffmpeg, [
     '-y',
-    '-i', media.path,
+    '-i', input,
     '-t', String(preset.durationSeconds),
     '-vf', filters.join(','),
     '-loop', '0',
@@ -207,27 +275,28 @@ export function parseCropDetect(stderr) {
 function stickerPresets(animated, requestedQuality) {
   const quality = normalizeStickerQuality(requestedQuality);
   const webpQuality = stickerWebpQuality(quality);
-  const pixelSize = stickerPixelSize(quality);
   const lossless = quality === 100;
+  const jpegQuality = lossless ? undefined : stickerJpegQuality(quality);
+  const videoKbps = lossless ? undefined : stickerVideoKbps(quality);
   const primary = animated
-    ? { canvas: 512, quality: webpQuality, fps: pixelSize ? 8 : 15, durationSeconds: 10, lossless, pixelSize }
-    : { canvas: 512, quality: webpQuality, lossless, pixelSize };
+    ? { canvas: 512, quality: webpQuality, fps: 15, durationSeconds: 10, lossless, jpegQuality, videoKbps }
+    : { canvas: 512, quality: webpQuality, lossless, jpegQuality };
   const fallbacks = animated ? ANIMATED_STICKER_FALLBACKS : STATIC_STICKER_FALLBACKS;
   const presets = [primary];
   for (const fallback of fallbacks) {
     const preset = {
       ...fallback,
       quality: Math.min(webpQuality, fallback.quality),
-      fps: fallback.fps && pixelSize ? Math.min(fallback.fps, 8) : fallback.fps,
       lossless: false,
-      pixelSize: pixelSize ? Math.min(pixelSize, fallback.canvas) : undefined
+      jpegQuality,
+      videoKbps: animated ? videoKbps : undefined
     };
     const duplicate = presets.some((item) => item.canvas === preset.canvas
       && item.quality === preset.quality
       && item.fps === preset.fps
       && item.durationSeconds === preset.durationSeconds
       && item.lossless === preset.lossless
-      && item.pixelSize === preset.pixelSize);
+      && item.jpegQuality === preset.jpegQuality);
     if (!duplicate) presets.push(preset);
   }
   return presets;
@@ -235,17 +304,28 @@ function stickerPresets(animated, requestedQuality) {
 
 export const MIN_STICKER_QUALITY = 0.00001;
 
-// q accepts decimals (0.00001-100). q >= 1 is the WebP quality; below 1 the sticker is also pixelated.
+export const STICKER_QUALITY_RANGE = 'q=1-99 (99 paling bagus, 1 paling jelek)';
+
+// q=1-99 lowers the bitrate (compression), never the resolution; 100 is the untouched default.
 export function normalizeStickerQuality(value) {
   const quality = Number(value);
-  if (!Number.isFinite(quality) || quality < MIN_STICKER_QUALITY || quality > 100) {
-    throw new UserInputError('Kualitas sticker harus angka 0.00001-100 (boleh desimal, mis. q=0.5 atau q=0.0001).');
+  if (!Number.isFinite(quality) || quality < 1 || quality > 100) {
+    throw new UserInputError(`Kualitas sticker harus ${STICKER_QUALITY_RANGE}.`);
   }
   return quality;
 }
 
+// With a bitrate pass the WebP stays at >= 80 so its own smoothing doesn't blur the JPEG blocks away.
 export function stickerWebpQuality(quality) {
-  return quality >= 1 ? Math.min(100, Math.max(1, Math.round(quality))) : 1;
+  const q = Math.min(100, Math.max(1, Math.round(quality)));
+  return q >= 100 ? 100 : Math.max(80, q);
+}
+
+// JPEG pass for stills/frames; squared below 50 so the bottom end gets ugly fast (q=1 -> 1).
+export function stickerJpegQuality(quality) {
+  const q = Math.min(99, Math.max(1, Number(quality)));
+  const value = q >= 50 ? q : 1 + 49 * ((q - 1) / 49) ** 2;
+  return Math.max(1, Math.round(value));
 }
 
 // Below 8 px the blocks keep shrinking per decade of q, down to 1 px at q=0.00001:
@@ -254,13 +334,6 @@ function tinyPixelSize(quality) {
   const span = Math.log10(0.125) - Math.log10(MIN_STICKER_QUALITY);
   const t = (Math.log10(Math.max(quality, MIN_STICKER_QUALITY)) - Math.log10(MIN_STICKER_QUALITY)) / span;
   return Math.max(1, Math.min(8, Math.round(8 * t)));
-}
-
-// Squared so the drop is dramatic: q=0.5 -> 128 px, q=0.3 -> 46 px, q=0.125 -> 8 px blocks, then tinyPixelSize.
-export function stickerPixelSize(quality, canvas = 512) {
-  if (quality >= 1) return undefined;
-  const size = Math.round(canvas * quality * quality);
-  return size >= 8 ? size : tinyPixelSize(quality);
 }
 
 function formatStickerBytes(bytes) {
@@ -855,7 +928,7 @@ async function animatedWebpToStickerWebp(inputPath, outPath, {
   smeme,
   quality = 90,
   lossless = false,
-  pixelSize,
+  jpegQuality,
   maxDurationMs = SMEME_STYLE.maxDurationSeconds * 1000
 }) {
   const decoded = await decodeAnimatedWebpFrames(inputPath, {
@@ -877,13 +950,11 @@ async function animatedWebpToStickerWebp(inputPath, outPath, {
         height: decoded.height,
         channels: 4
       }
-    }).resize(pixelSize || canvas, pixelSize || canvas, {
+    }).resize(canvas, canvas, {
       fit: 'contain',
       background: { r: 0, g: 0, b: 0, alpha: 0 }
     });
-    if (pixelSize) {
-      image = sharp(await image.png().toBuffer()).resize(canvas, canvas, { kernel: 'nearest' });
-    }
+    if (jpegQuality) image = await crushBitrate(image, jpegQuality);
     if (overlays.length) image = image.composite(overlays);
     const buffer = await image.webp(lossless
       ? { lossless: true, effort: 6 }
@@ -1087,8 +1158,11 @@ export function parseStickerArgs(input, options = {}) {
   let quality = 100;
   if (qualityTokens.length) {
     const value = qualityTokens[0].trim().slice(2);
-    if (!/^(?:\d+(?:\.\d+)?|\.\d+)$/.test(value)) throw new UserInputError('Kualitas sticker harus memakai format q=0.00001-100 (mis. q=50, q=0.5, atau q=0.0001).');
-    quality = normalizeStickerQuality(value);
+    const parsed = Number(value);
+    if (!/^(?:\d+(?:\.\d+)?|\.\d+)$/.test(value) || parsed < 1 || parsed > 99) {
+      throw new UserInputError(`Kualitas sticker harus ${STICKER_QUALITY_RANGE}, mis. q=50 atau q=1.`);
+    }
+    quality = normalizeStickerQuality(parsed);
   }
 
   const metaInput = raw.replace(/(?:^|\s)q=\S+(?=\s|$)/gi, ' ').trim();

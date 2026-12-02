@@ -461,9 +461,11 @@ test('parseStickerArgs supports explicit quality without changing pack metadata 
     title: 'judul saya',
     quality: 80
   });
-  assert.throws(() => parseStickerArgs('q=0'), /0.00001-100/);
-  assert.throws(() => parseStickerArgs('q=tinggi'), /q=0.00001-100/);
-  assert.equal(parseStickerArgs('q=0.25').quality, 0.25);
+  assert.throws(() => parseStickerArgs('q=0'), /q=1-99/);
+  assert.throws(() => parseStickerArgs('q=0.5'), /q=1-99/);
+  assert.throws(() => parseStickerArgs('q=100'), /q=1-99/);
+  assert.throws(() => parseStickerArgs('q=tinggi'), /q=1-99/);
+  assert.equal(parseStickerArgs('q=1').quality, 1);
   assert.equal(parseStickerArgs('q=2.5').quality, 2.5);
   assert.throws(() => parseStickerArgs('q=80 q=70'), /satu kali/);
 });
@@ -511,7 +513,7 @@ test('makeSticker defaults the title to :3 and preserves an explicit title', asy
     const source = path.join(work, 'source.png');
     await sharp({ create: { width: 32, height: 32, channels: 3, background: 'white' } }).png().toFile(source);
     const media = { path: source, mimetype: 'image/png' };
-    for (const [args, expected] of [['q=80', ':3'], ['q=0.5', ':3'], ['Judul manual,Author', 'Judul manual']]) {
+    for (const [args, expected] of [['q=80', ':3'], ['q=1', ':3'], ['Judul manual,Author', 'Judul manual']]) {
       const options = parseStickerArgs(args, { defaultAuthor: 'IrO', defaultTitle: null });
       const sticker = await makeSticker(media, { ...options, tools: {} });
       const image = new webp.Image();
@@ -776,7 +778,7 @@ test('smeme renders top and bottom captions in one sticker', {
   }
 });
 
-test('makeSticker q below 1 pixelates the sticker but keeps it 512px', async () => {
+test('makeSticker low q lowers bitrate but keeps it 512px', async () => {
   const tempRoot = path.join(process.cwd(), 'temp');
   await fs.mkdir(tempRoot, { recursive: true });
   const work = await fs.mkdtemp(path.join(tempRoot, 'sticker-lowq-test-'));
@@ -785,15 +787,21 @@ test('makeSticker q below 1 pixelates the sticker but keeps it 512px', async () 
     const raw = Buffer.alloc(256 * 256 * 3);
     for (let i = 0; i < 256 * 256; i += 1) { raw[i * 3] = i % 256; raw[i * 3 + 1] = Math.floor(i / 256); raw[i * 3 + 2] = 128; }
     await sharp(raw, { raw: { width: 256, height: 256, channels: 3 } }).png().toFile(source);
-    const sticker = await makeSticker({ path: source, mimetype: 'image/png' }, { ...parseStickerArgs('q=0.05'), tools: {} });
-    const { data, info } = await sharp(sticker).raw().toBuffer({ resolveWithObject: true });
-    assert.equal(info.width, 512);
-    assert.equal(info.height, 512);
-    // 512 * 0.05 ≈ 26 px blocks of ~20 px: neighbouring pixels inside a block are near-identical.
-    const at = (x, y) => data[(y * info.width + x) * info.channels];
-    let same = 0;
-    for (let x = 0; x < 500; x += 1) if (Math.abs(at(x, 256) - at(x + 1, 256)) < 12) same += 1;
-    assert.ok(same > 400, `expected blocky rows, got ${same}/500 similar neighbours`);
+    const render = async (q) => sharp(await makeSticker({ path: source, mimetype: 'image/png' }, { ...parseStickerArgs(`q=${q}`), tools: {} }))
+      .raw().toBuffer({ resolveWithObject: true });
+    const clean = await sharp(await makeSticker({ path: source, mimetype: 'image/png' }, { ...parseStickerArgs(''), tools: {} }))
+      .raw().toBuffer({ resolveWithObject: true });
+    const best = await render(99);
+    const worst = await render(1);
+    // Resolution stays 512: only the bitrate drops.
+    assert.equal(worst.info.width, 512);
+    assert.equal(worst.info.height, 512);
+    const error = (img) => {
+      let sum = 0;
+      for (let i = 0; i < img.data.length; i += 1) sum += Math.abs(img.data[i] - clean.data[i]);
+      return sum / img.data.length;
+    };
+    assert.ok(error(worst) > error(best) * 3, `q=1 error ${error(worst)} vs q=99 ${error(best)}`);
   } finally {
     await fs.rm(work, { recursive: true, force: true });
   }
@@ -1193,15 +1201,14 @@ test('zipDirectory and extractZipBuffer round trip nested data', async () => {
   }
 });
 
-test('sticker q goes down to 0.00001 with ever smaller pixel blocks', async () => {
-  const { stickerPixelSize, normalizeStickerQuality } = await import('../src/sticker.js');
-  assert.equal(normalizeStickerQuality('0.00001'), 0.00001);
-  assert.throws(() => normalizeStickerQuality('0.000001'), /0.00001-100/);
-  assert.equal(stickerPixelSize(0.5), 128);
-  assert.equal(stickerPixelSize(0.125), 8);
-  assert.equal(stickerPixelSize(0.01), 6);
-  assert.equal(stickerPixelSize(0.001), 4);
-  assert.equal(stickerPixelSize(0.0001), 2);
-  assert.equal(stickerPixelSize(0.00001), 1);
-  assert.equal(stickerPixelSize(100), undefined);
+test('sticker q=1-99 maps to JPEG quality and video bitrate', async () => {
+  const { stickerJpegQuality, stickerVideoKbps, normalizeStickerQuality } = await import('../src/sticker.js');
+  assert.equal(normalizeStickerQuality('1'), 1);
+  assert.throws(() => normalizeStickerQuality('0.5'), /q=1-99/);
+  assert.equal(stickerJpegQuality(99), 99);
+  assert.equal(stickerJpegQuality(50), 50);
+  assert.equal(stickerJpegQuality(1), 1);
+  assert.equal(stickerVideoKbps(1), 4);
+  assert.ok(stickerVideoKbps(50) > 80 && stickerVideoKbps(50) < 200);
+  assert.ok(stickerVideoKbps(99) >= 3900);
 });
