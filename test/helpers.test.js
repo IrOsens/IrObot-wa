@@ -26,7 +26,9 @@ import {
   parseStickerArgs,
   parseStickerMeta,
   reverseSticker,
-  splitSmemeTextRuns
+  splitSmemeTextRuns,
+  detectBlackBars,
+  parseCropDetect,
 } from '../src/sticker.js';
 import { detectTools, runTool } from '../src/tools.js';
 import { AnticallStore, formatAnticallStatus } from '../src/anticall.js';
@@ -399,20 +401,31 @@ test('ReactionActionStore matches only the triggering actor and known emojis', (
 
 test('parseSmemeArgs supports position text and quality', () => {
   assert.deepEqual(parseSmemeArgs(['up', 'halo', 'dunia']), {
-    position: 'up',
-    text: 'halo dunia',
+    top: 'halo dunia',
+    bottom: '',
     quality: 99,
     canvasSize: 512
   });
   assert.deepEqual(parseSmemeArgs(['down', 'halo', '50']), {
-    position: 'down',
-    text: 'halo',
+    top: '',
+    bottom: 'halo',
     quality: 50,
     canvasSize: 259
   });
+  assert.deepEqual(parseSmemeArgs('-up ketika kamu -bottom lupa makan 2.5'.split(' ')), {
+    top: 'ketika kamu',
+    bottom: 'lupa makan',
+    quality: 2.5,
+    canvasSize: 64
+  });
+  assert.deepEqual(parseSmemeArgs('-bottom bawah -top atas q=0.5'.split(' ')), {
+    top: 'atas', bottom: 'bawah', quality: 0.5, canvasSize: 32
+  });
+  assert.equal(parseSmemeArgs(['-atas', 'up', 'itu', 'kata']).top, 'up itu kata');
   assert.throws(() => parseSmemeArgs(['middle', 'halo']), /Format/);
-  assert.throws(() => parseSmemeArgs(['up', 'halo', '100']), /1-99/);
+  assert.throws(() => parseSmemeArgs(['up', 'halo', '100']), /0.00001-99/);
   assert.throws(() => parseSmemeArgs(['up']), /wajib/);
+  assert.throws(() => parseSmemeArgs(['-up', '-bottom']), /wajib/);
 });
 
 test('parseStickerMeta supports title comma author and URL media text', () => {
@@ -448,8 +461,10 @@ test('parseStickerArgs supports explicit quality without changing pack metadata 
     title: 'judul saya',
     quality: 80
   });
-  assert.throws(() => parseStickerArgs('q=0'), /1-100/);
-  assert.throws(() => parseStickerArgs('q=tinggi'), /q=1-100/);
+  assert.throws(() => parseStickerArgs('q=0'), /0.00001-100/);
+  assert.throws(() => parseStickerArgs('q=tinggi'), /q=0.00001-100/);
+  assert.equal(parseStickerArgs('q=0.25').quality, 0.25);
+  assert.equal(parseStickerArgs('q=2.5').quality, 2.5);
   assert.throws(() => parseStickerArgs('q=80 q=70'), /satu kali/);
 });
 
@@ -488,19 +503,17 @@ test('makeSticker enlarges small images to 512px and preserves transparent pixel
   }
 });
 
-test('makeSticker reads an automatic title and preserves an explicit title', { skip: process.platform === 'win32' }, async () => {
+test('makeSticker defaults the title to :3 and preserves an explicit title', async () => {
   const tempRoot = path.join(process.cwd(), 'temp');
   await fs.mkdir(tempRoot, { recursive: true });
   const work = await fs.mkdtemp(path.join(tempRoot, 'sticker-title-test-'));
   try {
     const source = path.join(work, 'source.png');
-    const tesseract = path.join(work, 'tesseract');
     await sharp({ create: { width: 32, height: 32, channels: 3, background: 'white' } }).png().toFile(source);
-    await fs.writeFile(tesseract, `#!/bin/sh\nprintf 'Halo IrO\\n'\n`, { mode: 0o755 });
     const media = { path: source, mimetype: 'image/png' };
-    for (const [args, expected] of [['q=80', 'Halo IrO'], ['Judul manual,Author', 'Judul manual']]) {
+    for (const [args, expected] of [['q=80', ':3'], ['q=0.5', ':3'], ['Judul manual,Author', 'Judul manual']]) {
       const options = parseStickerArgs(args, { defaultAuthor: 'IrO', defaultTitle: null });
-      const sticker = await makeSticker(media, { ...options, tools: { tesseract } });
+      const sticker = await makeSticker(media, { ...options, tools: {} });
       const image = new webp.Image();
       await image.load(sticker);
       const metadata = JSON.parse(image.exif.subarray(22).toString());
@@ -729,6 +742,85 @@ test('smeme centers outlined captions inside photos and transparent stickers', {
         if (source.animated) await assertSmemeCaption(output, source.bounds, position, 1);
       }
     }
+  } finally {
+    await fs.rm(work, { recursive: true, force: true });
+  }
+});
+
+test('smeme renders top and bottom captions in one sticker', {
+  skip: hasImpact ? false : 'Impact belum dipasang'
+}, async () => {
+  const tempRoot = path.join(process.cwd(), 'temp');
+  await fs.mkdir(tempRoot, { recursive: true });
+  const work = await fs.mkdtemp(path.join(tempRoot, 'smeme-both-test-'));
+  try {
+    const photo = path.join(work, 'photo.png');
+    await sharp({ create: { width: 512, height: 512, channels: 3, background: '#305db7' } }).png().toFile(photo);
+    const output = await makeSmemeSticker({ path: photo, mimetype: 'image/png' }, {
+      smeme: parseSmemeArgs('-up atas -bottom bawah'.split(' '))
+    });
+    const { data, info } = await sharp(output).ensureAlpha().raw().toBuffer({ resolveWithObject: true });
+    const whiteRows = new Set();
+    for (let y = 0; y < info.height; y += 1) {
+      for (let x = 0; x < info.width; x += 1) {
+        const o = (y * info.width + x) * 4;
+        if (data[o] > 210 && data[o + 1] > 210 && data[o + 2] > 210) { whiteRows.add(y); break; }
+      }
+    }
+    const rows = [...whiteRows];
+    assert.ok(rows.some((y) => y < info.height * 0.3), 'top caption present');
+    assert.ok(rows.some((y) => y > info.height * 0.7), 'bottom caption present');
+    assert.ok(!rows.some((y) => y > info.height * 0.4 && y < info.height * 0.6), 'middle stays clear');
+  } finally {
+    await fs.rm(work, { recursive: true, force: true });
+  }
+});
+
+test('makeSticker q below 1 pixelates the sticker but keeps it 512px', async () => {
+  const tempRoot = path.join(process.cwd(), 'temp');
+  await fs.mkdir(tempRoot, { recursive: true });
+  const work = await fs.mkdtemp(path.join(tempRoot, 'sticker-lowq-test-'));
+  try {
+    const source = path.join(work, 'gradient.png');
+    const raw = Buffer.alloc(256 * 256 * 3);
+    for (let i = 0; i < 256 * 256; i += 1) { raw[i * 3] = i % 256; raw[i * 3 + 1] = Math.floor(i / 256); raw[i * 3 + 2] = 128; }
+    await sharp(raw, { raw: { width: 256, height: 256, channels: 3 } }).png().toFile(source);
+    const sticker = await makeSticker({ path: source, mimetype: 'image/png' }, { ...parseStickerArgs('q=0.05'), tools: {} });
+    const { data, info } = await sharp(sticker).raw().toBuffer({ resolveWithObject: true });
+    assert.equal(info.width, 512);
+    assert.equal(info.height, 512);
+    // 512 * 0.05 ≈ 26 px blocks of ~20 px: neighbouring pixels inside a block are near-identical.
+    const at = (x, y) => data[(y * info.width + x) * info.channels];
+    let same = 0;
+    for (let x = 0; x < 500; x += 1) if (Math.abs(at(x, 256) - at(x + 1, 256)) < 12) same += 1;
+    assert.ok(same > 400, `expected blocky rows, got ${same}/500 similar neighbours`);
+  } finally {
+    await fs.rm(work, { recursive: true, force: true });
+  }
+});
+
+test('parseCropDetect returns the letterbox crop only when it is worth cutting', () => {
+  const head = '  Stream #0:0: Video: h264 (High), yuv420p, 1280x720, 30 fps\n';
+  assert.equal(parseCropDetect(`${head}[Parsed_cropdetect_1] x1:280 crop=720:720:280:0\n`), '720:720:280:0');
+  assert.equal(parseCropDetect(`${head}crop=1280:712:0:4\n`), null);
+  assert.equal(parseCropDetect('crop=720:720:280:0'), null);
+  assert.equal(parseCropDetect(`${head}`), null);
+});
+
+test('detectBlackBars finds the black letterbox of a square video in 16:9', async () => {
+  const tools = await detectTools();
+  if (!tools.ffmpeg) return;
+  const work = await fs.mkdtemp(path.join(process.cwd(), 'letterbox-test-'));
+  try {
+    const video = path.join(work, 'letterbox.mp4');
+    await runTool(tools.ffmpeg, [
+      '-y', '-f', 'lavfi', '-i', 'testsrc=size=360x360:rate=10:duration=2',
+      '-vf', 'pad=640:360:140:0:black', '-pix_fmt', 'yuv420p', video
+    ]);
+    const crop = await detectBlackBars(tools, video);
+    assert.ok(crop, 'crop detected');
+    const [w, h, x] = crop.split(':').map(Number);
+    assert.ok(Math.abs(w - 360) <= 4 && Math.abs(h - 360) <= 4 && Math.abs(x - 140) <= 4, crop);
   } finally {
     await fs.rm(work, { recursive: true, force: true });
   }
@@ -1099,4 +1191,17 @@ test('zipDirectory and extractZipBuffer round trip nested data', async () => {
   } finally {
     await fs.rm(work, { recursive: true, force: true });
   }
+});
+
+test('sticker q goes down to 0.00001 with ever smaller pixel blocks', async () => {
+  const { stickerPixelSize, normalizeStickerQuality } = await import('../src/sticker.js');
+  assert.equal(normalizeStickerQuality('0.00001'), 0.00001);
+  assert.throws(() => normalizeStickerQuality('0.000001'), /0.00001-100/);
+  assert.equal(stickerPixelSize(0.5), 128);
+  assert.equal(stickerPixelSize(0.125), 8);
+  assert.equal(stickerPixelSize(0.01), 6);
+  assert.equal(stickerPixelSize(0.001), 4);
+  assert.equal(stickerPixelSize(0.0001), 2);
+  assert.equal(stickerPixelSize(0.00001), 1);
+  assert.equal(stickerPixelSize(100), undefined);
 });

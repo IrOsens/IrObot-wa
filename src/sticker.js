@@ -2,7 +2,6 @@ import { UserInputError } from './errors.js';
 import fs from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import path from 'node:path';
-import os from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { parse as parseEmoji } from '@twemoji/parser';
 import sharp from 'sharp';
@@ -65,44 +64,18 @@ export function buildStickerExif(author, title) {
   return Buffer.concat([header, json]);
 }
 
-async function readStickerTitle(input, tesseract) {
-  let dir;
-  try {
-    dir = await fs.mkdtemp(path.join(os.tmpdir(), 'sticker-ocr-'));
-    const framePath = path.join(dir, 'frame.png');
-    await sharp(input, { page: 0, pages: 1 })
-      .resize({ width: 1024, height: 1024, fit: 'inside' })
-      .flatten({ background: '#b0b0b0' })
-      .extend({ top: 16, bottom: 16, left: 16, right: 16, background: '#b0b0b0' })
-      .png().toFile(framePath);
-    for (const mode of ['11', '6']) {
-      const { stdout } = await runTool(tesseract, [framePath, 'stdout', '-l', 'eng', '--psm', mode], {
-        timeout: 3000, maxBuffer: 32 * 1024, env: { ...process.env, OMP_THREAD_LIMIT: '1' }
-      });
-      const title = stdout.replace(/\s+/g, ' ').trim();
-      if (/[\p{L}\p{N}]/u.test(title)) return title;
-    }
-    return null;
-  } catch {
-    return null;
-  } finally {
-    if (dir) await fs.rm(dir, { recursive: true, force: true }).catch(() => {});
-  }
-}
-
 export async function applyStickerMetadata(input, {
-  author = DEFAULT_STICKER_AUTHOR, title, tesseract, fallbackTitle = DEFAULT_STICKER_TITLE
+  author = DEFAULT_STICKER_AUTHOR, title, fallbackTitle = DEFAULT_STICKER_TITLE
 } = {}) {
-  const detectedTitle = !title && tesseract ? await readStickerTitle(input, tesseract) : null;
   const image = new webp.Image();
   await image.load(input);
-  image.exif = buildStickerExif(author, title || detectedTitle || fallbackTitle);
+  image.exif = buildStickerExif(author || DEFAULT_STICKER_AUTHOR, title || fallbackTitle);
   return image.save(null);
 }
 
 export async function makeSticker(media, { author, title, tools, quality = 100, animated }) {
   animated ??= await isAnimatedMedia(media);
-  const metadata = { author, title, tesseract: tools?.tesseract };
+  const metadata = { author, title };
   if (media.type === 'stickerMessage' && isWebpMedia(media) && quality === 100) {
     const image = new webp.Image();
     await image.load(media.path);
@@ -125,13 +98,6 @@ export async function makeSticker(media, { author, title, tools, quality = 100, 
       if (animated) await renderAnimatedStickerWebp(media, rawSticker, tools, preset);
       else await renderStaticStickerWebp(media, rawSticker, preset);
 
-      if (!title && metadata.tesseract) {
-        const { size } = await fs.stat(rawSticker);
-        if (size > STICKER_MAX_BYTES) {
-          smallestOversize = Math.min(smallestOversize, size);
-          continue;
-        }
-      }
       const sticker = await applyStickerMetadata(rawSticker, metadata);
       if (sticker.length <= STICKER_MAX_BYTES) return sticker;
       smallestOversize = Math.min(smallestOversize, sticker.length);
@@ -149,15 +115,18 @@ export async function makeSticker(media, { author, title, tools, quality = 100, 
 }
 
 async function renderStaticStickerWebp(media, outPath, preset) {
-  const image = sharp(media.path, { animated: false })
-    .resize(preset.canvas, preset.canvas, {
-      fit: 'contain',
-      background: { r: 0, g: 0, b: 0, alpha: 0 }
-    });
+  const size = preset.pixelSize || preset.canvas;
+  let image = sharp(media.path, { animated: false })
+    .resize(size, size, { fit: 'contain', background: TRANSPARENT });
+  if (preset.pixelSize) {
+    // Ultra-low quality: shrink hard, then blow the blocks back up so WhatsApp still gets a full sticker.
+    const small = await image.png().toBuffer();
+    image = sharp(small).resize(preset.canvas, preset.canvas, { kernel: 'nearest' });
+  }
   await image
     .webp(preset.lossless
       ? { lossless: true, effort: 6 }
-      : { quality: preset.quality, alphaQuality: 100, effort: 6 })
+      : { quality: preset.quality, alphaQuality: preset.pixelSize ? 50 : 100, effort: 6 })
     .toFile(outPath);
 }
 
@@ -167,6 +136,7 @@ async function renderAnimatedStickerWebp(media, outPath, tools, preset) {
       canvas: preset.canvas,
       quality: preset.quality,
       lossless: preset.lossless,
+      pixelSize: preset.pixelSize,
       maxDurationMs: preset.durationSeconds * 1000
     });
     return;
@@ -176,11 +146,20 @@ async function renderAnimatedStickerWebp(media, outPath, tools, preset) {
   const encodeArgs = preset.lossless
     ? ['-lossless', '1']
     : ['-quality', String(preset.quality)];
+  const size = preset.pixelSize || preset.canvas;
+  const filters = [
+    media.crop ? `crop=${media.crop}` : null,
+    `fps=${preset.fps}`,
+    `scale=${size}:${size}:force_original_aspect_ratio=decrease`,
+    `pad=${size}:${size}:-1:-1:color=0x00000000`,
+    preset.pixelSize ? `scale=${preset.canvas}:${preset.canvas}:flags=neighbor` : null,
+    'format=rgba'
+  ].filter(Boolean);
   await runTool(tools.ffmpeg, [
     '-y',
     '-i', media.path,
     '-t', String(preset.durationSeconds),
-    '-vf', `fps=${preset.fps},scale=${preset.canvas}:${preset.canvas}:force_original_aspect_ratio=decrease,pad=${preset.canvas}:${preset.canvas}:-1:-1:color=0x00000000,format=rgba`,
+    '-vf', filters.join(','),
     '-loop', '0',
     '-an',
     '-fps_mode', 'passthrough',
@@ -191,35 +170,97 @@ async function renderAnimatedStickerWebp(media, outPath, tools, preset) {
   ]);
 }
 
+// Social clips are often a square/portrait video letterboxed into 16:9 with black bars.
+// Returns an ffmpeg crop ("w:h:x:y") that removes them, or null when there is nothing worth cutting.
+export async function detectBlackBars(tools, videoPath, { seconds = 6, run = runTool } = {}) {
+  if (!tools?.ffmpeg || !videoPath) return null;
+  let stderr = '';
+  try {
+    ({ stderr } = await run(tools.ffmpeg, [
+      '-hide_banner', '-t', String(seconds), '-i', videoPath,
+      '-an', '-vf', 'fps=5,cropdetect=limit=24:round=2:reset=0',
+      '-f', 'null', '-'
+    ], { timeout: 60_000 }));
+  } catch (error) {
+    stderr = String(error?.stderr || '');
+    if (!stderr.includes('crop=')) return null;
+  }
+  return parseCropDetect(stderr);
+}
+
+export function parseCropDetect(stderr) {
+  const text = String(stderr || '');
+  const crops = [...text.matchAll(/crop=(\d+):(\d+):(\d+):(\d+)/g)];
+  if (!crops.length) return null;
+  const [, w, h, x, y] = crops.at(-1).map(Number);
+  const stream = text.match(/Stream #[^\n]*Video:[^\n]*?\b(\d{2,5})x(\d{2,5})\b/);
+  if (!stream) return null;
+  let width = Number(stream[1]);
+  let height = Number(stream[2]);
+  if (/rotation of -?(?:90|270)(?:\.0+)? degrees/.test(text)) [width, height] = [height, width];
+  if (w < 32 || h < 32 || w > width || h > height) return null;
+  // Ignore tiny trims (noise/compression at the edges); only cut real bars.
+  if (w * h > width * height * 0.96) return null;
+  return `${w}:${h}:${x}:${y}`;
+}
+
 function stickerPresets(animated, requestedQuality) {
   const quality = normalizeStickerQuality(requestedQuality);
+  const webpQuality = stickerWebpQuality(quality);
+  const pixelSize = stickerPixelSize(quality);
+  const lossless = quality === 100;
   const primary = animated
-    ? { canvas: 512, quality, fps: 15, durationSeconds: 10, lossless: quality === 100 }
-    : { canvas: 512, quality, lossless: quality === 100 };
+    ? { canvas: 512, quality: webpQuality, fps: pixelSize ? 8 : 15, durationSeconds: 10, lossless, pixelSize }
+    : { canvas: 512, quality: webpQuality, lossless, pixelSize };
   const fallbacks = animated ? ANIMATED_STICKER_FALLBACKS : STATIC_STICKER_FALLBACKS;
   const presets = [primary];
   for (const fallback of fallbacks) {
     const preset = {
       ...fallback,
-      quality: Math.min(quality, fallback.quality),
-      lossless: false
+      quality: Math.min(webpQuality, fallback.quality),
+      fps: fallback.fps && pixelSize ? Math.min(fallback.fps, 8) : fallback.fps,
+      lossless: false,
+      pixelSize: pixelSize ? Math.min(pixelSize, fallback.canvas) : undefined
     };
     const duplicate = presets.some((item) => item.canvas === preset.canvas
       && item.quality === preset.quality
       && item.fps === preset.fps
       && item.durationSeconds === preset.durationSeconds
-      && item.lossless === preset.lossless);
+      && item.lossless === preset.lossless
+      && item.pixelSize === preset.pixelSize);
     if (!duplicate) presets.push(preset);
   }
   return presets;
 }
 
-function normalizeStickerQuality(value) {
+export const MIN_STICKER_QUALITY = 0.00001;
+
+// q accepts decimals (0.00001-100). q >= 1 is the WebP quality; below 1 the sticker is also pixelated.
+export function normalizeStickerQuality(value) {
   const quality = Number(value);
-  if (!Number.isInteger(quality) || quality < 1 || quality > 100) {
-    throw new UserInputError('Kualitas sticker harus angka 1-100.');
+  if (!Number.isFinite(quality) || quality < MIN_STICKER_QUALITY || quality > 100) {
+    throw new UserInputError('Kualitas sticker harus angka 0.00001-100 (boleh desimal, mis. q=0.5 atau q=0.0001).');
   }
   return quality;
+}
+
+export function stickerWebpQuality(quality) {
+  return quality >= 1 ? Math.min(100, Math.max(1, Math.round(quality))) : 1;
+}
+
+// Below 8 px the blocks keep shrinking per decade of q, down to 1 px at q=0.00001:
+// q=0.01 -> 6 px, q=0.001 -> 4 px, q=0.0001 -> 2 px, q=0.00001 -> 1 px (one solid colour).
+function tinyPixelSize(quality) {
+  const span = Math.log10(0.125) - Math.log10(MIN_STICKER_QUALITY);
+  const t = (Math.log10(Math.max(quality, MIN_STICKER_QUALITY)) - Math.log10(MIN_STICKER_QUALITY)) / span;
+  return Math.max(1, Math.min(8, Math.round(8 * t)));
+}
+
+// Squared so the drop is dramatic: q=0.5 -> 128 px, q=0.3 -> 46 px, q=0.125 -> 8 px blocks, then tinyPixelSize.
+export function stickerPixelSize(quality, canvas = 512) {
+  if (quality >= 1) return undefined;
+  const size = Math.round(canvas * quality * quality);
+  return size >= 8 ? size : tinyPixelSize(quality);
 }
 
 function formatStickerBytes(bytes) {
@@ -228,31 +269,58 @@ function formatStickerBytes(bytes) {
   return `${Math.ceil(bytes / 1024)} KB`;
 }
 
+const SMEME_POSITION_FLAGS = new Map([
+  ['up', 'top'], ['top', 'top'], ['atas', 'top'],
+  ['down', 'bottom'], ['bottom', 'bottom'], ['bawah', 'bottom']
+]);
+
+function smemePositionOf(word, { bare }) {
+  const value = String(word || '').toLowerCase();
+  if (value.startsWith('-')) return SMEME_POSITION_FLAGS.get(value.replace(/^-+/, '')) || null;
+  return bare ? SMEME_POSITION_FLAGS.get(value) || null : null;
+}
+
+const SMEME_FORMAT = 'Format: ,smeme -up <teks> -bottom <teks> [kualitas 0.00001-99]\nAtau: ,smeme up <teks> / ,smeme down <teks>';
+
+// ,smeme -up <atas> -bottom <bawah> [q]; the legacy "up <text>" / "down <text>" form still works.
 export function parseSmemeArgs(args) {
-  const [positionRaw, ...rest] = args;
-  const position = String(positionRaw || '').toLowerCase();
-  if (!['up', 'down'].includes(position)) {
-    throw new UserInputError('Format: ,smeme up/down <teks> [1-99]');
-  }
-
-  const tail = [...rest];
+  const words = (Array.isArray(args) ? args : String(args || '').split(/\s+/)).filter(Boolean);
+  const texts = { top: [], bottom: [] };
   let quality = 99;
-  const maybeQuality = tail.at(-1);
-  if (/^\d+$/.test(maybeQuality || '')) {
-    quality = Number(tail.pop());
-    if (!Number.isInteger(quality) || quality < 1 || quality > 99) {
-      throw new UserInputError('Kualitas smeme harus angka 1-99.');
-    }
-  }
+  const qualityIndex = words.findIndex((word) => /^q=/i.test(word));
+  if (qualityIndex >= 0) quality = parseSmemeQuality(words.splice(qualityIndex, 1)[0].slice(2));
+  else if (words.length > 1 && /^(?:\d+(?:\.\d+)?|\.\d+)$/.test(words.at(-1))) quality = parseSmemeQuality(words.pop());
 
-  const text = tail.join(' ').trim();
-  if (!text) throw new UserInputError('Teks smeme wajib diisi.');
+  let current = null;
+  for (const [index, word] of words.entries()) {
+    const position = smemePositionOf(word, { bare: index === 0 });
+    if (position) { current = position; continue; }
+    if (!current) throw new UserInputError(SMEME_FORMAT);
+    texts[current].push(word);
+  }
+  if (!current) throw new UserInputError(SMEME_FORMAT);
+  const top = texts.top.join(' ').trim();
+  const bottom = texts.bottom.join(' ').trim();
+  if (!top && !bottom) throw new UserInputError('Teks smeme wajib diisi.');
   return {
-    position,
-    text,
+    top,
+    bottom,
     quality,
     canvasSize: smemeCanvasSize(quality)
   };
+}
+
+function parseSmemeQuality(value) {
+  const quality = Number(value);
+  if (!Number.isFinite(quality) || quality < MIN_STICKER_QUALITY || quality > 99) {
+    throw new UserInputError('Kualitas smeme harus angka 0.00001-99 (boleh desimal).');
+  }
+  return quality;
+}
+
+function smemeWebpQuality(smeme) {
+  const quality = Number(smeme?.quality ?? 99);
+  return quality < 10 ? Math.max(1, Math.round(quality * 9)) : SMEME_STYLE.webpQuality;
 }
 
 export async function makeSmemeSticker(media, { author, title, tools, smeme }) {
@@ -260,7 +328,7 @@ export async function makeSmemeSticker(media, { author, title, tools, smeme }) {
   await fs.access(IMPACT_FONT).catch(() => {
     throw new Error('Font Impact belum tersedia. Jalankan npm run setup:font -- --impact-only.');
   });
-  const metadata = { author, title, tesseract: tools?.tesseract, fallbackTitle: smeme.text };
+  const metadata = { author, title };
   const animated = await isAnimatedMedia(media);
   return animated
     ? makeAnimatedSmemeSticker(media, { metadata, tools, smeme })
@@ -281,10 +349,10 @@ async function makeStaticSmemeSticker(media, { metadata, smeme }) {
       .raw()
       .toBuffer({ resolveWithObject: true });
     const bounds = visibleSmemeBounds(data, info.width, info.height);
-    const overlay = await makeSmemeOverlay(smeme, bounds || info);
+    const overlays = await makeSmemeOverlays(smeme, bounds || info);
     const image = sharp(data, { raw: info });
-    await (overlay ? image.composite([overlay]) : image)
-      .webp({ quality: SMEME_STYLE.webpQuality })
+    await (overlays.length ? image.composite(overlays) : image)
+      .webp({ quality: smemeWebpQuality(smeme) })
       .toFile(rawSticker);
 
     return await applyStickerMetadata(rawSticker, metadata);
@@ -304,7 +372,7 @@ async function makeAnimatedSmemeSticker(media, { metadata, tools, smeme }) {
       await animatedWebpToStickerWebp(media.path, rawSticker, {
         canvas,
         smeme,
-        quality: SMEME_STYLE.webpQuality
+        quality: smemeWebpQuality(smeme)
       });
 
       return await applyStickerMetadata(rawSticker, metadata);
@@ -335,7 +403,7 @@ async function makeAnimatedSmemeSticker(media, { metadata, tools, smeme }) {
       bounds = visibleSmemeBounds(data, width, height, bounds);
       if (bounds?.width === width && bounds.height === height) break;
     }
-    const overlay = await makeSmemeOverlay(smeme, fitSmemeBounds(
+    const overlays = await makeSmemeOverlays(smeme, fitSmemeBounds(
       bounds || { left: 0, top: 0, width, height }, width, height, canvas, 1
     ));
 
@@ -345,7 +413,7 @@ async function makeAnimatedSmemeSticker(media, { metadata, tools, smeme }) {
       const image = sharp(source).resize(canvas, canvas, {
         fit: 'contain', withoutEnlargement: true, background: TRANSPARENT
       });
-      await (overlay ? image.composite([overlay]) : image).png().toFile(out);
+      await (overlays.length ? image.composite(overlays) : image).png().toFile(out);
     }
 
     const rawSticker = makeTempPath('smeme', '.webp');
@@ -356,7 +424,8 @@ async function makeAnimatedSmemeSticker(media, { metadata, tools, smeme }) {
       '-i', path.join(tempDir, 'overlay-%04d.png'),
       '-loop', '0',
       '-an',
-      '-q:v', String(Math.max(1, 100 - SMEME_STYLE.webpQuality)),
+      // libwebp reads -q:v as its 0-100 quality; 10 is the long-standing default here.
+      '-q:v', String(smeme.quality < 10 ? Math.max(1, Math.round(smeme.quality)) : Math.max(1, 100 - SMEME_STYLE.webpQuality)),
       rawSticker
     ]);
 
@@ -457,6 +526,11 @@ async function isAnimatedWebpMedia(media) {
 }
 
 function smemeCanvasSize(quality) {
+  // Below 1 the meme gets tiny (8 px, then down to 1 px near q=0.00001) for the "ultra low quality" look.
+  if (quality < 1) {
+    const size = Math.round(SMEME_STYLE.minCanvasSize * quality);
+    return size >= 8 ? size : tinyPixelSize(quality);
+  }
   return Math.max(SMEME_STYLE.minCanvasSize, Math.round(SMEME_STYLE.baseSize * (quality / 99)));
 }
 
@@ -488,6 +562,16 @@ function fitSmemeBounds(bounds, width, height, canvas, scale = canvas / Math.max
     width: Math.max(1, Math.round(bounds.width * scale)),
     height: Math.max(1, Math.round(bounds.height * scale))
   };
+}
+
+async function makeSmemeOverlays(smeme, bounds) {
+  const overlays = [];
+  for (const [position, text] of [['up', smeme.top], ['down', smeme.bottom]]) {
+    if (!text) continue;
+    const overlay = await makeSmemeOverlay({ text, position }, bounds);
+    if (overlay) overlays.push(overlay);
+  }
+  return overlays;
 }
 
 async function makeSmemeOverlay({ text, position }, { left = 0, top = 0, width, height }) {
@@ -771,18 +855,19 @@ async function animatedWebpToStickerWebp(inputPath, outPath, {
   smeme,
   quality = 90,
   lossless = false,
+  pixelSize,
   maxDurationMs = SMEME_STYLE.maxDurationSeconds * 1000
 }) {
   const decoded = await decodeAnimatedWebpFrames(inputPath, {
     maxDurationMs
   });
-  let overlay;
+  let overlays = [];
   if (smeme) {
     const { width, height } = decoded;
     const bounds = decoded.frames.reduce((previous, frame) => (
       visibleSmemeBounds(frame.data, width, height, previous)
     ), null) || { left: 0, top: 0, width, height };
-    overlay = await makeSmemeOverlay(smeme, fitSmemeBounds(bounds, width, height, canvas));
+    overlays = await makeSmemeOverlays(smeme, fitSmemeBounds(bounds, width, height, canvas));
   }
   const frames = [];
   for (const frame of decoded.frames) {
@@ -792,11 +877,14 @@ async function animatedWebpToStickerWebp(inputPath, outPath, {
         height: decoded.height,
         channels: 4
       }
-    }).resize(canvas, canvas, {
+    }).resize(pixelSize || canvas, pixelSize || canvas, {
       fit: 'contain',
       background: { r: 0, g: 0, b: 0, alpha: 0 }
     });
-    if (overlay) image = image.composite([overlay]);
+    if (pixelSize) {
+      image = sharp(await image.png().toBuffer()).resize(canvas, canvas, { kernel: 'nearest' });
+    }
+    if (overlays.length) image = image.composite(overlays);
     const buffer = await image.webp(lossless
       ? { lossless: true, effort: 6 }
       : { quality, alphaQuality: 100, effort: 6 }).toBuffer();
@@ -999,7 +1087,7 @@ export function parseStickerArgs(input, options = {}) {
   let quality = 100;
   if (qualityTokens.length) {
     const value = qualityTokens[0].trim().slice(2);
-    if (!/^\d+$/.test(value)) throw new UserInputError('Kualitas sticker harus memakai format q=1-100.');
+    if (!/^(?:\d+(?:\.\d+)?|\.\d+)$/.test(value)) throw new UserInputError('Kualitas sticker harus memakai format q=0.00001-100 (mis. q=50, q=0.5, atau q=0.0001).');
     quality = normalizeStickerQuality(value);
   }
 

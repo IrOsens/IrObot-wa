@@ -170,16 +170,36 @@ async function audioSeconds(tools, file) {
 }
 
 // Opus in Ogg, audio only (cover art streams stop the sticker from playing).
-export async function prepareStickerAudio(tools, inputPath, { maxMs = AUDIO_MAX_MS } = {}) {
+// Sticker quality (q=0.00001-100) also degrades the sound: q >= 50 keeps it clean,
+// lower values drop the bitrate, and below 10 the audio is resampled and bit-crushed.
+export function stickerAudioProfile(quality = 100) {
+  const q = Number(quality);
+  if (!Number.isFinite(q) || q >= 50) return { bitrates: AUDIO_BITRATES, filter: null };
+  if (q >= 10) {
+    const kbps = Math.max(8, Math.round((64 * q) / 50));
+    return { bitrates: [`${kbps}k`, ...AUDIO_BITRATES.filter((rate) => parseInt(rate, 10) < kbps)], filter: null };
+  }
+  const sampleRate = q < 1 ? 4000 : 8000;
+  const bits = q < 1 ? 3 : q < 5 ? 4 : 6;
+  return {
+    bitrates: ['6k'],
+    filter: `aresample=${sampleRate},acrusher=bits=${bits}:mode=log:aa=0,lowpass=f=${Math.round(sampleRate * 0.45)},aresample=48000`
+  };
+}
+
+export async function prepareStickerAudio(tools, inputPath, { maxMs = AUDIO_MAX_MS, quality = 100 } = {}) {
   if (!tools?.ffmpeg) throw new UserInputError('FFmpeg diperlukan untuk stiker beraudio.');
   if (!(await hasAudioStream(tools, inputPath)) && tools.ffprobe) throw new UserInputError('Media tidak memiliki audio.');
-  for (const bitrate of AUDIO_BITRATES) {
+  const profile = stickerAudioProfile(quality);
+  for (const bitrate of profile.bitrates) {
     const output = makeTempPath('sticker-audio', '.ogg');
     try {
       await runTool(tools.ffmpeg, [
         '-y', '-i', inputPath,
         '-t', String(maxMs / 1000),
-        '-vn', '-map', '0:a:0', '-ac', '1', '-ar', '48000',
+        '-vn', '-map', '0:a:0',
+        ...(profile.filter ? ['-af', profile.filter] : []),
+        '-ac', '1', '-ar', '48000',
         '-c:a', 'libopus', '-b:a', bitrate, '-application', 'audio',
         '-map_metadata', '-1', '-f', 'ogg', output
       ]);
@@ -218,7 +238,7 @@ export function isAudioSourceMedia(media) {
 
 // Turns a downloaded audio, voice note, video or sound sticker into sticker audio.
 // The caller still owns media.path.
-export async function audioFromMedia(sock, tools, media) {
+export async function audioFromMedia(sock, tools, media, { quality = 100 } = {}) {
   if (!isAudioSourceMedia(media)) {
     throw new UserInputError(media?.type === 'stickerMessage' ? 'Stiker ini tidak memiliki audio.' : 'Kirim audio, voice note, video, atau stiker beraudio.');
   }
@@ -229,7 +249,7 @@ export async function audioFromMedia(sock, tools, media) {
       if (!source) throw new UserInputError('Audio stiker tidak bisa diunduh.');
       const seconds = Number(stickerAudioOf(media).seconds);
       const { size } = await fs.stat(source.path);
-      if (seconds > 0 && seconds <= AUDIO_MAX_MS / 1000 && size <= AUDIO_MAX_BYTES) {
+      if (Number(quality) >= 50 && seconds > 0 && seconds <= AUDIO_MAX_MS / 1000 && size <= AUDIO_MAX_BYTES) {
         const file = await fs.open(source.path, 'r');
         const header = Buffer.alloc(64);
         try { await file.read(header); } finally { await file.close(); }
@@ -240,7 +260,7 @@ export async function audioFromMedia(sock, tools, media) {
         }
       }
     }
-    return await prepareStickerAudio(tools, source.path);
+    return await prepareStickerAudio(tools, source.path, { quality });
   } finally {
     if (source !== media) await cleanupFiles([source?.path]);
   }

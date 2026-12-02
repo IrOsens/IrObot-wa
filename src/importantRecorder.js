@@ -1,4 +1,5 @@
-import { getContentType } from 'baileys';
+import crypto from 'node:crypto';
+import { getContentType, jidNormalizedUser, proto } from 'baileys';
 import { getMessageText, unwrapMessage } from './text.js';
 
 export const IMPORTANT_MAX_MEDIA_BYTES = 50 * 1024 * 1024;
@@ -7,6 +8,49 @@ const RECENT_LIMIT = 3000;
 
 const REVOKE = 0;
 const MESSAGE_EDIT = 14;
+// Bookkeeping messages WhatsApp sends alongside real ones; nothing to show for them.
+const HIDDEN_TYPES = new Set([
+  'senderKeyDistributionMessage', 'messageContextInfo', 'encReactionMessage', 'pollUpdateMessage',
+  'keepInChatMessage', 'pinInChatMessage', 'messageHistoryBundle', 'messageHistoryNotice',
+  'encEventResponseMessage', 'encCommentMessage', 'callLogMesssage', 'callLogMessage',
+  'botInvokeMessage', 'botTaskMessage', 'placeholderMessage', 'deviceSentMessage'
+]);
+// SecretEncryptedMessage.SecretEncType -> the "use case" mixed into its key.
+const SECRET_USE_CASES = { 1: ['Event Edit'], 2: ['Message Edit'] };
+
+const plainJid = (jid) => {
+  if (!jid) return '';
+  try { return jidNormalizedUser(jid); } catch { return String(jid); }
+};
+
+// Newer WhatsApp clients send edits as a SecretEncryptedMessage, encrypted with the
+// messageSecret of the edited message (same scheme as Baileys' decryptPollVote).
+// Tries each sender JID form (LID / phone number); the GCM tag tells which one is right.
+export function decryptSecretEncrypted({ encPayload, encIv, secretEncType }, { secret, messageId, senders }) {
+  if (!secret || !encPayload || !encIv || !messageId) return null;
+  const payload = Buffer.from(encPayload);
+  if (payload.length <= 16) return null;
+  const cipher = payload.subarray(0, -16);
+  const tag = payload.subarray(-16);
+  const key0 = crypto.createHmac('sha256', Buffer.alloc(32)).update(Buffer.from(secret)).digest();
+  const useCases = SECRET_USE_CASES[Number(secretEncType)] || ['Message Edit', 'Event Edit'];
+  for (const useCase of useCases) {
+    for (const origSender of senders) {
+      for (const editor of senders) {
+        const sign = Buffer.concat([Buffer.from(messageId), Buffer.from(origSender), Buffer.from(editor), Buffer.from(useCase), Buffer.from([1])]);
+        const key = crypto.createHmac('sha256', key0).update(sign).digest();
+        try {
+          const decipher = crypto.createDecipheriv('aes-256-gcm', key, Buffer.from(encIv));
+          decipher.setAAD(Buffer.from(`${messageId}\u0000${editor}`));
+          decipher.setAuthTag(tag);
+          const plain = Buffer.concat([decipher.update(cipher), decipher.final()]);
+          return proto.Message.decode(plain);
+        } catch { /* wrong key combination */ }
+      }
+    }
+  }
+  return null;
+}
 
 const toNumber = (value) => {
   if (value == null) return 0;
@@ -96,8 +140,22 @@ export function normalizeMessage(message) {
   }
 
   const content = unwrapMessage(raw);
+  const secretEdit = content?.secretEncryptedMessage;
+  if (secretEdit) {
+    if (!secretEdit.targetMessageKey?.id) return null;
+    // Decrypted later (needs the stored messageSecret); without it the target is only marked edited.
+    return {
+      ...base, t: 'edit', id: secretEdit.targetMessageKey.id, text: undefined,
+      secretEdit: {
+        encPayload: secretEdit.encPayload,
+        encIv: secretEdit.encIv,
+        secretEncType: secretEdit.secretEncType,
+        target: secretEdit.targetMessageKey
+      }
+    };
+  }
   const type = getContentType(content || {});
-  if (!type || ['senderKeyDistributionMessage', 'messageContextInfo'].includes(type)) return null;
+  if (!type || HIDDEN_TYPES.has(type)) return null;
   const node = content[type] || {};
   const kind = kindOf(type, node);
   const event = {
@@ -195,6 +253,17 @@ export class ImportantRecorder {
   }
 
   async saveOne(workerId, sock, message, event) {
+    if (event.secretEdit) {
+      const { secretEdit } = event;
+      delete event.secretEdit;
+      event.text = await this.readSecretEdit(workerId, sock, message, secretEdit);
+      if (event.text == null) delete event.text;
+    }
+    if (event.t === 'msg') {
+      const secret = message.message?.messageContextInfo?.messageSecret
+        || unwrapMessage(message.message)?.messageContextInfo?.messageSecret;
+      if (secret?.length) await this.store.saveSecret?.(workerId, event.chat, event.id, secret);
+    }
     if (event.pushName && event.sender !== 'me') await this.store.setContact(workerId, event.sender, event.pushName);
     if (event.media) {
       if (event.media.size && event.media.size > this.maxMediaBytes) {
@@ -221,6 +290,38 @@ export class ImportantRecorder {
     if (phone) await this.store.updateChat(workerId, event.chat, { phone });
     await this.store.append(workerId, event);
     this.refreshProfile(workerId, sock, event.chat).catch(() => {});
+  }
+
+  async readSecretEdit(workerId, sock, message, secretEdit) {
+    try {
+      const secret = await this.store.secret?.(workerId, message.key.remoteJid, secretEdit.target.id);
+      if (!secret) return null;
+      const senders = await this.senderForms(sock, message);
+      const decrypted = decryptSecretEncrypted(secretEdit, { secret, messageId: secretEdit.target.id, senders });
+      if (!decrypted) return null;
+      const inner = decrypted.protocolMessage?.editedMessage || decrypted.editedMessage?.message?.protocolMessage?.editedMessage || decrypted;
+      return getMessageText({ message: inner });
+    } catch (error) {
+      this.warn('Important encrypted edit unreadable', { worker: workerId, error: error.message });
+      return null;
+    }
+  }
+
+  // Every JID the sender of `message` may go by (phone number and LID).
+  async senderForms(sock, message) {
+    const key = message.key || {};
+    const me = [sock?.user?.id, sock?.user?.lid, sock?.authState?.creds?.me?.id, sock?.authState?.creds?.me?.lid];
+    const group = String(key.remoteJid || '').endsWith('@g.us');
+    const raw = key.fromMe ? me : group ? [key.participant, key.participantAlt, message.participant] : [key.remoteJid, key.remoteJidAlt];
+    const forms = new Set(raw.filter(Boolean).map(plainJid).filter(Boolean));
+    const mapping = sock?.signalRepository?.lidMapping;
+    for (const jid of [...forms]) {
+      try {
+        const other = jid.endsWith('@lid') ? await mapping?.getPNForLID?.(jid) : await mapping?.getLIDForPN?.(jid);
+        if (other) forms.add(plainJid(other));
+      } catch { /* mapping unknown */ }
+    }
+    return [...forms];
   }
 
   async phoneFor(sock, jid, alt) {

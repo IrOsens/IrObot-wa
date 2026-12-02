@@ -1,5 +1,6 @@
 import http from 'node:http';
 import fs from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { fileTypeFromBuffer } from 'file-type';
@@ -23,6 +24,21 @@ const SECURITY_HEADERS = {
 const MAX_BODY = 16 * 1024;
 const RETRY_BIND_MS = 60_000;
 
+function dateRange(params) {
+  const parse = (key) => {
+    const date = params.get(key);
+    if (!date) return null;
+    const utc = Date.parse(date);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !Number.isFinite(utc)
+      || new Date(utc).toISOString().slice(0, 10) !== date) throw new Error('Tanggal tidak valid.');
+    return Date.parse(`${date}T00:00:00+07:00`);
+  };
+  const start = parse('from');
+  const end = parse('to');
+  if (start !== null && end !== null && end < start) throw new Error('Tanggal akhir harus setelah atau sama dengan tanggal awal.');
+  return { since: start ?? -Infinity, before: end === null ? Infinity : end + 86_400_000 };
+}
+
 export async function tailscaleIp() {
   try {
     const { stdout } = await runTool('tailscale', ['ip', '-4'], { timeout: 5000 });
@@ -30,6 +46,39 @@ export async function tailscaleIp() {
   } catch {
     return null;
   }
+}
+
+const IPV4 = /^\d+\.\d+\.\d+\.\d+$/;
+
+// NetBird peer address and name (e.g. 100.122.x.x, minipc.netbird.cloud). Falls back to the
+// WireGuard interface NetBird creates (wt0) when the CLI is missing or the daemon is slow.
+export async function netbirdAddress({ run = runTool, interfaces = os.networkInterfaces } = {}) {
+  try {
+    const { stdout } = await run('netbird', ['status', '--json'], { timeout: 5000 });
+    const status = JSON.parse(stdout);
+    const ip = String(status.netbirdIp || '').split('/')[0];
+    if (IPV4.test(ip)) return { ip, fqdn: String(status.fqdn || '').replace(/\.$/, '') || null };
+  } catch { /* not installed / not connected */ }
+  for (const [name, entries] of Object.entries(interfaces() || {})) {
+    if (!/^(wt\d+|nb-|netbird)/i.test(name)) continue;
+    const entry = (entries || []).find((item) => item.family === 'IPv4' && !item.internal);
+    if (entry) return { ip: entry.address, fqdn: null };
+  }
+  return null;
+}
+
+// Every private-network address the Web UI may listen on: Tailscale and NetBird.
+export async function vpnHosts() {
+  const [tailscale, netbird] = await Promise.all([tailscaleIp(), netbirdAddress()]);
+  const hosts = [];
+  if (tailscale) hosts.push({ ip: tailscale, kind: 'tailscale' });
+  if (netbird && netbird.ip !== tailscale) hosts.push({ ip: netbird.ip, kind: 'netbird', name: netbird.fqdn });
+  return hosts;
+}
+
+function normalizeHosts(value) {
+  const list = Array.isArray(value) ? value : value ? [value] : [];
+  return list.map((item) => (typeof item === 'string' ? { ip: item, kind: 'fixed' } : item)).filter((item) => item?.ip);
 }
 
 function parseCookies(header = '') {
@@ -90,9 +139,10 @@ async function sendBinary(req, res, buffer, { fileName = '', download = false } 
   res.end(buffer);
 }
 
-// The Web UI for workers with the "important" service. Listens on the Tailscale IP only.
+// The Web UI for workers with the "important" service. Listens only on the private VPN
+// addresses (Tailscale and NetBird), never on the LAN or public interfaces.
 export class ImportantWeb {
-  constructor({ auth, store, workers, port = 8790, host = '', logger = null, resolveHost = tailscaleIp, exportSticker = null }) {
+  constructor({ auth, store, workers, port = 8790, host = '', logger = null, resolveHost = vpnHosts, exportSticker = null }) {
     this.exportSticker = exportSticker;
     this.auth = auth;
     this.store = store;
@@ -101,8 +151,8 @@ export class ImportantWeb {
     this.fixedHost = host;
     this.logger = logger;
     this.resolveHost = resolveHost;
-    this.server = null;
-    this.host = null;
+    this.servers = new Map();
+    this.listening = [];
     this.clients = new Set();
     this.retryTimer = null;
     this.static = new Map();
@@ -110,25 +160,61 @@ export class ImportantWeb {
     this.onStorePurge = (payload) => this.broadcast('purge', payload);
   }
 
+  get server() { return this.servers.values().next().value || null; }
+  get host() { return this.listening[0]?.ip || null; }
+  get hosts() { return [...this.listening]; }
   get url() { return this.host ? `http://${this.host}:${this.port}` : null; }
-  get running() { return Boolean(this.server?.listening); }
+  get running() { return [...this.servers.values()].some((server) => server.listening); }
 
   log(level, message, meta) {
     this.logger?.[level]?.(message, meta)?.catch?.(() => {});
   }
 
-  async start() {
-    if (this.server || this.retryTimer) return;
-    const host = this.fixedHost || await this.resolveHost();
-    if (!host) {
-      this.log('warn', 'Important Web UI waiting for Tailscale IP');
-      this.retryTimer = setTimeout(() => { this.retryTimer = null; this.start().catch(() => {}); }, RETRY_BIND_MS);
-      this.retryTimer.unref?.();
-      return;
-    }
+  start() {
+    if (this.retryTimer) return Promise.resolve();
+    if (this.servers.size && this.fixedHost) return Promise.resolve();
+    this.starting ||= this.bind().finally(() => { this.starting = null; });
+    return this.starting;
+  }
+
+  async bind() {
+    const wanted = normalizeHosts(this.fixedHost || await this.resolveHost());
     for (const [file] of Object.values(STATIC_FILES)) {
       if (!this.static.has(file)) this.static.set(file, await fs.readFile(path.join(STATIC_DIR, file)));
     }
+    // Drop listeners whose VPN address went away (e.g. NetBird reassigned its IP).
+    for (const [ip, server] of this.servers) {
+      if (wanted.some((item) => item.ip === ip)) continue;
+      this.servers.delete(ip);
+      server.close();
+    }
+    let lastError = null;
+    for (const host of wanted) {
+      if (this.servers.has(host.ip)) continue;
+      try {
+        this.servers.set(host.ip, await this.listen(host.ip));
+        this.log('info', 'Important Web UI listening', { url: `http://${host.ip}:${this.port}`, via: host.kind });
+      } catch (error) {
+        lastError = error;
+        this.log('error', 'Important Web UI failed to listen', { host: host.ip, port: this.port, error: error.message });
+      }
+    }
+    const firstStart = !this.listening.length && this.servers.size;
+    this.listening = wanted.filter((item) => this.servers.has(item.ip));
+    if (firstStart) {
+      this.store.on('event', this.onStoreEvent);
+      this.store.on('purge', this.onStorePurge);
+    }
+    if (!wanted.length) this.log('warn', 'Important Web UI waiting for a Tailscale/NetBird IP');
+    // Keep checking: a VPN that comes up later (or a failed bind) gets picked up on the next round.
+    if (!this.fixedHost || !this.servers.size) {
+      this.retryTimer = setTimeout(() => { this.retryTimer = null; this.start().catch(() => {}); }, RETRY_BIND_MS);
+      this.retryTimer.unref?.();
+    }
+    if (!this.servers.size && lastError) throw lastError;
+  }
+
+  async listen(host) {
     const server = http.createServer((req, res) => {
       this.handle(req, res).catch((error) => {
         if (!res.headersSent) json(res, error.status || 500, { error: error.status ? error.message : 'Server error' });
@@ -140,17 +226,8 @@ export class ImportantWeb {
     await new Promise((resolve, reject) => {
       server.once('error', reject);
       server.listen(this.port, host, () => { server.off('error', reject); resolve(); });
-    }).catch((error) => {
-      this.log('error', 'Important Web UI failed to listen', { host, port: this.port, error: error.message });
-      this.retryTimer = setTimeout(() => { this.retryTimer = null; this.start().catch(() => {}); }, RETRY_BIND_MS);
-      this.retryTimer.unref?.();
-      throw error;
     });
-    this.server = server;
-    this.host = host;
-    this.store.on('event', this.onStoreEvent);
-    this.store.on('purge', this.onStorePurge);
-    this.log('info', 'Important Web UI listening', { url: this.url });
+    return server;
   }
 
   async stop() {
@@ -160,9 +237,10 @@ export class ImportantWeb {
     this.store.off('purge', this.onStorePurge);
     for (const client of this.clients) client.end();
     this.clients.clear();
-    const server = this.server;
-    this.server = null;
-    if (server) await new Promise((resolve) => server.close(() => resolve()));
+    const servers = [...this.servers.values()];
+    this.servers.clear();
+    this.listening = [];
+    await Promise.all(servers.map((server) => new Promise((resolve) => server.close(() => resolve()))));
   }
 
   // Called after ,worker key reset: open live streams belong to logged-out sessions.
@@ -227,7 +305,10 @@ export class ImportantWeb {
       const client = res;
       client.token = token;
       this.clients.add(client);
-      const ping = setInterval(() => client.write(': ping\n\n'), 25_000);
+      const ping = setInterval(() => {
+        if (this.auth.check(token)) client.write('event: heartbeat\ndata: {}\n\n');
+        else client.end();
+      }, 25_000);
       req.on('close', () => { clearInterval(ping); this.clients.delete(client); });
       return;
     }
@@ -249,28 +330,103 @@ export class ImportantWeb {
       json(res, 200, { chats, contacts });
       return;
     }
-    const messages = rest.match(/^chats\/([^/]+)\/messages$/);
-    if (messages && req.method === 'GET') {
-      const before = Number(url.searchParams.get('before')) || Infinity;
-      const limit = Math.min(200, Math.max(1, Number(url.searchParams.get('limit')) || 60));
-      const jid = decodeURIComponent(messages[1]);
-      const [list, chat] = await Promise.all([this.store.messages(workerId, jid, { before, limit }), this.store.chat(workerId, jid)]);
-      json(res, 200, { messages: list, chat, hasMore: list.length >= limit });
+    const discovery = rest.match(/^chats(?:\/([^/]+))?\/(search|media)$/);
+    if (discovery && req.method === 'GET') {
+      const jid = discovery[1] ? decodeURIComponent(discovery[1]) : null;
+      const gallery = discovery[2] === 'media';
+      let range;
+      try { range = dateRange(url.searchParams); } catch (error) { json(res, 400, { error: error.message }); return; }
+      const query = (url.searchParams.get('q') || '').trim().toLowerCase();
+      const kind = url.searchParams.get('kind');
+      const direction = url.searchParams.get('direction');
+      const status = url.searchParams.get('status');
+      const senderQuery = (url.searchParams.get('sender') || '').trim().toLowerCase();
+      const senderDigits = senderQuery.replace(/\D/g, '');
+      const [chats, contacts] = gallery ? [[], {}] : await Promise.all([this.store.chats(workerId), this.store.contacts(workerId)]);
+      const byJid = new Map(chats.map((chat) => [chat.jid, chat]));
+      // One specific person: their saved name, WhatsApp name or number (in groups: who wrote it).
+      const fromSender = (message) => {
+        if (message.fromMe) return false;
+        const chat = byJid.get(message.chat);
+        const dm = !chat?.isGroup;
+        const names = [contacts[message.sender], contacts[message.senderAlt], message.pushName, dm && chat?.displayName];
+        if (names.some((name) => String(name || '').toLowerCase().includes(senderQuery))) return true;
+        if (senderDigits.length < 3) return false;
+        const numbers = [message.sender, message.senderAlt, dm && chat?.phone, dm && message.chat].map((value) => String(value || '').split('@')[0].replace(/\D/g, ''));
+        const wanted = senderDigits.replace(/^0/, '62');
+        return numbers.some((number) => number && (number.includes(senderDigits) || number.includes(wanted)));
+      };
+      const matches = (message) => {
+        if (gallery && !message.media?.id) return false;
+        if (kind === 'visual' ? !['image', 'video', 'gif'].includes(message.kind)
+          : kind === 'sound' ? !['audio', 'voice'].includes(message.kind)
+            : kind && kind !== message.kind) return false;
+        if (direction && Boolean(message.fromMe) !== (direction === 'out')) return false;
+        if (status === 'edited' && !message.edited) return false;
+        if (status === 'deleted' && !message.deleted) return false;
+        if (senderQuery && !fromSender(message)) return false;
+        const chat = byJid.get(message.chat);
+        return !query || [message.text, message.media?.fileName, message.pushName, chat?.displayName, chat?.phone, message.chat]
+          .some((value) => String(value || '').toLowerCase().includes(query));
+      };
+      const cursor = Number(url.searchParams.get('before'));
+      const list = await this.store.messages(workerId, jid, {
+        ...range, before: cursor || range.before, beforeId: url.searchParams.get('beforeId'),
+        beforeChat: url.searchParams.get('beforeChat'), limit: 41, matches
+      });
+      json(res, 200, { messages: list.slice(-40).reverse(), hasMore: list.length > 40 });
       return;
     }
-    // Plain-text export of one chat, downloaded as a .txt file.
+    const messages = rest.match(/^chats\/([^/]+)\/messages$/);
+    if (messages && req.method === 'GET') {
+      let range;
+      try { range = dateRange(url.searchParams); } catch (error) { json(res, 400, { error: error.message }); return; }
+      const before = Number(url.searchParams.get('before')) || range.before;
+      const beforeId = url.searchParams.get('beforeId');
+      const anchorId = url.searchParams.get('anchor');
+      const anchor = anchorId && Number.isFinite(before) ? { ts: before, id: anchorId } : null;
+      const limit = Math.min(200, Math.max(1, Math.trunc(Number(url.searchParams.get('limit'))) || 60));
+      const jid = decodeURIComponent(messages[1]);
+      // Newer page: the messages right after a cursor, so a jump to an old message can keep reading forward.
+      const after = Number(url.searchParams.get('after'));
+      if (Number.isFinite(after) && url.searchParams.has('after')) {
+        const afterId = url.searchParams.get('afterId') || '';
+        const newer = (await this.store.messages(workerId, jid, { since: after, limit: Infinity }))
+          .filter((message) => message.ts > after || (message.ts === after && message.id > afterId));
+        json(res, 200, { messages: newer.slice(0, limit), hasNewer: newer.length > limit });
+        return;
+      }
+      const [list, chat] = await Promise.all([this.store.messages(workerId, jid, { since: range.since, before: anchor ? before + 1 : before, beforeId, anchor, limit: limit + 1 }), this.store.chat(workerId, jid)]);
+      json(res, 200, { messages: list.slice(-limit), chat, hasMore: list.length > limit });
+      return;
+    }
+    // Download one chat with an optional WIB date range.
     const exported = rest.match(/^chats\/([^/]+)\/export$/);
     if (exported && req.method === 'GET') {
       const jid = decodeURIComponent(exported[1]);
-      const worker = (await this.workers.list()).find((item) => item.id === workerId);
-      const { title, text } = await this.store.exportText(workerId, jid, { meName: worker?.name || '' });
+      let range;
+      try { range = dateRange(url.searchParams); } catch (error) { json(res, 400, { error: error.message }); return; }
+      const format = url.searchParams.get('format') || 'txt';
+      if (!['txt', 'json'].includes(format)) { json(res, 400, { error: 'Format tidak valid.' }); return; }
+      let title;
+      let content;
+      if (format === 'json') {
+        const chat = await this.store.chat(workerId, jid);
+        title = chat?.name || chat?.pushName || jid;
+        const messages = await this.store.messages(workerId, jid, { ...range, limit: Infinity });
+        content = JSON.stringify({ title, jid, messages }, null, 2);
+      } else {
+        const worker = (await this.workers.list()).find((item) => item.id === workerId);
+        ({ title, text: content } = await this.store.exportText(workerId, jid, { ...range, meName: worker?.name || '' }));
+      }
       const safe = String(title || 'chat').replace(/[^\p{L}\p{N} _.-]+/gu, '').trim().replace(/\s+/g, '_').slice(0, 60) || 'chat';
-      const body = Buffer.from(text, 'utf8');
+      const fallback = safe.replace(/[^A-Za-z0-9_.-]/g, '_');
+      const body = Buffer.from(content, 'utf8');
       res.writeHead(200, {
         ...SECURITY_HEADERS,
-        'Content-Type': 'text/plain; charset=utf-8',
+        'Content-Type': format === 'json' ? 'application/json; charset=utf-8' : 'text/plain; charset=utf-8',
         'Content-Length': body.length,
-        'Content-Disposition': `attachment; filename="chat-${safe}.txt"; filename*=UTF-8''${encodeURIComponent(`chat-${safe}.txt`)}`
+        'Content-Disposition': `attachment; filename="chat-${fallback}.${format}"; filename*=UTF-8''${encodeURIComponent(`chat-${safe}.${format}`)}`
       });
       res.end(body);
       return;
@@ -321,7 +477,9 @@ export class ImportantWeb {
       return;
     }
     if (rest === 'settings' && req.method === 'GET') {
-      json(res, 200, { retention7d: this.workers.retention(workerId), usage: await this.store.usage(workerId) });
+      const breakdown = await this.store.usageDetails(workerId);
+      const usage = breakdown.messages + breakdown.media + breakdown.avatars + breakdown.other;
+      json(res, 200, { retention7d: this.workers.retention(workerId), usage, breakdown });
       return;
     }
     if (rest === 'retention' && req.method === 'PUT') {

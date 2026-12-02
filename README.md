@@ -22,7 +22,6 @@ Opsional untuk fitur penuh:
 - `ffprobe`
 - `libreoffice` atau `soffice`
 - `pdftoppm` dari Poppler atau ImageMagick `magick` untuk fallback `,toimg`
-- `tesseract` dengan data bahasa `eng` untuk membaca teks dari gambar stiker. Pasang untuk akun yang menjalankan bot. Di Debian/Ubuntu, `npm run setup:full` memasangnya bersama alat sistem lain, atau jalankan `sudo apt install tesseract-ocr tesseract-ocr-eng` dan restart bot.
 
 ## Setup Cepat
 
@@ -156,8 +155,10 @@ View-once/media:
 Sticker:
 
 - `,s` memakai kualitas maksimum secara default dan membuat canvas 512x512 dengan padding transparan.
-- Gunakan `q=1-100` untuk memilih kualitas, contoh `,s q=80` atau `,s Judul,Author q=80`.
-- Judul otomatis memakai teks dari gambar hasil `,s`, `,stimpa`, atau `,smeme`. Untuk stiker bergerak, hanya frame pertama yang diperiksa. `,stext` memakai teks yang diketik, dan `,smeme` memakai teks meme jika OCR tidak membacanya. Jika teks tidak ditemukan, judul memakai `sticker.defaultTitle`. Judul yang ditulis manual lewat `,s` tetap dipakai.
+- Gunakan `q=0.00001-100` (boleh desimal) untuk memilih kualitas, contoh `,s q=80`, `,s Judul,Author q=80`, atau `,s q=0.3` untuk stiker super pecah (`q=0.001` tinggal kotak besar, `q=0.00001` satu warna). Di bawah `q=50` audio stiker beraudio ikut turun kualitasnya.
+- Stiker dari link TikTok/IG/YouTube otomatis membuang frame hitam (letterbox) di sekitar video.
+- `,smeme -up <teks atas> -bottom <teks bawah>` membuat meme dengan teks atas dan bawah sekaligus; `,smeme up <teks>` / `,smeme down <teks>` tetap didukung.
+- Judul stiker default `:3` (`sticker.defaultTitle`); judul yang ditulis manual lewat `,s Judul,Author` tetap dipakai. `,stext` memakai teks yang diketik.
 - Bot hanya menurunkan kualitas/resolusi lebih lanjut jika diperlukan agar ukuran sticker dapat dikirim WhatsApp.
 - Jika stiker sumber punya audio, `,s` membawa audio itu. Untuk reply ke stiker lama yang audionya belum pernah diterima bot, kirim ulang stiker ke chat sebelum memakai `,s`.
 
@@ -233,7 +234,9 @@ Stiker bergerak dengan gambar edit:
 - Ketik `,end` atau beri reaksi ✅/👍/❤️ pada prompt sesi. Bot menaruh gabungan perubahan pada setiap frame asli, lalu mengirim stiker WebP bergerak. `,cancel` atau ❌/👎/❎ membatalkan. Pemilik sesi dan nomor admin/host dapat mengakhiri/membatalkan sesi; pengguna lain tidak bisa.
 - Lapisan edit tetap pada posisi yang sama sementara animasi asli berjalan. Menghapus bagian asli atau menggerakkan lapisan edit secara terpisah belum didukung.
 - Audio stiker bisa diambil dari link: `,stimpa <link>` sambil reply stiker, atau kirim link di dalam sesi. Link bisa file mp3/video langsung, atau link sosmed (TikTok, Instagram, YouTube, X, Facebook, Threads, SoundCloud, dll.) yang diunduh dengan `yt-dlp`. Tambahkan waktu mulai untuk mengambil 10 detik dari bagian tertentu, contoh `,stimpa https://youtu.be/xxxx 1:05`.
+- Di dalam sesi, kirim stiker beraudio (atau reply stiker beraudio) untuk memakai audionya. Boleh hanya ganti audio tanpa edit gambar: kirim audio/VN/video/stiker beraudio/link, lalu `,end`.
 - `,s -a <link TikTok/IG/YouTube>` mengunduh potongan video (±12 detik, maks 480p) lalu langsung menjadikannya stiker beraudio. Tanpa `-a` stikernya tanpa suara. Tambahkan waktu mulai, contoh `,s -a https://youtu.be/xxxx 1:05`. File unduhan langsung dihapus setelah stiker dikirim.
+- `,s -a <link mp3 / TikTok / IG / YouTube> [1:05]` sambil kirim/reply gambar, stiker, atau video: stikernya dari media itu, suaranya diambil dari link (±10 detik).
 - `,dl <link>` mengunduh video (maks 720p, 64 MB) atau semua foto carousel (maks 10) dari TikTok, Instagram, YouTube, dll. lalu mengirimnya ke chat. `,dl mp3 <link>` hanya audio. Bisa juga reply pesan berisi link. Folder unduhan langsung dihapus setelah terkirim.
 - Hanya potongan pendek yang diunduh, ke folder sementara sendiri di `temp/`. Folder itu langsung dihapus setelah audio jadi (berhasil atau gagal). `yt-dlp` dipasang oleh `npm run setup:full` ke `~/.local/bin/yt-dlp`; cek dengan `npm run doctor`. Kalau belum ada, bot mencarinya lagi saat `,dl`/`,stimpa` dipakai (tanpa restart) dan memasangnya sendiri ke `~/.local/bin` bila perlu. Perintah `npm run ...` harus dijalankan di folder bot (`cd ~/projects/IrObot-wa`).
 
@@ -359,7 +362,7 @@ Service `important`:
 
 - Pasif: semua pesan masuk dan keluar worker (teks, foto, video, stiker, audio/VN, dokumen, lokasi, kontak, polling, view-once), termasuk pesan yang dikirim dari HP worker sendiri, dicatat beserta waktu, balasan (quote), edit, hapus, reaksi, nama kontak, foto profil, dan nama grup.
 - Data disimpan terenkripsi AES-256-GCM di `important.root` (`data/config.json`, contoh `/home/iro/hdd25/services/IrObot-wa/important/<id worker>/`). Kunci enkripsi ada di `data/important-secret.json` (di luar disk data, mode 600), jadi file di HDD tidak bisa dibaca sendiri. Jangan hapus file kunci itu: tanpa kunci, data lama tidak bisa dibuka.
-- Web UI mirip WhatsApp Web di port `important.port` (default `8790`), hanya listen di IP Tailscale (`tailscale ip -4`), misalnya `http://minipc.nyala-duck.ts.net:8790`. Server web hanya jalan jika ada worker dengan service ini.
+- Web UI mirip WhatsApp Web di port `important.port` (default `8790`), hanya listen di IP Tailscale (`tailscale ip -4`) dan IP NetBird (`netbird status`), misalnya `http://minipc.nyala-duck.ts.net:8790` atau `http://minipc.netbird.cloud:8790`. Kalau salah satu VPN baru nyala belakangan, bot mengeceknya ulang tiap menit. Server web hanya jalan jika ada worker dengan service ini.
 - Login memakai key dari `,worker key` (hanya hash scrypt yang disimpan). Maksimal 5 percobaan salah per 15 menit per IP. Login bertahan 7 hari atau sampai `,worker key reset`.
 - Tiap worker `important` punya tab sendiri. Di ⚙️ Pengaturan: **Hapus semua data** (pesan, media, foto profil worker itu dihapus dari server) dan **Auto-hapus 7 hari** (dicek tiap jam; pesan dan media lebih dari 7 hari dihapus).
 - Di header chat: tombol ⬇️ **Download chat** (file `.txt` berisi `[waktu] nama : pesan`, media ditulis `[stiker]`, `[video]`, dll.) dan toggle **Log** per kontak/grup. Kalau off (abu-abu), pesan baru dari chat itu tidak dicatat sama sekali (termasuk media) sampai dinyalakan lagi.

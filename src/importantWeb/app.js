@@ -14,9 +14,17 @@ const state = {
   chatJid: null,
   messages: [],
   hasMore: false,
-  loadingOlder: false,
+  loadingOlder: null,
+  olderError: false,
+  hasNewer: false,
+  loadingNewer: null,
+  newerError: false,
+  lastUserScroll: 0,
   search: '',
-  events: null
+  events: null,
+  chatLoad: 0,
+  chatListLoad: 0,
+  history: false
 };
 
 const TZ = 'Asia/Jakarta';
@@ -31,7 +39,7 @@ async function api(path, options = {}) {
     ...options,
     headers: { 'X-Requested-With': 'iw', ...(options.body ? { 'Content-Type': 'application/json' } : {}), ...(options.headers || {}) }
   });
-  if (response.status === 401 && !path.endsWith('/login')) {
+  if (response.status === 401 && !path.endsWith('/login') && !options.signal?.aborted) {
     showLogin();
     throw new Error('Belum login');
   }
@@ -146,6 +154,11 @@ function markSeen(jid, ts) {
 function showLogin(message = '') {
   state.events?.close();
   state.events = null;
+  state.chatLoad += 1;
+  state.chatListLoad += 1;
+  state.workerId = null;
+  state.chatJid = null;
+  for (const dialog of document.querySelectorAll('dialog[open]')) dialog.close();
   $('app').hidden = true;
   $('login').hidden = false;
   $('login-error').textContent = message;
@@ -176,15 +189,19 @@ $('logout').addEventListener('click', async () => {
 // ---------- workers ----------
 function renderTabs() {
   const tabs = $('tabs');
+  const focused = tabs.contains(document.activeElement) ? document.activeElement.dataset.worker : null;
   tabs.replaceChildren();
   for (const worker of state.workers) {
     const tab = el('button', `tab${worker.id === state.workerId ? ' active' : ''}`);
     tab.append(avatar(worker.hasAvatar ? `/api/w/${worker.id}/avatar` : '', worker.name || worker.phone, `w${worker.id}`));
     tab.append(el('span', '', worker.name || prettyNumber(worker.phone)));
     tab.append(el('span', `dot${worker.status === 'online' ? ' online' : ''}`));
+    tab.dataset.worker = worker.id;
+    tab.setAttribute('aria-pressed', String(worker.id === state.workerId));
     tab.title = `Worker #${worker.id} · ${prettyNumber(worker.phone)} · ${worker.status}`;
     tab.addEventListener('click', () => selectWorker(worker.id));
     tabs.append(tab);
+    if (tab.dataset.worker === focused) tab.focus({ preventScroll: true });
   }
 }
 
@@ -203,6 +220,9 @@ function renderWorkerCard() {
 async function selectWorker(id) {
   state.workerId = id;
   state.chatJid = null;
+  state.chats = [];
+  state.contacts = {};
+  renderChats();
   localStorage.setItem('iw-worker', String(id));
   renderTabs();
   renderWorkerCard();
@@ -211,15 +231,29 @@ async function selectWorker(id) {
 }
 
 // ---------- chat list ----------
-async function loadChats() {
+function chatFeedback(text, retry = false) {
+  $('chat-feedback').hidden = !text;
+  $('chat-empty').textContent = text;
+  $('retry-chats').hidden = !retry;
+}
+
+async function loadChats({ initial = false } = {}) {
   if (!state.workerId) return;
   const workerId = state.workerId;
-  const data = await api(`/api/w/${workerId}/chats`);
-  if (workerId !== state.workerId) return;
-  state.chats = data.chats;
-  state.contacts = data.contacts || {};
-  renderChats();
+  const request = ++state.chatListLoad;
+  if (initial || !state.chats.length) chatFeedback('Memuat daftar chat…');
+  try {
+    const data = await api(`/api/w/${workerId}/chats`);
+    if (request !== state.chatListLoad) return;
+    state.chats = data.chats;
+    state.contacts = data.contacts || {};
+    renderChats();
+  } catch (error) {
+    if (request === state.chatListLoad) chatFeedback(`Gagal memuat chat. ${error.message}`, true);
+  }
 }
+
+$('retry-chats').addEventListener('click', () => loadChats({ initial: true }));
 
 function renderChats() {
   const list = $('chat-list');
@@ -229,11 +263,15 @@ function renderChats() {
     || chatTitle(chat).toLowerCase().includes(query)
     || String(chat.phone || chat.jid).includes(query)
     || String(chat.lastPreview || '').toLowerCase().includes(query));
+  const focused = list.contains(document.activeElement) ? document.activeElement.dataset.jid : null;
   list.replaceChildren();
-  $('chat-empty').hidden = state.chats.length > 0;
+  chatFeedback(chats.length ? '' : query ? 'Tidak ada chat yang cocok.' : 'Belum ada chat tercatat untuk worker ini.');
   for (const chat of chats) {
     const unread = !chat.lastFromMe && chat.lastTs > (seen[chat.jid] || 0) && chat.jid !== state.chatJid;
-    const item = el('li', `chat-item${chat.jid === state.chatJid ? ' active' : ''}${unread ? ' unread' : ''}`);
+    const row = el('li');
+    const item = el('button', `chat-item${chat.jid === state.chatJid ? ' active' : ''}${unread ? ' unread' : ''}`);
+    item.dataset.jid = chat.jid;
+    if (chat.jid === state.chatJid) item.setAttribute('aria-current', 'true');
     item.append(avatar(chat.avatarId ? `/api/w/${state.workerId}/avatar/${chat.avatarId}` : '', chatTitle(chat), chat.jid));
     const body = el('div', 'body');
     const top = el('div', 'row');
@@ -245,7 +283,9 @@ function renderChats() {
     body.append(top, bottom);
     item.append(body);
     item.addEventListener('click', () => openChat(chat.jid));
-    list.append(item);
+    row.append(item);
+    list.append(row);
+    if (chat.jid === focused) item.focus({ preventScroll: true });
   }
 }
 
@@ -256,27 +296,79 @@ $('search').addEventListener('input', (event) => {
 
 // ---------- messages ----------
 function closeChat() {
+  state.chatLoad += 1;
+  clearTimeout(messagesTimer);
   $('chat-view').hidden = true;
   $('chat-placeholder').hidden = false;
   $('app').classList.remove('chat-open');
 }
 
 $('back').addEventListener('click', () => {
+  const jid = state.chatJid;
   state.chatJid = null;
   closeChat();
   renderChats();
+  $('chat-list').querySelector(`[data-jid="${CSS.escape(jid)}"]`)?.focus();
 });
 
-async function openChat(jid) {
+function chatPath(jid = state.chatJid) {
+  return `/api/w/${state.workerId}/chats/${encodeURIComponent(jid)}`;
+}
+
+async function openChat(jid, { date = '', anchor = null } = {}) {
+  clearTimeout(messagesTimer);
+  state.chatLoad += 1;
+  const request = state.chatLoad;
   state.chatJid = jid;
   state.messages = [];
+  state.hasMore = false;
+  state.olderError = false;
+  state.hasNewer = false;
+  state.newerError = false;
+  state.history = Boolean(date || anchor);
+  $('history-date').value = date;
+  const context = $('history-context');
+  context.textContent = date ? `Riwayat sampai ${date} (WIB)` : 'Riwayat di sekitar hasil pencarian';
+  context.hidden = !state.history;
   $('chat-placeholder').hidden = true;
   $('chat-view').hidden = false;
   $('app').classList.add('chat-open');
   renderChatHeader();
-  $('messages').replaceChildren(el('div', 'loader', 'Memuat pesan…'));
   renderChats();
-  await loadMessages({ scroll: 'bottom' });
+  const pane = $('messages');
+  pane.replaceChildren(el('div', 'loader', 'Memuat pesan…'));
+  pane.focus({ preventScroll: true });
+  try {
+    await loadMessages({ scroll: 'bottom', date, anchor });
+    if (request !== state.chatLoad) return;
+    if (state.history) {
+      state.hasNewer = true;
+      // A search jump also shows what came after the found message, not only what came before.
+      if (anchor) await loadNewer({ initial: true });
+    }
+    if (anchor && request === state.chatLoad && !jumpTo(anchor.id, { smooth: false })) {
+      context.textContent = 'Pesan hasil pencarian sudah tidak tersedia.';
+    }
+  } catch (error) {
+    if (request === state.chatLoad) showMessageError(error, () => openChat(jid, { date, anchor }));
+  }
+}
+
+$('history-form').addEventListener('submit', (event) => {
+  event.preventDefault();
+  openChat(state.chatJid, { date: $('history-date').value });
+});
+$('latest').addEventListener('click', () => openChat(state.chatJid));
+
+function showMessageError(error, retry) {
+  const box = el('div', 'loader');
+  box.setAttribute('role', 'status');
+  const button = el('button', 'btn-plain', 'Coba lagi');
+  button.addEventListener('click', retry);
+  box.append(el('span', '', `Gagal memuat pesan. ${error.message} `), button);
+  const pane = $('messages');
+  pane.querySelector('.loader')?.remove();
+  pane.prepend(box);
 }
 
 function renderChatHeader() {
@@ -295,7 +387,7 @@ function renderChatHeader() {
   }
   if (chat.count) parts.push(`${chat.count} pesan tercatat`);
   $('chat-sub').textContent = parts.join(' · ');
-  $('export-chat').href = `/api/w/${state.workerId}/chats/${encodeURIComponent(chat.jid)}/export`;
+  $('chat-logging').disabled = false;
   renderLogging(!chat.paused);
 }
 
@@ -310,37 +402,55 @@ function renderLogging(on) {
 $('chat-logging').addEventListener('change', async (event) => {
   const enabled = event.target.checked;
   const jid = state.chatJid;
+  const workerId = state.workerId;
+  const request = state.chatLoad;
+  event.target.disabled = true;
   renderLogging(enabled);
   try {
-    await api(`/api/w/${state.workerId}/chats/${encodeURIComponent(jid)}/logging`, { method: 'PUT', body: JSON.stringify({ enabled }) });
+    await api(`${chatPath(jid)}/logging`, { method: 'PUT', body: JSON.stringify({ enabled }) });
+    if (workerId !== state.workerId) return;
     const chat = state.chats.find((item) => item.jid === jid);
     if (chat) chat.paused = enabled ? undefined : true;
     renderChats();
   } catch (error) {
-    renderLogging(!enabled);
-    alert(error.message);
+    if (request === state.chatLoad) {
+      renderLogging(!enabled);
+      $('chat-footer').textContent += ` · Gagal menyimpan: ${error.message}`;
+    }
+  } finally {
+    if (request === state.chatLoad) event.target.disabled = false;
   }
 });
 
-async function loadMessages({ scroll = 'keep', before = null } = {}) {
+async function loadMessages({ scroll = 'keep', before = null, date = '', anchor = null } = {}) {
   const jid = state.chatJid;
-  const workerId = state.workerId;
+  const request = state.chatLoad;
   const params = new URLSearchParams({ limit: '60' });
-  if (before) params.set('before', String(before));
-  const data = await api(`/api/w/${workerId}/chats/${encodeURIComponent(jid)}/messages?${params}`);
-  if (jid !== state.chatJid || workerId !== state.workerId) return;
+  if (date) params.set('to', date);
+  if (before) {
+    params.set('before', String(before.ts));
+    params.set('beforeId', before.id);
+  }
+  if (anchor) {
+    params.set('before', String(anchor.ts));
+    params.set('anchor', anchor.id);
+  }
+  const data = await api(`${chatPath(jid)}/messages?${params}`);
+  if (request !== state.chatLoad) return;
   if (before) {
     const known = new Set(state.messages.map((item) => item.id));
     state.messages = [...data.messages.filter((item) => !known.has(item.id)), ...state.messages];
+    state.hasMore = data.hasMore;
   } else {
-    const older = state.messages.filter((item) => data.messages.length && item.ts < data.messages[0].ts);
+    const first = data.messages[0];
+    const older = state.messages.filter((item) => first
+      && (item.ts < first.ts || (item.ts === first.ts && item.id < first.id)));
     state.messages = [...older, ...data.messages];
+    if (!older.length) state.hasMore = data.hasMore;
   }
-  // Only a fresh open or a scroll-up page tells whether older messages exist.
-  if (before || state.messages.length === data.messages.length) state.hasMore = data.hasMore;
   renderMessages(scroll);
   const last = state.messages.at(-1);
-  if (last) markSeen(jid, last.ts);
+  if (last && !state.history) markSeen(jid, last.ts);
 }
 
 function renderMessages(scroll) {
@@ -349,8 +459,12 @@ function renderMessages(scroll) {
   const oldHeight = pane.scrollHeight;
   const oldTop = pane.scrollTop;
   pane.replaceChildren();
-  if (state.hasMore) pane.append(el('div', 'loader', 'Gulir ke atas untuk pesan lama'));
-  if (!state.messages.length) pane.append(el('div', 'loader', 'Belum ada pesan.'));
+  if (state.hasMore) {
+    const older = el('button', 'loader btn-plain', 'Muat pesan lebih lama');
+    older.addEventListener('click', loadOlder);
+    pane.append(older);
+  }
+  if (!state.messages.length) pane.append(el('div', 'loader', state.history ? 'Tidak ada pesan hingga tanggal ini.' : 'Belum ada pesan.'));
   const chat = state.chats.find((item) => item.jid === state.chatJid);
   let lastDay = '';
   let lastSender = '';
@@ -364,6 +478,11 @@ function renderMessages(scroll) {
     const first = message.sender !== lastSender;
     lastSender = message.sender;
     pane.append(renderMessage(message, { first, group: chat?.isGroup }));
+  }
+  if (state.history && state.hasNewer) {
+    const newer = el('button', 'loader btn-plain', state.loadingNewer === state.chatLoad ? 'Memuat pesan lebih baru…' : 'Muat pesan lebih baru');
+    newer.addEventListener('click', () => loadNewer());
+    pane.append(newer);
   }
   if (scroll === 'bottom' || (scroll === 'auto' && atBottom)) pane.scrollTop = pane.scrollHeight;
   else if (scroll === 'older') pane.scrollTop = pane.scrollHeight - oldHeight + oldTop;
@@ -391,7 +510,8 @@ function renderMedia(message, bubble) {
     bubble.append(stickerMenu(media));
     if (media.audioId || media.sound) {
       // Sound sticker: no separate player. A tap plays the sound once, like WhatsApp.
-      const wrap = el('div', 'sticker-wrap');
+      const wrap = el(media.audioId ? 'button' : 'div', 'sticker-wrap');
+      if (media.audioId) wrap.setAttribute('aria-label', 'Putar atau jeda suara stiker');
       img.replaceWith(wrap);
       wrap.append(img);
       const icon = el('span', 'sticker-sound-icon', media.audioId ? '🔊' : '🔇');
@@ -437,8 +557,11 @@ function renderMedia(message, bubble) {
     img.src = url;
     img.alt = 'Foto';
     img.loading = 'lazy';
-    img.addEventListener('click', () => openViewer(url));
-    bubble.append(img);
+    const button = el('button', 'image-open');
+    button.setAttribute('aria-label', 'Buka foto');
+    button.addEventListener('click', () => openViewer(url));
+    button.append(img);
+    bubble.append(button);
     return false;
   }
   if (message.kind === 'video' || message.kind === 'gif') {
@@ -533,7 +656,7 @@ function renderMessage(message, { first, group }) {
   }
   if (message.forwarded) bubble.append(el('div', 'tag', '↪ Diteruskan'));
   if (message.quoted) {
-    const quote = el('div', 'quoted');
+    const quote = el('button', 'quoted');
     quote.append(el('strong', '', nameFor(message.quoted.sender, 'Pesan')));
     quote.append(el('span', '', message.quoted.text || kindLabel(message.quoted.kind)));
     quote.addEventListener('click', () => jumpTo(message.quoted.id));
@@ -599,95 +722,426 @@ function renderMessage(message, { first, group }) {
   return row;
 }
 
-function jumpTo(id) {
+function jumpTo(id, { smooth = true } = {}) {
   const target = $('messages').querySelector(`[data-id="${CSS.escape(id)}"]`);
-  if (!target) return;
-  target.scrollIntoView({ block: 'center', behavior: 'smooth' });
+  if (!target) return false;
+  target.scrollIntoView({ block: 'center', behavior: !smooth || matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth' });
   target.classList.remove('flash');
   void target.offsetWidth;
   target.classList.add('flash');
+  return true;
 }
 
-$('messages').addEventListener('scroll', async (event) => {
+// History view: the page right after the newest loaded message. Reaching the end returns to live mode.
+async function loadNewer({ initial = false } = {}) {
+  if (!state.history || !state.hasNewer || state.loadingNewer === state.chatLoad || !state.messages.length) return;
+  const request = state.chatLoad;
+  const jid = state.chatJid;
+  const last = state.messages.at(-1);
+  state.newerError = false;
+  state.loadingNewer = request;
+  try {
+    const params = new URLSearchParams({ limit: '60', after: String(last.ts), afterId: last.id });
+    const data = await api(`${chatPath(jid)}/messages?${params}`);
+    if (request !== state.chatLoad) return;
+    const known = new Set(state.messages.map((item) => item.id));
+    state.messages = [...state.messages, ...data.messages.filter((item) => !known.has(item.id))];
+    state.hasNewer = data.hasNewer;
+    if (!state.hasNewer) {
+      // Caught up with the newest message: live updates resume.
+      state.history = false;
+      $('history-context').hidden = true;
+      $('history-date').value = '';
+      const newest = state.messages.at(-1);
+      if (newest) markSeen(jid, newest.ts);
+    }
+    state.loadingNewer = null;
+    renderMessages(initial ? 'none' : 'keep');
+  } catch (error) {
+    if (request === state.chatLoad) {
+      state.newerError = true;
+      showMessageError(error, () => loadNewer());
+    }
+  } finally {
+    if (state.loadingNewer === request) state.loadingNewer = null;
+  }
+}
+
+async function loadOlder() {
+  if (!state.hasMore || state.loadingOlder === state.chatLoad || !state.messages.length) return;
+  const request = state.chatLoad;
+  state.olderError = false;
+  state.loadingOlder = request;
+  try {
+    await loadMessages({ before: state.messages[0], scroll: 'older' });
+  } catch (error) {
+    if (request === state.chatLoad) {
+      state.olderError = true;
+      showMessageError(error, loadOlder);
+    }
+  } finally {
+    if (state.loadingOlder === request) state.loadingOlder = null;
+  }
+}
+
+// Newer pages load only on a scroll the user makes, not on the jump/scroll the app does itself.
+for (const type of ['wheel', 'touchmove', 'keydown', 'pointerdown']) {
+  $('messages').addEventListener(type, () => { state.lastUserScroll = Date.now(); }, { passive: true });
+}
+$('messages').addEventListener('scroll', (event) => {
   const pane = event.target;
-  if (pane.scrollTop > 80 || !state.hasMore || state.loadingOlder || !state.messages.length) return;
-  state.loadingOlder = true;
-  try { await loadMessages({ before: state.messages[0].ts, scroll: 'older' }); } finally { state.loadingOlder = false; }
-});
+  if (pane.scrollTop <= 80 && !state.olderError) loadOlder();
+  if (state.history && state.hasNewer && !state.newerError && Date.now() - state.lastUserScroll < 1500
+    && pane.scrollHeight - pane.scrollTop - pane.clientHeight < 80) loadNewer();
+}, { passive: true });
 
 function openViewer(url) {
-  const viewer = $('viewer');
-  const img = new Image();
-  img.src = url;
-  img.alt = '';
-  viewer.replaceChildren(img);
-  viewer.hidden = false;
+  $('viewer-image').src = url;
+  $('viewer').showModal();
 }
-$('viewer').addEventListener('click', () => { $('viewer').hidden = true; });
-document.addEventListener('keydown', (event) => { if (event.key === 'Escape') $('viewer').hidden = true; });
+$('viewer').addEventListener('close', () => $('viewer-image').removeAttribute('src'));
 
-// ---------- settings ----------
-$('open-settings').addEventListener('click', async () => {
+// ---------- search, gallery and export ----------
+for (const button of document.querySelectorAll('[data-close]')) {
+  button.addEventListener('click', () => $(button.dataset.close).close());
+}
+
+function formParams(form) {
+  const params = new URLSearchParams();
+  for (const [key, value] of new FormData(form)) if (value.trim()) params.set(key, value.trim());
+  return params;
+}
+
+const collectionRequests = new Map();
+
+async function loadCollection(id, url, query, render, { empty, cursor } = {}) {
+  const dialog = $(id === 'search' ? 'search-dialog' : id);
+  const results = $(`${id}-results`);
+  const feedback = $(`${id}-feedback`);
+  const status = feedback.querySelector('p');
+  const button = feedback.querySelector('button');
+  const params = new URLSearchParams(query);
+  const controller = new AbortController();
+  collectionRequests.get(id)?.abort();
+  collectionRequests.set(id, controller);
+  if (cursor) {
+    params.set('before', cursor.ts);
+    params.set('beforeId', cursor.id);
+    params.set('beforeChat', cursor.chat);
+  } else {
+    results.replaceChildren();
+  }
+  status.textContent = 'Memuat…';
+  button.hidden = true;
+  const action = (label, next) => {
+    button.textContent = label;
+    button.onclick = () => loadCollection(id, url, query, render, { empty, cursor: next });
+    button.hidden = false;
+  };
+  try {
+    const data = await api(`${url}?${params}`, { signal: controller.signal });
+    if (controller.signal.aborted || !dialog.open) return;
+    results.append(...data.messages.map(render));
+    status.textContent = results.children.length ? `${results.children.length} ditampilkan` : empty;
+    if (data.hasMore) action('Muat lebih banyak', data.messages.at(-1));
+  } catch (error) {
+    if (controller.signal.aborted || !dialog.open) return;
+    status.textContent = `Gagal memuat. ${error.message}`;
+    action('Coba lagi', cursor);
+  }
+}
+
+function searchResult(message) {
+  const chat = state.chats.find((item) => item.jid === message.chat) || { jid: message.chat };
+  const button = el('button', 'result-item');
+  const text = message.text || message.media?.fileName || kindLabel(message.kind);
   const worker = state.workers.find((item) => item.id === state.workerId);
-  if (!worker) return;
-  $('settings-title').textContent = `Pengaturan · ${worker.name || prettyNumber(worker.phone)}`;
-  $('settings-usage').textContent = 'Menghitung…';
-  $('settings').showModal();
-  const data = await api(`/api/w/${worker.id}/settings`);
-  $('retention').checked = data.retention7d;
-  $('settings-usage').textContent = `Data tersimpan: ${formatBytes(data.usage) || '0 B'} · ${state.chats.length} chat`;
+  const who = message.fromMe ? `${worker ? workerName(worker) : 'Worker'} (worker)`
+    : chat.isGroup ? nameFor(message.sender, message.pushName) : chatTitle(chat);
+  button.append(el('strong', '', chatTitle(chat)), el('span', '', `${who}: ${text.slice(0, 200)}`),
+    el('small', '', `${dayLabel(message.ts)} · ${fmtTime.format(message.ts)} WIB · ${message.fromMe ? 'Keluar' : 'Masuk'}${message.edited ? ' · Diedit' : ''}${message.deleted ? ' · Dihapus' : ''}`));
+  button.addEventListener('click', () => {
+    $('search-dialog').close();
+    openChat(message.chat, { anchor: message });
+  });
+  return button;
+}
+
+$('open-search').addEventListener('click', () => {
+  if (!state.workerId) return;
+  $('search-results').replaceChildren();
+  $('search-feedback').querySelector('p').textContent = 'Gunakan kata kunci atau filter untuk mencari pesan worker ini.';
+  $('search-feedback').querySelector('button').hidden = true;
+  // Suggestions for "Orang tertentu": saved contacts and private chats of this worker.
+  const names = new Set([...Object.values(state.contacts), ...state.chats.filter((chat) => !chat.isGroup).map((chat) => chat.displayName)]
+    .map((name) => String(name || '').trim()).filter(Boolean));
+  $('sender-options').replaceChildren(...[...names].sort((a, b) => a.localeCompare(b, 'id')).slice(0, 500)
+    .map((name) => Object.assign(document.createElement('option'), { value: name })));
+  $('search-dialog').showModal();
+});
+$('search-dialog').addEventListener('close', () => collectionRequests.get('search')?.abort());
+$('message-search').addEventListener('submit', (event) => {
+  event.preventDefault();
+  loadCollection('search', `/api/w/${state.workerId}/chats/search`, formParams(event.currentTarget), searchResult,
+    { empty: 'Tidak ada pesan yang cocok.' });
 });
 
-$('retention').addEventListener('change', async (event) => {
-  const enabled = event.target.checked;
+function galleryTile(message) {
+  const tile = el('article', 'media-tile');
+  const content = el('div', message.kind === 'sticker' ? 'bubble bare' : '');
+  renderMedia(message, content);
+  const video = content.querySelector('video');
+  if (video) {
+    video.preload = 'none';
+    video.autoplay = false;
+    video.controls = true;
+  }
+  const jump = el('button', 'btn-plain', 'Buka pesan');
+  jump.addEventListener('click', () => {
+    $('gallery').close();
+    openChat(message.chat, { anchor: message });
+  });
+  tile.append(content, el('small', '', `${kindLabel(message.kind)} · ${dayLabel(message.ts)}`), jump);
+  return tile;
+}
+
+function selectGalleryTab(kind) {
+  for (const button of $('gallery-tabs').querySelectorAll('button')) {
+    button.setAttribute('aria-pressed', String(button.dataset.kind === kind));
+  }
+  loadCollection('gallery', `${chatPath()}/media`, new URLSearchParams({ kind }), galleryTile,
+    { empty: 'Belum ada media tersimpan untuk kategori ini.' });
+}
+
+$('open-gallery').addEventListener('click', () => {
+  $('gallery').showModal();
+  selectGalleryTab('');
+});
+$('gallery-tabs').addEventListener('click', (event) => {
+  const button = event.target.closest('button[data-kind]');
+  if (button) selectGalleryTab(button.dataset.kind);
+});
+$('gallery').addEventListener('close', () => {
+  collectionRequests.get('gallery')?.abort();
+  $('gallery-results').replaceChildren();
+});
+
+function displayError(id, message = '') {
+  $(id).textContent = message;
+  $(id).hidden = !message;
+}
+
+$('export-chat').addEventListener('click', () => {
+  displayError('export-error');
+  $('export-form').reset();
+  $('export-dialog').showModal();
+});
+$('export-form').addEventListener('submit', async (event) => {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const button = form.querySelector('button[type="submit"], .action-button');
+  const params = formParams(form);
+  const url = `${chatPath()}/export?${params}`;
+  displayError('export-error');
+  button.disabled = true;
   try {
-    await api(`/api/w/${state.workerId}/retention`, { method: 'PUT', body: JSON.stringify({ enabled }) });
-    if (enabled) await loadChats();
+    const response = await fetch(url);
+    if (response.status === 401) { showLogin(); return; }
+    if (!response.ok) {
+      const data = await response.json().catch(() => ({}));
+      throw new Error(data.error || `HTTP ${response.status}`);
+    }
+    const blob = await response.blob();
+    if (!$('export-dialog').open) return;
+    const link = el('a');
+    const filename = response.headers.get('Content-Disposition')?.match(/filename\*=UTF-8''([^;]+)/i)?.[1];
+    link.download = filename ? decodeURIComponent(filename) : `chat.${params.get('format')}`;
+    link.href = URL.createObjectURL(blob);
+    document.body.append(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(link.href), 30_000);
+    $('export-dialog').close();
   } catch (error) {
-    event.target.checked = !enabled;
-    alert(error.message);
+    displayError('export-error', `Gagal mengekspor. ${error.message}`);
+  } finally {
+    button.disabled = false;
   }
 });
 
-$('purge').addEventListener('click', async () => {
+// ---------- settings ----------
+for (const id of ['theme', 'text-size', 'density']) {
+  const control = $(id);
+  const saved = localStorage.getItem(`iw-${id}`);
+  if (Array.from(control.options).some((option) => option.value === saved)) control.value = saved;
+  const apply = () => {
+    const root = document.documentElement;
+    if (id === 'theme' && control.value === 'system') root.removeAttribute('data-theme');
+    else root.setAttribute(`data-${id}`, control.value);
+  };
+  apply();
+  control.addEventListener('change', () => {
+    localStorage.setItem(`iw-${id}`, control.value);
+    apply();
+  });
+}
+
+async function loadSettings(workerId) {
+  $('retention').disabled = true;
+  $('settings-usage').textContent = 'Menghitung penyimpanan…';
+  try {
+    const data = await api(`/api/w/${workerId}/settings`);
+    if (workerId !== state.workerId || !$('settings').open) return;
+    const { messages, media, avatars, other, expiring } = data.breakdown;
+    const bytes = (value) => formatBytes(value) || '0 B';
+    $('retention').checked = data.retention7d;
+    $('settings-usage').textContent = `Total ${bytes(data.usage)} · Log ${bytes(messages)} · Media ${bytes(media)} · Foto profil ${bytes(avatars)} · Lainnya ${bytes(other)}. Log dan media yang melewati batas retensi 7 hari: ${bytes(expiring)}.`;
+    $('retention').disabled = false;
+  } catch (error) {
+    $('settings-usage').textContent = `Gagal memuat penyimpanan. ${error.message}`;
+  }
+}
+
+let purgeTarget = null;
+function workerName(worker) {
+  return worker.name || prettyNumber(worker.phone) || `Worker #${worker.id}`;
+}
+
+$('open-settings').addEventListener('click', () => {
   const worker = state.workers.find((item) => item.id === state.workerId);
-  const answer = prompt(`Hapus SEMUA pesan & media worker #${worker.id} dari server?\nKetik HAPUS untuk lanjut.`);
-  if (answer !== 'HAPUS') return;
-  await api(`/api/w/${worker.id}/data`, { method: 'DELETE' });
-  $('settings').close();
-  state.chatJid = null;
-  closeChat();
-  await loadChats();
+  if (!worker) return;
+  displayError('settings-error');
+  $('settings-title').textContent = `Pengaturan · ${workerName(worker)}`;
+  $('settings').showModal();
+  loadSettings(worker.id);
+});
+
+$('retention').addEventListener('change', async (event) => {
+  const control = event.target;
+  const enabled = control.checked;
+  const workerId = state.workerId;
+  control.disabled = true;
+  displayError('settings-error');
+  try {
+    await api(`/api/w/${workerId}/retention`, { method: 'PUT', body: JSON.stringify({ enabled }) });
+    if (enabled) await loadChats();
+    await loadSettings(workerId);
+  } catch (error) {
+    control.checked = !enabled;
+    control.disabled = false;
+    displayError('settings-error', error.message);
+  }
+});
+
+$('purge').addEventListener('click', () => {
+  const worker = state.workers.find((item) => item.id === state.workerId);
+  if (!worker) return;
+  purgeTarget = { id: worker.id, name: workerName(worker) };
+  $('purge-description').textContent = `Semua pesan, media, dan foto profil ${purgeTarget.name} (#${worker.id}) akan dihapus permanen dari server.`;
+  $('purge-name').textContent = purgeTarget.name;
+  $('purge-confirm').value = '';
+  $('purge-submit').disabled = true;
+  displayError('purge-error');
+  $('purge-dialog').showModal();
+});
+$('purge-confirm').addEventListener('input', () => {
+  $('purge-submit').disabled = $('purge-confirm').value !== purgeTarget?.name;
+});
+$('purge-form').addEventListener('submit', async (event) => {
+  event.preventDefault();
+  const target = purgeTarget;
+  if (!target || $('purge-confirm').value !== target.name || $('purge-submit').disabled) return;
+  $('purge-submit').disabled = true;
+  $('purge-confirm').disabled = true;
+  try {
+    await api(`/api/w/${target.id}/data`, { method: 'DELETE' });
+    $('purge-dialog').close();
+    if (target.id === state.workerId) {
+      $('settings').close();
+      state.chatJid = null;
+      closeChat();
+      await loadChats();
+    }
+  } catch (error) {
+    displayError('purge-error', error.message);
+    $('purge-submit').disabled = false;
+  } finally {
+    $('purge-confirm').disabled = false;
+  }
 });
 
 // ---------- live ----------
 let chatsTimer = null;
 let messagesTimer = null;
+
+function connectionStatus(text, { lastUpdate = false, retry = false } = {}) {
+  $('live').textContent = text;
+  $('reconnect').hidden = !retry;
+  if (lastUpdate) $('last-live').textContent = `Terakhir ${fmtTime.format(Date.now())} WIB`;
+}
+
 function connectEvents() {
   state.events?.close();
+  connectionStatus('Menghubungkan…');
   const source = new EventSource('/api/events');
   state.events = source;
-  source.onopen = () => $('live').classList.add('on');
-  source.onerror = () => {
-    $('live').classList.remove('on');
-    api('/api/workers').catch(() => {});
+  let opened = false;
+  const connected = () => connectionStatus('Terhubung', { lastUpdate: true });
+  source.onopen = () => {
+    connected();
+    loadChats();
+    if (opened) refreshLiveMessages();
+    opened = true;
   };
+  source.onerror = () => {
+    connectionStatus(navigator.onLine && source.readyState !== EventSource.CLOSED ? 'Menghubungkan ulang…' : 'Terputus', { retry: true });
+    if (navigator.onLine) api('/api/workers').catch(() => {});
+  };
+  source.addEventListener('heartbeat', connected);
   source.addEventListener('message', (event) => {
+    connected();
     const payload = JSON.parse(event.data);
     if (payload.workerId !== state.workerId) return;
     clearTimeout(chatsTimer);
-    chatsTimer = setTimeout(() => loadChats().catch(() => {}), 400);
+    chatsTimer = setTimeout(() => loadChats(), 400);
     if (payload.event?.chat === state.chatJid) {
       clearTimeout(messagesTimer);
-      messagesTimer = setTimeout(() => loadMessages({ scroll: 'auto' }).catch(() => {}), 250);
+      messagesTimer = setTimeout(refreshLiveMessages, 250);
     }
   });
-  source.addEventListener('purge', (event) => {
+  source.addEventListener('purge', async (event) => {
+    connected();
     const payload = JSON.parse(event.data);
     if (payload.workerId !== state.workerId) return;
-    loadChats().then(() => { if (state.chatJid) loadMessages({ scroll: 'keep' }); }).catch(() => {});
+    const workerId = state.workerId;
+    const request = state.chatLoad;
+    await loadChats();
+    if (workerId === state.workerId && request === state.chatLoad && state.chatJid) {
+      if (state.chats.some((chat) => chat.jid === state.chatJid)) openChat(state.chatJid);
+      else {
+        state.chatJid = null;
+        closeChat();
+      }
+    }
+    if (workerId === state.workerId && $('settings').open) loadSettings(workerId);
   });
 }
+
+async function refreshLiveMessages() {
+  if (!state.chatJid || state.history) return;
+  const request = state.chatLoad;
+  try {
+    await loadMessages({ scroll: 'auto' });
+  } catch (error) {
+    if (request === state.chatLoad) showMessageError(error, refreshLiveMessages);
+  }
+}
+$('reconnect').addEventListener('click', () => {
+  connectEvents();
+  refreshLiveMessages();
+});
+window.addEventListener('offline', () => connectionStatus('Terputus', { retry: true }));
+window.addEventListener('online', () => { if (state.events) $('reconnect').click(); });
 
 async function boot() {
   const data = await api('/api/workers');
@@ -696,8 +1150,15 @@ async function boot() {
   $('app').hidden = false;
   if (!state.workers.length) {
     $('tabs').replaceChildren(el('span', '', 'Belum ada worker dengan service important.'));
+    $('open-search').disabled = true;
+    $('open-settings').disabled = true;
+    chatFeedback('Belum ada worker untuk ditampilkan.');
+    connectionStatus('Tidak ada worker');
     return;
   }
+  $('open-search').disabled = false;
+  $('open-settings').disabled = false;
+  $('last-live').textContent = '';
   const saved = Number(localStorage.getItem('iw-worker'));
   await selectWorker(state.workers.some((item) => item.id === saved) ? saved : state.workers[0].id);
   connectEvents();
@@ -708,4 +1169,4 @@ setInterval(() => {
   api('/api/workers').then((data) => { state.workers = data.workers; renderTabs(); renderWorkerCard(); }).catch(() => {});
 }, 60_000);
 
-boot().catch(() => showLogin());
+boot().catch((error) => showLogin(error.message === 'Belum login' ? '' : error.message));

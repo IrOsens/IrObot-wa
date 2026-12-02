@@ -59,7 +59,7 @@ async function installWindows() {
 async function installLinux() {
   if (await commandExists('apt-get')) {
     await run('sudo', ['apt-get', 'update']);
-    await run('sudo', ['apt-get', 'install', '-y', 'ffmpeg', 'libreoffice', 'cabextract', 'fontconfig', 'tesseract-ocr', 'tesseract-ocr-eng']);
+    await run('sudo', ['apt-get', 'install', '-y', 'ffmpeg', 'libreoffice', 'cabextract', 'fontconfig']);
     return;
   }
 

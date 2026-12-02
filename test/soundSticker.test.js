@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { proto } from 'baileys';
 import {
-  STICKER_AUDIO_MIMETYPE, SoundStickerAudioCache, audioFromMedia, encodeSoundStickerWrapper, parseStickerAudioFlag, prepareStickerAudio, stickerAudioOf
+  STICKER_AUDIO_MIMETYPE, SoundStickerAudioCache, audioFromMedia, encodeSoundStickerWrapper, parseStickerAudioFlag, prepareStickerAudio, stickerAudioOf, stickerAudioProfile
 } from '../src/soundSticker.js';
 import { detectTools } from '../src/tools.js';
 import { TEMP_DIR } from '../src/config.js';
@@ -140,4 +140,14 @@ test('sound sticker cache can restore quoted audio after a restart', async () =>
   } finally {
     await fs.rm(dir, { recursive: true, force: true });
   }
+});
+
+test('stickerAudioProfile lowers audio quality with the sticker q', () => {
+  assert.equal(stickerAudioProfile(100).filter, null);
+  assert.equal(stickerAudioProfile(60).bitrates[0], '64k');
+  assert.equal(stickerAudioProfile(25).bitrates[0], '32k');
+  assert.equal(stickerAudioProfile(25).filter, null);
+  assert.deepEqual(stickerAudioProfile(5).bitrates, ['6k']);
+  assert.match(stickerAudioProfile(5).filter, /aresample=8000,acrusher=bits=6/);
+  assert.match(stickerAudioProfile(0.3).filter, /aresample=4000,acrusher=bits=3/);
 });

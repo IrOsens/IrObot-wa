@@ -20,8 +20,7 @@ const PRESETS = [
 ];
 
 export class StimpaSessions {
-  constructor(tesseract = null) {
-    this.tesseract = tesseract;
+  constructor() {
     this.sessions = new Map();
   }
   has(jid) { return this.sessions.has(jid); }
@@ -114,7 +113,7 @@ export class StimpaSessions {
     try {
       await onProgress(5, session.edit ? 'Membaca gambar edit' : 'Menyiapkan stiker');
       if (!session.edit) {
-        const result = await applyStickerMetadata(session.media.path, { tesseract: this.tesseract });
+        const result = await applyStickerMetadata(session.media.path);
         await onProgress(92, 'Mengirim stiker');
         await send(result, session.audio, { isAnimated: session.animated });
         await onProgress(100, 'Selesai');
@@ -140,7 +139,7 @@ export class StimpaSessions {
           ? await renderSticker(decoded, overlay, preset)
           : await renderStaticSticker(decoded, overlay, preset);
         if (rendered.length > MAX_BYTES) continue;
-        result = await applyStickerMetadata(rendered, { tesseract: this.tesseract });
+        result = await applyStickerMetadata(rendered);
         if (result.length <= MAX_BYTES) break;
       }
       if (!result || result.length > MAX_BYTES) throw new UserInputError('Stiker hasil masih terlalu besar untuk WhatsApp. Sederhanakan gambar edit lalu coba lagi.');

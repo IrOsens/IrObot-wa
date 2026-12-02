@@ -57,6 +57,9 @@ export function formatServices(result) {
   const lines = [
     'Open services / port listener',
     `Tailscale: ${result.hostname}`,
+    ...(result.addresses.some((item) => item.kind === 'netbird')
+      ? [`NetBird: ${result.addresses.filter((item) => item.kind === 'netbird').map((item) => item.address).join(', ')}`]
+      : []),
     `IP lokal: ${result.addresses.filter((item) => item.kind === 'local').map((item) => item.address).join(', ') || 'tidak terdeteksi'}`,
     ''
   ];
@@ -80,7 +83,8 @@ async function getLocalAddresses() {
   for (const [name, entries] of Object.entries(interfaces)) {
     for (const entry of entries || []) {
       if (entry.internal || entry.family !== 'IPv4' || /^(docker|br-|veth)/i.test(name)) continue;
-      addresses.push({ address: entry.address, name, kind: /^tailscale/i.test(name) ? 'tailscale' : 'local' });
+      const kind = /^tailscale/i.test(name) ? 'tailscale' : /^(wt\d+|nb-|netbird)/i.test(name) ? 'netbird' : 'local';
+      addresses.push({ address: entry.address, name, kind });
     }
   }
   return addresses;

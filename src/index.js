@@ -16,12 +16,12 @@ import QRCode from 'qrcode';
 import makeWASocket, {
   areJidsSameUser,
   DisconnectReason,
-  fetchLatestBaileysVersion,
   getKeyAuthor,
   generateWAMessageFromContent,
   generateMessageIDV2,
   jidNormalizedUser,
   proto,
+  S_WHATSAPP_NET,
   WAMessageStubType,
   useMultiFileAuthState
 } from 'baileys';
@@ -68,7 +68,7 @@ import {
   mediaNode,
   quotedMediaNode
 } from './media.js';
-import { isAnimatedMedia, makeSmemeSticker, makeSticker, parseSmemeArgs, parseStickerArgs, reverseSticker, stickerToAudioVideo, stickerToDownload } from './sticker.js';
+import { detectBlackBars, isAnimatedMedia, makeSmemeSticker, makeSticker, parseSmemeArgs, parseStickerArgs, reverseSticker, stickerToAudioVideo, stickerToDownload } from './sticker.js';
 import {
   SoundStickerAudioCache, audioFromMedia, downloadStickerAudio, isAudioSourceMedia, parseStickerAudioFlag, sendSoundSticker, stickerAudioOf
 } from './soundSticker.js';
@@ -129,7 +129,7 @@ import { AnticallStore, formatAnticallStatus } from './anticall.js';
 import { formatServices, listOpenServices } from './services.js';
 import { TypingController } from './typing.js';
 import { WorkerStore, formatWorkerInfo, formatWorkerList, waLink } from './workers.js';
-import { WorkerConnection } from './workerConnection.js';
+import { WorkerConnection, waWebVersion, watchOfflineBatches } from './workerConnection.js';
 import { CintaRecorder, absoluteEntries, relativeEntries, removeStoredMedia } from './cintaRecorder.js';
 import { cintaLogFor, formatCintaLog } from './cintaLog.js';
 import {
@@ -253,6 +253,9 @@ class ChatDirectory {
   }
 }
 
+// View-once media usually never reaches a linked device: WhatsApp only sends a placeholder
+// (Baileys marks it key.isViewOnce without content). Both kinds are kept so a reply/react
+// can be matched and explained instead of being ignored silently.
 class ViewOnceCache {
   constructor({ maxPerTarget = 20, ttlMs = 24 * 60 * 60 * 1000 } = {}) {
     this.maxPerTarget = maxPerTarget;
@@ -261,25 +264,54 @@ class ViewOnceCache {
   }
 
   remember(message) {
-    if (!isViewOnceMediaMessage(message)) return;
+    const hasMedia = isViewOnceMediaMessage(message);
+    if (!hasMedia && !(message?.key?.isViewOnce && message.key.id)) return;
     const now = Date.now();
-    const targets = [message.key?.remoteJid, message.key?.participant].filter(Boolean);
+    const key = message.key || {};
+    const targets = new Set([key.remoteJid, key.remoteJidAlt, key.participant, key.participantAlt].filter(Boolean));
     for (const target of targets) {
-      const entries = this.pruned(target, now);
-      entries.unshift({ message, seenAt: now });
+      const entries = this.pruned(target, now).filter((entry) => entry.message.key?.id !== key.id || (!hasMedia && !entry.placeholder));
+      if (!hasMedia && entries.some((entry) => entry.message.key?.id === key.id)) continue;
+      entries.unshift({ message, seenAt: now, placeholder: !hasMedia });
       this.byTarget.set(target, entries.slice(0, this.maxPerTarget));
     }
   }
 
   latest(target) {
-    return this.pruned(target, Date.now())[0]?.message || null;
+    return this.pruned(target, Date.now()).find((entry) => !entry.placeholder)?.message || null;
+  }
+
+  latestPlaceholder(target) {
+    return this.pruned(target, Date.now())[0]?.placeholder ? this.pruned(target, Date.now())[0].message : null;
   }
 
   findByKey(key) {
-    if (!key?.remoteJid || !key?.id) return null;
-    return this.pruned(key.remoteJid, Date.now())
-      .find(({ message }) => message.key?.id === key.id && message.key?.remoteJid === key.remoteJid
-        && (!key.participant || !message.key?.participant || sameActor(message.key.participant, key.participant)))?.message || null;
+    const entry = this.findEntry(key);
+    return entry && !entry.placeholder ? entry.message : null;
+  }
+
+  // Matches by id and chat, accepting the LID and phone-number forms of chat and sender.
+  findEntry(key) {
+    if (!key?.id) return null;
+    const chats = [key.remoteJid, key.remoteJidAlt].filter(Boolean);
+    if (!chats.length) return null;
+    const now = Date.now();
+    const senders = [key.participant, key.participantAlt].filter(Boolean);
+    let placeholder = null;
+    for (const chat of chats) {
+      for (const entry of this.pruned(chat, now)) {
+        const found = entry.message.key || {};
+        if (found.id !== key.id) continue;
+        const foundChats = [found.remoteJid, found.remoteJidAlt].filter(Boolean);
+        if (!foundChats.some((jid) => chats.some((other) => sameJid(jid, other) || jid === other))) continue;
+        const foundSenders = [found.participant, found.participantAlt].filter(Boolean);
+        if (senders.length && foundSenders.length
+            && !senders.some((left) => foundSenders.some((right) => sameActor(left, right)))) continue;
+        if (!entry.placeholder) return entry;
+        placeholder ||= entry;
+      }
+    }
+    return placeholder;
   }
 
   pruned(target, now) {
@@ -475,11 +507,11 @@ function withCachedStickerAudio(media) {
   return media;
 }
 
-async function sourceStickerAudio(media, { strict = false } = {}) {
+async function sourceStickerAudio(media, { strict = false, quality = 100 } = {}) {
   withCachedStickerAudio(media);
   if (!stickerAudioOf(media)) return null;
   try {
-    return await audioFromMedia(state.sock, state.tools, media);
+    return await audioFromMedia(state.sock, state.tools, media, { quality });
   } catch (error) {
     await logger.warn('Sticker audio unavailable', { error: error?.message });
     if (strict) throw new UserInputError('Audio stiker sumber gagal diproses. Coba kirim ulang stiker sumber.');
@@ -606,8 +638,8 @@ const HELP_DETAILS = {
   setup: ['Format: ,setup [statussave|backup|logs|changedmsg|errors]', ',setup root <path-server>', ',setup <fitur> group <nama-grup|jid>', ',setup <fitur> local [path]', 'Satu tujuan aktif per fitur. Error teknis selalu memakai grup.'],
   stext: ['Format: ,stext [align=justify|left|right|center] <teks>', 'Default rata kiri dengan jarak huruf normal; alias: kiri, kanan, tengah, kiri-kanan.', 'Stiker 512×512, Arial hitam, panel putih membulat, low quality sedikit buram. Ukuran font otomatis menyesuaikan isi.', 'Contoh: ,stext align=center Halo dunia'],
   help: ['Format: ,help <command>', 'Contoh: ,help s, ,help dl.'],
-  s: ['Format: ,s [q=1-100]', 'Format: ,s <title>,<author> [q=1-100]', 'Format: ,s -a [title,author] [q=1-100]: reply video (mp4), stiker langsung jadi dengan audio videonya.', 'Format: ,s -a <link TikTok/IG/YouTube> [1:05]: video dari link langsung jadi stiker beraudio (tanpa -a: tanpa suara). Waktu opsional = mulai detik ke berapa.', 'Default q=100. Kualitas/resolusi hanya diturunkan jika perlu agar ukuran sticker bisa dikirim.', 'Kirim/reply media atau sertakan URL media. Stiker beraudio yang di-,s ulang tetap membawa audionya.', 'Untuk memasukkan audio lain ke stiker, pakai ,stimpa.'],
-  smeme: ['Format: ,smeme up <teks>', 'Format: ,smeme down <teks>', 'Advanced: tambah kualitas 1-99 di akhir.', 'Audio stiker beraudio tetap ikut.'],
+  s: ['Format: ,s [q=0.00001-100]', 'Format: ,s <title>,<author> [q=0.00001-100]', 'Format: ,s -a [title,author] [q=0.00001-100]: reply video (mp4), stiker langsung jadi dengan audio videonya.', 'q boleh desimal: q=5 buram, q=0.3 super pecah/pixel, q=0.001 tinggal kotak-kotak, q=0.00001 jadi satu warna. Di bawah q=50 audio stiker ikut turun kualitasnya (q<10 suara kresek).', 'Format: ,s -a <link TikTok/IG/YouTube> [1:05]: video dari link langsung jadi stiker beraudio (tanpa -a: tanpa suara). Waktu opsional = mulai detik ke berapa.', 'Format: ,s -a <link mp3 / TikTok / IG / YouTube> [1:05] sambil kirim/reply gambar, stiker, atau video: stiker dari media itu, suaranya dari link.', 'Default q=100. Kualitas/resolusi hanya diturunkan jika perlu agar ukuran sticker bisa dikirim.', 'Kirim/reply media atau sertakan URL media. Stiker beraudio yang di-,s ulang tetap membawa audionya.', 'Untuk memasukkan audio lain ke stiker, pakai ,stimpa.'],
+  smeme: ['Format: ,smeme -up <teks atas> -bottom <teks bawah>', 'Bisa salah satu saja: ,smeme -up <teks> atau ,smeme -bottom <teks> (format lama up/down tetap jalan).', 'Advanced: tambah kualitas 0.00001-99 di akhir (boleh desimal, mis. 0.5).', 'Audio stiker beraudio tetap ikut.'],
   resend: ['Format: ,resend', 'Legacy: ,rs', 'Reply media/view-once. Sticker statis dikirim sebagai PNG, sticker bergerak sebagai GIF.', 'Sticker beraudio dikirim sebagai video MP4 dengan audionya.'],
   qr: ['Format langsung: ,qr [style=square|dot|rounded] [bg=warna|#RRGGBB] <pesan>', 'Format sesi: ,qr [style=square|dot|rounded] [bg=warna|#RRGGBB], lalu kirim pesan terpisah dan akhiri dengan ,end.', 'Background: white, black, red, blue, green, yellow, purple, orange. Default style=square dan bg=white.', 'Lampirkan gambar/GIF pada pesan untuk menjadikannya ikon tengah QR. Caption tetap menjadi isi QR.'],
   status: ['Format: ,status atau ,status bot', ',status menampilkan server ringkas. ,status bot menampilkan destination, scheduler, changedmsg, statussave, dan warning nama grup duplikat.'],
@@ -626,7 +658,7 @@ const HELP_DETAILS = {
   wol: ['Format: ,wol list', 'Format: ,wol add <mac>', 'Format: ,wol wake <id|mac>', 'Format: ,wol del <id|mac>', 'Legacy: ,won, ,won save <mac>, ,won <id|mac>, dan ,won del <id|mac> tetap didukung.'],
   log: ['Format: ,log [baris]', 'Default 30 baris, maksimal 80 baris.'],
   net: ['Format: ,net', 'Cek IP publik, DNS, HTTP latency, IP lokal, dan estimasi download kecil.'],
-  services: ['Format: ,services', 'Menampilkan listener TCP/UDP yang terbuka, klasifikasi web/SSH/Samba/dll, IP lokal, dan URL Tailscale.'],
+  services: ['Format: ,services', 'Menampilkan listener TCP/UDP yang terbuka, klasifikasi web/SSH/Samba/dll, IP lokal, IP NetBird, dan URL Tailscale.'],
   health: ['Format: ,health', 'Status teknis proses, tool, data count, scheduler, dan runtime file.'],
   info: ['Format: ,info <nomor>', 'Contoh: ,info 08123431212'],
   typing: ['Format: ,typing <nomor|nama-grup|jid>', 'Format: ,typing stop', 'Bisa aktif di beberapa target sekaligus. Status typing diperbarui terus dan dipulihkan setelah reconnect/restart sampai dihentikan manual.'],
@@ -779,8 +811,9 @@ async function handleHelp(jid, command, context) {
     if (items.length) lines.push('', `${HELP_ICONS[section.title] || '•'} *${section.title}*`, items.map((item) => cmd(`${COMMAND_PREFIX}${item.name}`)).join('  '));
   }
   lines.push('', replyHint(`Contoh: ${helpExamples(jid, context)}`));
-  if (await sendHelpGif(jid, lines.join('\n'))) return;
-  await sendText(jid, lines.join('\n'));
+  const gif = await sendHelpGif(jid, lines.join('\n'));
+  if (!gif) await sendText(jid, lines.join('\n'));
+  await logger.info('Help sent', { jid, gif });
 }
 
 async function handleHelpDetail(jid, query, context) {
@@ -1345,6 +1378,30 @@ async function handleSticker(message, command, actorJid) {
   let media = null;
   try {
     media = await downloadQuotedOrOwnMedia(state.sock, message, 'sticker-source');
+    // ,s -a <link mp3 / TikTok / IG / YT> [1:05] while sending/replying an image, sticker or video:
+    // the sticker comes from that media and its sound from the link.
+    const audioLink = media && flag.audio ? firstUrl(flag.rest) : null;
+    if (audioLink) {
+      const { startSec, word } = clipStartFromArgs(flag.rest, audioLink);
+      const metaArgs = flag.rest.split(/\s+/).filter((part) => part && part !== audioLink && part !== word).join(' ');
+      const progress = await sendText(jid, `⏳ *Ambil audio dari link${isSocialUrl(audioLink) ? ' sosmed' : ''}…*`);
+      const result = await downloadUrlAudio(audioLink, 'sticker-url-audio', { startSec });
+      if (result.ignored) {
+        await editText(jid, progress.key, userErrorText(`Audio dari link gagal: ${result.reason}`)).catch(() => {});
+        return;
+      }
+      try {
+        await makeStickerFromSource(jid, media, parseStickerArgs(metaArgs, {
+          defaultAuthor: DEFAULT_STICKER_AUTHOR,
+          defaultTitle: null
+        }), false, result.audio);
+        await editText(jid, progress.key, '✅ *Stiker jadi*').catch(() => {});
+      } catch (error) {
+        await editText(jid, progress.key, userErrorText(error.message)).catch(() => {});
+        if (!(error instanceof UserInputError)) throw error;
+      }
+      return;
+    }
     const url = media ? null : firstUrl(flag.rest);
     // ,s [-a] <link TikTok/IG/YT> [1:05] -> a short clip is downloaded, turned into a sticker, then deleted.
     if (url && isSocialUrl(url)) {
@@ -1352,10 +1409,14 @@ async function handleSticker(message, command, actorJid) {
       const metaArgs = flag.rest.split(/\s+/).filter((part) => part && part !== url && part !== word).join(' ');
       const progress = await sendText(jid, `⏳ *Ambil video${flag.audio ? ' + audio' : ''}…*\n${replyHint(new URL(url).hostname.replace(/^www\./, ''))}`);
       try {
-        await withSocialClip(state.tools, url, { startSec }, (clip) => makeStickerFromSource(jid, clip, parseStickerArgs(metaArgs, {
-          defaultAuthor: DEFAULT_STICKER_AUTHOR,
-          defaultTitle: null
-        }), flag.audio));
+        await withSocialClip(state.tools, url, { startSec }, async (clip) => {
+          // Drop the black letterbox that social sites add around square/portrait videos.
+          clip.crop = await detectBlackBars(state.tools, clip.path);
+          return makeStickerFromSource(jid, clip, parseStickerArgs(metaArgs, {
+            defaultAuthor: DEFAULT_STICKER_AUTHOR,
+            defaultTitle: null
+          }), flag.audio);
+        });
         await editText(jid, progress.key, '✅ *Stiker jadi*').catch(() => {});
       } catch (error) {
         await editText(jid, progress.key, userErrorText(error.message)).catch(() => {});
@@ -1366,7 +1427,10 @@ async function handleSticker(message, command, actorJid) {
     if (!media) media = await downloadUrlMedia(flag.rest, 'sticker-url');
     if (!media) throw new UserInputError('Kirim/reply media, atau sertakan link media / TikTok / IG / YouTube.');
     if (flag.audio && !isVideoSourceMedia(media)) {
-      throw new UserInputError(',s -a hanya untuk video (mp4) yang punya audio. Untuk menambah audio ke stiker, pakai ,stimpa.');
+      if (media.type === 'audioMessage' || /^audio\//i.test(media.mimetype || '')) {
+        throw new UserInputError('Link itu cuma audio, belum ada gambarnya. Kirim/reply gambar, stiker, atau video dengan caption `,s -a <link mp3>`.');
+      }
+      throw new UserInputError(',s -a hanya untuk video (mp4) yang punya audio. Untuk gambar/stiker, sertakan link audio: `,s -a <link mp3 / TikTok / IG / YouTube>` sambil reply gambarnya.');
     }
     await makeStickerFromSource(jid, media, options, flag.audio);
   } finally {
@@ -1375,13 +1439,16 @@ async function handleSticker(message, command, actorJid) {
 }
 
 // Sticker from a downloaded source; with `withAudio` the source's own sound becomes the sticker sound.
-async function makeStickerFromSource(jid, media, options, withAudio) {
-  let audio = null;
+// `audioOverride` (already prepared sticker audio, e.g. from a link) replaces the source's sound.
+async function makeStickerFromSource(jid, media, options, withAudio, audioOverride = null) {
+  let audio = audioOverride;
   try {
     const animated = await isAnimatedMedia(media);
     const [stickerResult, audioResult] = await Promise.allSettled([
       makeSticker(media, { ...options, animated, tools: state.tools }),
-      withAudio ? audioFromMedia(state.sock, state.tools, media) : sourceStickerAudio(media, { strict: true })
+      audioOverride ? Promise.resolve(audioOverride) : withAudio
+        ? audioFromMedia(state.sock, state.tools, media, { quality: options.quality })
+        : sourceStickerAudio(media, { strict: true, quality: options.quality })
     ]);
     if (audioResult.status === 'fulfilled') audio = audioResult.value;
     if (stickerResult.status === 'rejected') throw stickerResult.reason;
@@ -1502,7 +1569,7 @@ async function handleSmeme(message, command) {
       tools: state.tools,
       smeme
     });
-    audio = await sourceStickerAudio(media);
+    audio = await sourceStickerAudio(media, { quality: smeme.quality });
     await sendStickerResult(jid, sticker, { isAnimated: animated, audio });
   } finally {
     await cleanupFiles([media?.path, audio?.path]);
@@ -1586,10 +1653,18 @@ async function sendReversedSticker(jid, media) {
 
 export async function maybeForwardReactedViewOnce(update, { downloadMedia = downloadMessageMedia, sendMedia = sendDownloadedMedia } = {}) {
   if (!update?.reaction?.key?.fromMe || !String(update.reaction.text || '').trim()) return false;
-  const source = state.viewOnceCache.findByKey(update.key);
-  if (!source) return false;
+  const entry = state.viewOnceCache.findEntry({ ...update.key, remoteJidAlt: update.key?.remoteJidAlt || update.reaction.key?.remoteJidAlt });
+  if (!entry) return false;
   const key = `${update.key.remoteJid}:${update.key.id}`;
   if (state.forwardedViewOnceReactions.has(key)) return true;
+  if (entry.placeholder) {
+    // Only the placeholder reached the bot; a reaction carries no media, so explain instead of failing silently.
+    state.forwardedViewOnceReactions.add(key);
+    await logger.info('Reacted view-once has no media on the linked device', { jid: update.key.remoteJid, id: update.key.id });
+    await notifyViewOnceUnavailable(update.key.remoteJid, 'react');
+    return true;
+  }
+  const source = entry.message;
   const destinationJid = state.chatDirectory.findByName(PRIMARY_TARGET_NAME);
   if (!destinationJid) throw new Error(`Grup target "${PRIMARY_TARGET_NAME}" tidak ditemukan di cache chat bot.`);
   let media = null;
@@ -1626,16 +1701,44 @@ function hasDownloadableMedia(message) {
   return Boolean(node?.mediaKey?.length && (node.directPath || node.url));
 }
 
+async function notifyViewOnceUnavailable(chatJid, how) {
+  const destinationJid = state.chatDirectory.findByName(PRIMARY_TARGET_NAME);
+  if (!destinationJid) return;
+  const chatName = state.chatDirectory.nameFor(chatJid) || (chatJid?.endsWith('@g.us') ? chatJid : displayPhoneFromJid(chatJid));
+  const lines = [
+    `👁️ View-once dari *${chatName}* tidak bisa diteruskan.`,
+    'WhatsApp tidak mengirim media view-once ke perangkat tertaut (bot), hanya tanda "buka di HP".'
+  ];
+  lines.push(how === 'react'
+    ? 'Coba *reply* view-once itu dari HP (teks apa saja): kutipan reply kadang membawa medianya.'
+    : 'Kutipan reply dari HP juga tidak membawa kunci medianya, jadi tidak ada yang bisa diunduh.');
+  await sendText(destinationJid, botText(lines.join('\n')));
+}
+
 async function maybeForwardRepliedViewOnce(message, text) {
-  const quoted = extractQuotedViewOnceMessage(message);
-  if (!quoted) return false;
+  const quotedAny = extractQuotedMessage(message);
+  if (!quotedAny?.key?.id) return false;
+  quotedAny.key.remoteJidAlt = message.key?.remoteJidAlt;
+  const entry = state.viewOnceCache.findEntry(quotedAny.key);
+  // A quote counts as view-once when it looks like one, or when its id is a view-once the bot saw
+  // (the phone does not always keep the view-once flag inside the quote).
+  const quoted = extractQuotedViewOnceMessage(message) || (entry && mediaNode(quotedAny) ? quotedAny : null);
+  if (!quoted && !entry) return false;
   const destinationJid = state.chatDirectory.findByName(PRIMARY_TARGET_NAME);
   if (!destinationJid) throw new Error(`Grup target "${PRIMARY_TARGET_NAME}" tidak ditemukan di cache chat bot.`);
 
   // The quoted copy inside contextInfo often carries a stale/invalid media path (HTTP 400),
   // so prefer the original view-once message the bot cached when it arrived.
-  const original = state.viewOnceCache.findByKey(quoted.key);
+  const original = entry && !entry.placeholder ? entry.message : null;
   const sources = [original, quoted].filter(Boolean);
+  await logger.info('View-once reply detected', {
+    cached: entry ? (entry.placeholder ? 'placeholder' : 'media') : 'none',
+    quoted: quoted ? viewOnceFieldSummary(quoted) : null
+  });
+  if (!sources.length) {
+    await notifyViewOnceUnavailable(message.key.remoteJid, 'reply');
+    return true;
+  }
 
   let media = null;
   try {
@@ -1655,7 +1758,8 @@ async function maybeForwardRepliedViewOnce(message, text) {
       }
     }
     if (!media && sources.every((source) => !hasDownloadableMedia(source))) {
-      throw new Error('WhatsApp tidak mengirim media view-once ini ke perangkat tertaut (bot), jadi tidak bisa diteruskan. Buka di HP lalu teruskan manual.');
+      await notifyViewOnceUnavailable(message.key.remoteJid, 'reply');
+      return true;
     }
     if (!media && lastError) throw lastError;
     if (!media) throw new Error('Reply mengarah ke view-once, tapi medianya tidak bisa dibaca.');
@@ -1673,6 +1777,9 @@ async function sendLatestViewOnce(destinationJid, targetQuery) {
   const targetJid = state.chatDirectory.findByName(targetQuery);
   if (!targetJid) throw new UserInputError(`Target "${targetQuery}" tidak ditemukan di cache chat/kontak bot.`);
   const source = state.viewOnceCache.latest(targetJid);
+  if (!source && state.viewOnceCache.latestPlaceholder(targetJid)) {
+    throw new UserInputError(`View-once terbaru dari "${targetQuery}" tidak dikirim WhatsApp ke perangkat tertaut (bot), jadi medianya tidak ada. Coba reply view-once itu dari HP.`);
+  }
   if (!source) throw new UserInputError(`Belum ada view-once terbaru dari "${targetQuery}" selama bot aktif.`);
 
   let media = null;
@@ -2335,6 +2442,26 @@ async function handleStimpa(message, command, actorJid) {
 async function collectStimpaItem(message) {
   const jid = message.key.remoteJid;
   const found = mediaNode(message);
+  // A sound sticker (sent, or replied to) in the session: its audio becomes the new sound.
+  const quotedSticker = found ? null : quotedMediaNode(message);
+  const sticker = found?.type === 'stickerMessage' ? found : (quotedSticker?.type === 'stickerMessage' ? quotedSticker : null);
+  if (sticker) {
+    const media = withCachedStickerAudio({ type: 'stickerMessage', node: { ...sticker.node }, sourceMessage: sticker.message });
+    if (!stickerAudioOf(media)) {
+      if (found) await sendText(jid, botText('Stiker ini tidak punya audio. Kirim stiker beraudio, audio/VN/video, atau gambar hasil edit kanvas.'));
+      return;
+    }
+    try {
+      const updated = await state.stimpaSessions.setAudio(jid, await audioFromMedia(state.sock, state.tools, media));
+      if (!updated) return;
+      const prompt = state.sessionPrompts.get(jid);
+      if (prompt?.key) await editText(jid, prompt.key, formatStimpaSession(updated));
+    } catch (error) {
+      if (!(error instanceof UserInputError)) throw error;
+      await sendText(jid, botText(`Audio stiker dilewati: ${error.message}`));
+    }
+    return;
+  }
   if (found && isAudioSourceMedia({ type: found.type, node: found.node, mimetype: found.node?.mimetype })) {
     const result = await downloadSessionAudio(message, 'stimpa-audio');
     if (!result) return;
@@ -2374,7 +2501,7 @@ function formatStimpaSession(session) {
     `🖌️ *Sesi stimpa*${session.edits.length ? ` · ${session.edits.length} edit` : ''}`,
     `• Gambar: ${session.edits.length ? `${session.edits.length} diterima` : 'kirim hasil edit kanvas (tanpa crop)'}`,
     `• Audio: ${audio}`,
-    replyHint('Ganti audio: kirim audio/VN/video, link mp3, atau link TikTok/IG/YouTube (+ waktu mulai, mis. 1:05).'),
+    replyHint('Ganti audio: kirim audio/VN/video, stiker beraudio, link mp3, atau link TikTok/IG/YouTube (+ waktu mulai, mis. 1:05). Boleh audio saja tanpa edit gambar.'),
     '',
     `✅ Buat ${session.animated ? 'stiker bergerak' : 'stiker'}: ${cmd(',end')} atau ✅/👍/❤️`,
     `✖️ Batal: ${cmd(',cancel')} atau ❌/👎/❎`
@@ -3844,6 +3971,14 @@ async function handleCommand(message, command, context = commandContext(message)
 
 async function onMessageUpsert(event) {
   for (const message of event.messages || []) {
+    if (!message.message && message.key?.isViewOnce && message.key.remoteJid && isBotEnabled()) {
+      // WhatsApp kept the view-once media on the phone; remember the placeholder for reply/react hints.
+      state.viewOnceCache.remember(message);
+      await logger.info('View-once placeholder received (media not sent to linked device)', {
+        jid: message.key.remoteJid, id: message.key.id, stub: message.messageStubType, params: message.messageStubParameters
+      });
+      continue;
+    }
     if (!message.message || !message.key?.remoteJid) continue;
     if (message.key.remoteJid === 'status@broadcast') {
       const revoked = message.message?.protocolMessage?.key;
@@ -3921,10 +4056,11 @@ async function onMessageUpsert(event) {
           await handleJadibot(message, command, context);
           continue;
         }
-        if (!context.isOwner && isBotActor(context.actorJid, { skipOwner: true })) continue;
-        if (!context.isOwner && !context.isAdmin && groupHeldByWorker(jid)) continue;
-        if (!state.commandAccess?.canUseAs(command.name, jid, context.actorJid, { owner: context.isOwner }) && !(sessionActive && canControlSession)) continue;
-        if (!context.isOwner && !claimPublicCommand(message)) continue;
+        const skipped = (reason) => logger.info('Command skipped', { command: command.name, jid, actor: context.actorJid, owner: context.isOwner, reason }).catch(() => {});
+        if (!context.isOwner && isBotActor(context.actorJid, { skipOwner: true })) { skipped('bot actor'); continue; }
+        if (!context.isOwner && !context.isAdmin && groupHeldByWorker(jid)) { skipped('group held by worker'); continue; }
+        if (!state.commandAccess?.canUseAs(command.name, jid, context.actorJid, { owner: context.isOwner }) && !(sessionActive && canControlSession)) { skipped('no command access'); continue; }
+        if (!context.isOwner && !claimPublicCommand(message)) { skipped('claimed by another bot'); continue; }
         if (canControlSession && !sessionActorMatches) {
           await handleCommand(message, command, { ...context, actorJid: sessionControlActor(jid, context.actorJid, context.isOwner) });
         } else {
@@ -4078,16 +4214,42 @@ async function maybeRejectCall(call) {
   return true;
 }
 
+// Baileys' own warnings/errors go to the bot log; everything below warn stays silent.
+function baileysLogger() {
+  return pino({ level: 'warn', serializers: { err: pino.stdSerializers.err, error: pino.stdSerializers.err } }, {
+    write(line) {
+      try {
+        const entry = JSON.parse(line);
+        const { level, msg, time, pid, hostname, ...meta } = entry;
+        const text = `Baileys: ${msg || 'log'}`;
+        const fields = JSON.parse(JSON.stringify(meta, (key, value) => (typeof value === 'string' && value.length > 300 ? `${value.slice(0, 300)}…` : value)));
+        (level >= 50 ? logger.error(text, fields) : logger.warn(text, fields)).catch(() => {});
+      } catch { /* unparsable log line */ }
+    }
+  });
+}
+
+// A linked device only gets live messages after telling the server it is active. Baileys sends this
+// on login but skips it silently if anything before it fails; the server then delivers messages only
+// as an offline batch on the next reconnect. Sending it again here is harmless.
+async function markConnectionActive(sock) {
+  try {
+    await sock.query({ tag: 'iq', attrs: { to: S_WHATSAPP_NET, xmlns: 'passive', type: 'set' }, content: [{ tag: 'active', attrs: {} }] });
+  } catch (error) {
+    await logger.warn('Passive/active IQ failed', { error: error?.message });
+  }
+}
+
 async function connect() {
   const { state: authState, saveCreds } = await useMultiFileAuthState(AUTH_DIR);
-  const { version } = await fetchLatestBaileysVersion();
+  const version = await waWebVersion();
   const sock = makeWASocket({
     auth: authState,
     version,
     emitOwnEvents: true,
     markOnlineOnConnect: false,
     syncFullHistory: false,
-    logger: pino({ level: 'silent' }),
+    logger: baileysLogger(),
     browser: ['IrOBot', 'Chrome', '1.0.0']
   });
 
@@ -4111,12 +4273,70 @@ async function connect() {
       for (const item of state.statusInbox.list()) if (item.author.endsWith('@lid')) await maybeSaveStatusMessage(reviveValue(item.message));
     } catch (error) { await handleFailure(error); }
   });
+  // Diagnostic: raw message nodes straight from the WhatsApp socket, before Baileys decrypts or buffers them.
+  sock.ws.on('CB:message', (node) => {
+    const attrs = node?.attrs || {};
+    if (attrs.from === 'status@broadcast') return;
+    logger.info('Raw message node', { from: attrs.from, participant: attrs.participant || null, id: attrs.id, type: attrs.type, offline: attrs.offline ?? null }).catch(() => {});
+  });
+  // Diagnostic: every frame from the server, counted per tag and reported each minute, plus the
+  // server's control nodes (ib: offline batches, routing) in full. Shows whether the socket still
+  // receives anything when messages stop arriving.
+  const frameCounts = new Map();
+  sock.ws.on('frame', (node) => {
+    const tag = node?.tag || 'unknown';
+    const key = tag === 'iq' || tag === 'notification' || tag === 'ib' ? `${tag}:${node.attrs?.type || node.content?.[0]?.tag || ''}` : tag;
+    frameCounts.set(key, (frameCounts.get(key) || 0) + 1);
+    if (tag === 'ib' || tag === 'stream:error' || tag === 'failure') {
+      logger.info('Control node', {
+        tag, attrs: node.attrs, children: Array.isArray(node.content) ? node.content.map((child) => ({ tag: child.tag, attrs: child.attrs })) : null
+      }).catch(() => {});
+    }
+  });
+  watchOfflineBatches(sock, { log: logger });
+  const frameReport = setInterval(() => {
+    logger.info('Frames last minute', { counts: Object.fromEntries(frameCounts), connected: state.connected }).catch(() => {});
+    frameCounts.clear();
+  }, 60000);
+  sock.ev.on('connection.update', ({ connection }) => { if (connection === 'close') clearInterval(frameReport); });
   let inputQueue = Promise.resolve();
-  const enqueue = (fn) => { inputQueue = inputQueue.then(fn).catch((error) => handleFailure(error)); };
-  sock.ev.on('messages.upsert', (event) => enqueue(() => onMessageUpsert(event)));
+  // Incoming events run one at a time; a task that never settles would silently block every
+  // later message (commands included), so slow tasks are logged with what they were handling.
+  const enqueue = (fn, label = 'event') => {
+    inputQueue = inputQueue.then(async () => {
+      const startedAt = Date.now();
+      const timer = setInterval(() => {
+        logger.warn('Input queue task still running', { label, seconds: Math.round((Date.now() - startedAt) / 1000) }).catch(() => {});
+      }, 30000);
+      try { await fn(); } finally { clearInterval(timer); }
+    }).catch((error) => handleFailure(error));
+  };
+  sock.ev.on('messages.upsert', (event) => {
+    let commands = [];
+    try {
+      commands = (event.messages || []).map((message) => ({ message, command: message.message ? parseCommand(getMessageText(message)) : null }))
+        .filter(({ command }) => command)
+        .map(({ message, command }) => `${command.name}@${message.key?.remoteJid}${message.key?.fromMe ? ' (me)' : ''}`);
+    } catch {}
+    if (commands.length) logger.info('Command received', { type: event.type, commands }).catch(() => {});
+    // Baileys runs with a silent logger, so a message it could not decrypt would vanish without a trace.
+    for (const message of event.messages || []) {
+      if (message.key?.fromMe && message.key.remoteJid !== 'status@broadcast') {
+        logger.info('Own message upsert', {
+          type: event.type, jid: message.key.remoteJid, id: message.key.id, hasMessage: Boolean(message.message), stub: message.messageStubType || null,
+          ageSec: Math.round((Date.now() - timestampMs(message)) / 1000)
+        }).catch(() => {});
+      }
+      if (message.message || message.messageStubType !== WAMessageStubType.CIPHERTEXT) continue;
+      logger.warn('Message could not be decrypted', {
+        type: event.type, jid: message.key?.remoteJid, fromMe: Boolean(message.key?.fromMe), id: message.key?.id, reason: message.messageStubParameters?.[0]
+      }).catch(() => {});
+    }
+    enqueue(() => onMessageUpsert(event), `messages.upsert ${event.type} x${event.messages?.length || 0} ${commands.join(', ')}`.trim());
+  });
   sock.ev.on('messages.update', onMessagesUpdate);
   sock.ev.on('messages.delete', onMessagesDelete);
-  sock.ev.on('messages.reaction', (updates) => enqueue(() => onMessagesReaction(updates)));
+  sock.ev.on('messages.reaction', (updates) => enqueue(() => onMessagesReaction(updates), 'messages.reaction'));
   sock.ev.on('call', onCallUpdate);
   sock.ev.on('chats.upsert', (chats) => {
     for (const chat of chats || []) state.chatDirectory.remember(chat.id, chat.name || chat.subject);
@@ -4136,6 +4356,7 @@ async function connect() {
       state.connected = true;
       console.log('WhatsApp connected.');
       await logger.info('WhatsApp connected');
+      await markConnectionActive(sock);
       await loadGroups(sock);
       await hydrateConfiguredDestinations();
       await resolveErrorGroup();
@@ -4150,7 +4371,11 @@ async function connect() {
       state.scheduler?.stop();
       state.reminderScheduler?.stop();
       state.backupScheduler?.stop();
-      await logger.warn('Connection closed', { error: lastDisconnect?.error?.message });
+      await logger.warn('Connection closed', {
+        error: lastDisconnect?.error?.message,
+        statusCode: lastDisconnect?.error?.output?.statusCode,
+        data: lastDisconnect?.error?.data
+      });
       if (shouldReconnect(lastDisconnect) && !state.reconnecting) {
         state.reconnecting = true;
         setTimeout(() => {
@@ -4574,7 +4799,7 @@ function createWorkerScope(worker, connection) {
       ignoredOwnMessageIds: new Set(),
       pdfSessions: new PdfSessions(ownerState.tools),
       toVideoSessions: new ToVideoSessions(ownerState.tools),
-      stimpaSessions: new StimpaSessions(ownerState.tools?.tesseract),
+      stimpaSessions: new StimpaSessions(),
       qrSessions: new QrSessions(),
       restoreSessions: new RestoreSessions(),
       saveRecorder: new SaveRecorder({ file: path.join(dataDir, 'saved-messages.json'), mediaDir: path.join(dataDir, 'saved-messages') }),
@@ -5208,11 +5433,16 @@ function rememberImportantContacts(runtime, contacts) {
   state.important.recorder.rememberContacts(runtime.workerId, contacts).catch(() => {});
 }
 
+// Links per VPN: Tailscale name, NetBird name, then the raw IPs as a fallback.
 function importantUrls() {
-  const web = state.important?.web;
+  const hosts = state.important?.web?.hosts || [];
   const port = IMPORTANT_PORT;
-  const urls = [`http://${TAILSCALE_HOSTNAME}:${port}`];
-  if (web?.host) urls.push(`http://${web.host}:${port}`);
+  const urls = [];
+  const tailscale = hosts.find((host) => host.kind === 'tailscale');
+  const netbird = hosts.find((host) => host.kind === 'netbird');
+  if (tailscale || !hosts.length) urls.push(`Tailscale: http://${TAILSCALE_HOSTNAME}:${port}`);
+  if (netbird?.name) urls.push(`NetBird: http://${netbird.name}:${port}`);
+  for (const host of hosts) urls.push(`${host.kind === 'netbird' ? 'NetBird' : host.kind === 'tailscale' ? 'Tailscale' : 'IP'} IP: http://${host.ip}:${port}`);
   return urls;
 }
 
@@ -5222,8 +5452,8 @@ async function handleWorkerKeyCommand(jid, args) {
   const action = (args[0] || '').toLowerCase();
   if (action && action !== 'reset') throw new UserInputError(`Format: ${cmd(',worker key')} atau ${cmd(',worker key reset')}`);
   const status = state.important.web.running
-    ? '🟢 Web UI aktif (khusus Tailscale)'
-    : (importantWorkers().length ? '🟡 Web UI menunggu Tailscale' : '⚪ Web UI mati: belum ada worker dengan service important');
+    ? '🟢 Web UI aktif (khusus Tailscale/NetBird)'
+    : (importantWorkers().length ? '🟡 Web UI menunggu IP Tailscale/NetBird' : '⚪ Web UI mati: belum ada worker dengan service important');
   const links = importantUrls().map((url) => `• ${url}`);
   if (!action && auth.hasKey()) {
     await sendText(jid, card({
@@ -5499,12 +5729,11 @@ async function main() {
   try { state.reactionActions.prompts = new Set(JSON.parse(await fs.readFile(path.join(ROOT_DIR, 'data', 'prompt-keys.json'), 'utf8'))); } catch {}
   state.tools = await detectTools();
   await state.soundStickerCache.load();
-  if (!state.tools.tesseract) await logger.warn('Tesseract unavailable; automatic sticker titles fall back to the configured title');
   state.workerStore = await new WorkerStore().load();
   await setupImportant();
   state.pdfSessions = new PdfSessions(state.tools);
   state.toVideoSessions = new ToVideoSessions(state.tools);
-  state.stimpaSessions = new StimpaSessions(state.tools.tesseract);
+  state.stimpaSessions = new StimpaSessions();
   state.qrSessions = new QrSessions();
   state.restoreSessions = new RestoreSessions();
   state.saveRecorder = new SaveRecorder();
@@ -5529,7 +5758,6 @@ async function main() {
     office: Boolean(state.tools.office),
     pdftoppm: Boolean(state.tools.pdftoppm),
     magick: Boolean(state.tools.magick),
-    tesseract: Boolean(state.tools.tesseract),
     ytdlp: Boolean(state.tools.ytdlp)
   });
   await connect();

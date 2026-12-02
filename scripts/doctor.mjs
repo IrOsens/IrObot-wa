@@ -17,7 +17,6 @@ async function main() {
   line('Node', process.version);
   line('ffmpeg', tools.ffmpeg || 'missing');
   line('ffprobe', tools.ffprobe || 'missing');
-  line('Tesseract (judul stiker otomatis)', tools.tesseract || 'missing');
   line('yt-dlp (link sosmed ,stimpa)', tools.ytdlp || 'missing');
   line('LibreOffice/soffice', tools.office || 'missing');
   line('Target primary group', APP_CONFIG.targets?.primaryGroup || 'missing');

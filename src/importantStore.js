@@ -8,6 +8,7 @@ const DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
 const MEDIA_ID_RE = /^(\d{4}-\d{2}-\d{2})_([a-f0-9]{24})$/;
 const AVATAR_ID_RE = /^[a-f0-9]{40}$/;
 const DAY_CACHE_LIMIT = 21;
+const SECRET_LIMIT = 50_000;
 
 // AES-256-GCM with a master key kept on the bot's own disk (not next to the data),
 // so the files on the storage disk cannot be read on their own.
@@ -64,6 +65,7 @@ export const avatarIdFor = (jid) => crypto.createHash('sha1').update(String(jid)
 //   media/<YYYY-MM-DD>/<id>.bin encrypted media
 //   avatars/<sha1>.bin          encrypted profile pictures
 //   chats.enc                   encrypted chat + contact index
+//   secrets.enc                 encrypted messageSecret per message (to read encrypted edits)
 export class ImportantStore extends EventEmitter {
   constructor(root, vault) {
     super();
@@ -121,7 +123,10 @@ export class ImportantStore extends EventEmitter {
   }
 
   async flush() {
-    await Promise.all([...this.workers.keys()].map((key) => this.serial(key, () => this.saveIndex(key)).catch(() => {})));
+    await Promise.all([...this.workers.keys()].map((key) => this.serial(key, async () => {
+      await this.saveIndex(key);
+      await this.saveSecrets(key);
+    }).catch(() => {})));
   }
 
   async readDay(workerId, day) {
@@ -188,6 +193,53 @@ export class ImportantStore extends EventEmitter {
     if (event.chatName) chat.name = event.chatName;
   }
 
+  // messageSecret of recorded messages, newest last, so later "secretEncryptedMessage" edits can be decrypted.
+  async secrets(workerId) {
+    const value = await this.state(workerId);
+    if (value.secrets) return value.secrets;
+    value.secrets = new Map();
+    try {
+      const saved = this.vault.decryptJson(await fs.readFile(this.dir(workerId, 'secrets.enc')));
+      for (const [key, secret] of saved.entries || []) value.secrets.set(key, secret);
+    } catch (error) {
+      if (error.code !== 'ENOENT') this.emit('warn', { workerId, error: error.message });
+    }
+    return value.secrets;
+  }
+
+  async saveSecret(workerId, chat, id, secret) {
+    if (!chat || !id || !secret) return;
+    const secrets = await this.secrets(workerId);
+    const key = `${chat}|${id}`;
+    secrets.delete(key);
+    secrets.set(key, Buffer.from(secret).toString('base64'));
+    while (secrets.size > SECRET_LIMIT) secrets.delete(secrets.keys().next().value);
+    const value = await this.state(workerId);
+    if (value.secretTimer) return;
+    value.secretTimer = setTimeout(() => {
+      value.secretTimer = null;
+      this.serial(workerId, () => this.saveSecrets(workerId)).catch((error) => this.emit('warn', { workerId, error: error.message }));
+    }, 3000);
+    value.secretTimer.unref?.();
+  }
+
+  async saveSecrets(workerId) {
+    const value = await this.state(workerId);
+    clearTimeout(value.secretTimer);
+    value.secretTimer = null;
+    if (!value.secrets) return;
+    const file = this.dir(workerId, 'secrets.enc');
+    await fs.mkdir(path.dirname(file), { recursive: true });
+    const temp = `${file}.${process.pid}.tmp`;
+    await fs.writeFile(temp, this.vault.encryptJson({ entries: [...value.secrets] }));
+    await fs.rename(temp, file);
+  }
+
+  async secret(workerId, chat, id) {
+    const found = (await this.secrets(workerId)).get(`${chat}|${id}`);
+    return found ? Buffer.from(found, 'base64') : null;
+  }
+
   async updateChat(workerId, jid, patch) {
     const value = await this.state(workerId);
     const chat = value.chats[jid] || (value.chats[jid] = { jid, isGroup: jid.endsWith('@g.us'), lastTs: 0 });
@@ -222,30 +274,39 @@ export class ImportantStore extends EventEmitter {
 
   // Newest-first walk over the day files; edits, deletes and reactions come after their
   // message in time, so they are collected first and folded in when the message shows up.
-  async messages(workerId, chatJid, { before = Infinity, limit = 60 } = {}) {
+  async messages(workerId, chatJid, {
+    before = Infinity, beforeId, beforeChat, anchor, since = -Infinity, limit = 60, matches = () => true
+  } = {}) {
     const days = (await this.listDays(workerId)).reverse();
     const mods = new Map();
     const found = [];
     const ids = new Set();
+    const firstDay = Number.isFinite(since) ? wibDay(since) : '';
     for (const day of days) {
+      if (day < firstDay) break;
       const events = await this.readDay(workerId, day);
       for (let index = events.length - 1; index >= 0; index -= 1) {
         const event = events[index];
-        if (event.chat !== chatJid) continue;
+        if (chatJid && event.chat !== chatJid) continue;
+        const key = JSON.stringify([event.chat, event.id]);
         if (event.t !== 'msg') {
-          const list = mods.get(event.id) || [];
+          const list = mods.get(key) || [];
           list.push(event);
-          mods.set(event.id, list);
+          mods.set(key, list);
           continue;
         }
-        if (event.ts >= before) continue;
-        if (ids.has(event.id)) continue;
-        ids.add(event.id);
-        found.push(applyMods(event, mods.get(event.id)));
+        if (event.ts > before || event.ts < since) continue;
+        if (event.ts === before && (!beforeId || event.id > beforeId
+          || (event.id === beforeId && (!beforeChat || event.chat >= beforeChat)))) continue;
+        if (anchor && event.ts === anchor.ts && event.id > anchor.id) continue;
+        if (ids.has(key)) continue;
+        ids.add(key);
+        const message = applyMods(event, mods.get(key));
+        if (matches(message)) found.push(message);
       }
       if (found.length >= limit) break;
     }
-    found.sort((a, b) => a.ts - b.ts);
+    found.sort((a, b) => a.ts - b.ts || (a.id > b.id) - (a.id < b.id) || (a.chat > b.chat) - (a.chat < b.chat));
     return found.slice(-limit);
   }
 
@@ -259,10 +320,10 @@ export class ImportantStore extends EventEmitter {
   }
 
   // Whole chat as plain text: "[26/11/2026 14:05] Nama : pesan", media as [stiker], [video], ...
-  async exportText(workerId, jid, { meName = '' } = {}) {
+  async exportText(workerId, jid, { meName = '', since, before } = {}) {
     const value = await this.state(workerId);
     const chat = value.chats[jid] || { jid };
-    const list = await this.messages(workerId, jid, { limit: Infinity });
+    const list = await this.messages(workerId, jid, { limit: Infinity, since, before });
     const nameOf = (message) => {
       if (message.fromMe) return meName || 'Saya';
       const named = value.contacts[message.sender] || message.pushName || value.contacts[message.senderAlt];
@@ -318,6 +379,7 @@ export class ImportantStore extends EventEmitter {
     return this.serial(workerId, async () => {
       const value = await this.state(workerId);
       clearTimeout(value.saveTimer);
+      clearTimeout(value.secretTimer);
       this.workers.delete(workerKey(workerId));
       await fs.rm(this.dir(workerId), { recursive: true, force: true, maxRetries: 3 });
       this.emit('purge', { workerId: Number(workerId) });
@@ -355,6 +417,36 @@ export class ImportantStore extends EventEmitter {
     });
   }
 
+  async usageDetails(workerId, now = Date.now()) {
+    const root = this.dir(workerId);
+    const cutoff = wibDay(now - 7 * 86_400_000);
+    const entries = await fs.readdir(root, { withFileTypes: true }).catch((error) => {
+      if (error.code !== 'ENOENT') throw error;
+      return [];
+    });
+    const details = { messages: 0, media: 0, avatars: 0, other: 0, expiring: 0 };
+    for (const entry of entries) {
+      const target = path.join(root, entry.name);
+      const type = ['messages', 'media', 'avatars'].includes(entry.name) ? entry.name : 'other';
+      if (entry.isDirectory() && (type === 'messages' || type === 'media')) {
+        const names = await fs.readdir(target).catch((error) => {
+          if (error.code !== 'ENOENT') throw error;
+          return [];
+        });
+        for (const name of names) {
+          const file = path.join(target, name);
+          const size = await storageSize(file);
+          details[type] += size;
+          const day = type === 'messages' ? name.replace(/\.log$/, '') : name;
+          if (DAY_RE.test(day) && day < cutoff) details.expiring += size;
+        }
+      } else {
+        details[type] += await storageSize(target);
+      }
+    }
+    return details;
+  }
+
   async usage(workerId) {
     return folderSize(this.dir(workerId));
   }
@@ -365,7 +457,10 @@ function applyMods(event, mods = []) {
   const result = { ...event, reactions: { ...(event.reactions || {}) } };
   // mods were collected newest first; apply oldest first.
   for (const mod of [...mods].reverse()) {
-    if (mod.t === 'edit') {
+    if (mod.t === 'edit' && mod.text == null) {
+      // Encrypted edit we could not read: only mark the message as edited.
+      result.edited = mod.ts;
+    } else if (mod.t === 'edit') {
       result.history = [...(result.history || []), { text: result.text, ts: result.edited || result.ts }];
       result.text = mod.text;
       result.edited = mod.ts;
@@ -429,4 +524,12 @@ async function folderSize(dir) {
     else total += (await fs.stat(target).catch(() => ({ size: 0 }))).size;
   }
   return total;
+}
+
+async function storageSize(target) {
+  const stat = await fs.stat(target).catch((error) => {
+    if (error.code !== 'ENOENT') throw error;
+    return null;
+  });
+  return stat?.isDirectory() ? folderSize(target) : stat?.size || 0;
 }

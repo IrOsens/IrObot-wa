@@ -5,8 +5,10 @@ import os from 'node:os';
 import path from 'node:path';
 import { ImportantStore, ImportantVault } from '../src/importantStore.js';
 import { ImportantAuth, generateKey, normalizeKey } from '../src/importantAuth.js';
-import { ImportantRecorder, normalizeMessage } from '../src/importantRecorder.js';
-import { ImportantWeb } from '../src/importantWeb.js';
+import crypto from 'node:crypto';
+import { proto } from 'baileys';
+import { ImportantRecorder, decryptSecretEncrypted, normalizeMessage } from '../src/importantRecorder.js';
+import { ImportantWeb, netbirdAddress } from '../src/importantWeb.js';
 
 async function tempDir() {
   return fs.mkdtemp(path.join(os.tmpdir(), 'important-'));
@@ -145,6 +147,54 @@ test('recorder stores incoming and outgoing (append) messages with media once', 
   assert.equal((await store.contacts(5))[chat], 'Ani');
 });
 
+function encryptSecretEdit(secret, messageId, sender, message) {
+  const key0 = crypto.createHmac('sha256', Buffer.alloc(32)).update(secret).digest();
+  const sign = Buffer.concat([Buffer.from(messageId), Buffer.from(sender), Buffer.from(sender), Buffer.from('Message Edit'), Buffer.from([1])]);
+  const key = crypto.createHmac('sha256', key0).update(sign).digest();
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
+  cipher.setAAD(Buffer.from(`${messageId}\u0000${sender}`));
+  const body = Buffer.concat([cipher.update(proto.Message.encode(message).finish()), cipher.final()]);
+  return { encPayload: Buffer.concat([body, cipher.getAuthTag()]), encIv: iv, secretEncType: 2 };
+}
+
+test('encrypted edits (secretEncryptedMessage) are decrypted with the stored messageSecret', async () => {
+  const { store } = await makeStore();
+  const recorder = new ImportantRecorder({ store, fetchImpl: async () => ({ ok: false }), downloadMedia: async () => null });
+  const lid = '1234@lid';
+  const pn = '628111@s.whatsapp.net';
+  const sock = {
+    profilePictureUrl: async () => null,
+    groupMetadata: async () => ({}),
+    signalRepository: { lidMapping: { getPNForLID: async (jid) => (jid === lid ? pn : null), getLIDForPN: async () => null } }
+  };
+  const chat = '1203@g.us';
+  const secret = crypto.randomBytes(32);
+  const original = { key: { remoteJid: chat, id: 'M1', participant: lid, fromMe: false }, messageTimestamp: 1_700_000_000, message: { conversation: 'lama', messageContextInfo: { messageSecret: secret } } };
+  await recorder.record(3, sock, { type: 'notify', messages: [original] });
+
+  // The edit is keyed with the phone-number form; the recorder only sees the LID and must map it.
+  const enc = encryptSecretEdit(secret, 'M1', pn, { conversation: 'baru' });
+  assert.equal(decryptSecretEncrypted(enc, { secret, messageId: 'M1', senders: [lid, pn] }).conversation, 'baru');
+  assert.equal(decryptSecretEncrypted(enc, { secret: crypto.randomBytes(32), messageId: 'M1', senders: [lid, pn] }), null);
+  const edit = { key: { remoteJid: chat, id: 'E1', participant: lid, fromMe: false }, messageTimestamp: 1_700_000_050, message: { secretEncryptedMessage: { ...enc, targetMessageKey: { id: 'M1', remoteJid: chat } } } };
+  await recorder.record(3, sock, { type: 'notify', messages: [edit] });
+
+  // Edit of a message recorded before secrets were kept: only marked as edited.
+  const old = { key: { remoteJid: chat, id: 'M0', participant: lid, fromMe: false }, messageTimestamp: 1_700_000_001, message: { conversation: 'tetap' } };
+  const oldEdit = { key: { remoteJid: chat, id: 'E0', participant: lid, fromMe: false }, messageTimestamp: 1_700_000_060, message: { secretEncryptedMessage: { ...encryptSecretEdit(crypto.randomBytes(32), 'M0', pn, { conversation: 'x' }), targetMessageKey: { id: 'M0', remoteJid: chat } } } };
+  await recorder.record(3, sock, { type: 'notify', messages: [old, oldEdit] });
+
+  const list = await store.messages(3, chat);
+  const byId = Object.fromEntries(list.map((item) => [item.id, item]));
+  assert.deepEqual(Object.keys(byId).sort(), ['M0', 'M1']);
+  assert.equal(byId.M1.text, 'baru');
+  assert.equal(byId.M1.history[0].text, 'lama');
+  assert.equal(byId.M0.text, 'tetap');
+  assert.ok(byId.M0.edited);
+  assert.equal(normalizeMessage({ key: { remoteJid: chat, id: 'R1' }, message: { encReactionMessage: {} } }), null);
+});
+
 test('auth shows a key once, verifies it loosely, rate limits and resets', async () => {
   const dir = await tempDir();
   let now = 1_000_000;
@@ -241,6 +291,50 @@ test('web UI requires the key and only serves important workers', async () => {
     assert.equal(txt.headers.get('content-type'), 'text/plain; charset=utf-8');
     assert.match(txt.headers.get('content-disposition'), /attachment; filename="chat-.+\.txt"/);
     assert.match(await txt.text(), /\] Budi : halo/);
+    // Exercise server-side filters and exact cursors with historical messages sharing a timestamp.
+    const oldTs = Date.parse('2026-01-02T23:59:59+07:00');
+    const oldChat = '629@s.whatsapp.net';
+    await store.append(7, { t: 'msg', id: 'A', chat: oldChat, ts: oldTs, kind: 'text', text: 'lama' });
+    await store.append(7, { t: 'msg', id: 'B', chat: oldChat, ts: oldTs, kind: 'text', text: 'sebelum', fromMe: true });
+    await store.append(7, { t: 'edit', id: 'B', chat: oldChat, ts: oldTs + 2000, text: 'Laporan Januari' });
+    const workerApi = `${base}/api/w/7/chats`;
+    const oldApi = `${workerApi}/${encodeURIComponent(oldChat)}`;
+    const get = (url) => fetch(url, { headers: auth1 });
+    const search = await (await get(`${workerApi}/search?q=januari&from=2026-01-02&to=2026-01-02&direction=out&status=edited&kind=text`)).json();
+    assert.deepEqual(search.messages.map(({ id }) => id), ['B']);
+    assert.equal(search.messages[0].text, 'Laporan Januari');
+    assert.equal((await fetch(`${workerApi}/search`)).status, 401);
+    assert.equal((await get(`${workerApi}/search?from=2026-02-30`)).status, 400);
+    assert.equal((await get(`${oldApi}/export?from=2026-01-03&to=2026-01-02`)).status, 400);
+    const anchor = await (await get(`${oldApi}/messages?before=${oldTs}&anchor=B&limit=1`)).json();
+    assert.deepEqual(anchor.messages.map(({ id }) => id), ['B']);
+    assert.equal(anchor.hasMore, true);
+    const older = await (await get(`${oldApi}/messages?before=${oldTs}&beforeId=B&limit=1`)).json();
+    assert.deepEqual(older.messages.map(({ id }) => id), ['A']);
+    assert.equal(older.hasMore, false);
+    // Newer page after a search jump: messages after the cursor, including same-timestamp ones.
+    await store.append(7, { t: 'msg', id: 'C', chat: oldChat, ts: oldTs + 5000, kind: 'text', text: 'sesudah' });
+    const newerA = await (await get(`${oldApi}/messages?after=${oldTs}&afterId=A&limit=1`)).json();
+    assert.deepEqual(newerA.messages.map(({ id }) => id), ['B']);
+    assert.equal(newerA.hasNewer, true);
+    const newerB = await (await get(`${oldApi}/messages?after=${oldTs}&afterId=B&limit=5`)).json();
+    assert.deepEqual(newerB.messages.map(({ id }) => id), ['C']);
+    assert.equal(newerB.hasNewer, false);
+    // Search by a specific sender: name or number, never the worker's own messages.
+    const byName = await (await get(`${workerApi}/search?sender=budi`)).json();
+    assert.deepEqual(byName.messages.map(({ id }) => id).sort(), ['M', 'T']);
+    const byNumber = await (await get(`${workerApi}/search?sender=${encodeURIComponent('+629')}`)).json();
+    assert.deepEqual(byNumber.messages.map(({ id }) => id).sort(), ['A', 'C']);
+    const gallery = await (await get(`${workerApi}/${encodeURIComponent(chat)}/media?kind=document`)).json();
+    assert.deepEqual(gallery.messages.map(({ id }) => id), ['M']);
+    const jsonExport = await get(`${oldApi}/export?format=json&from=2026-01-02&to=2026-01-02`);
+    assert.match(jsonExport.headers.get('content-disposition'), /\.json/);
+    assert.deepEqual((await jsonExport.json()).messages.map(({ id }) => id), ['A', 'B']);
+    const settings = await (await get(`${base}/api/w/7/settings`)).json();
+    assert.ok(settings.breakdown.messages > 0);
+    assert.ok(settings.breakdown.media > 0);
+    assert.ok(settings.breakdown.expiring > 0);
+
     const off = await fetch(`${base}/api/w/7/chats/${encodeURIComponent(chat)}/logging`, { method: 'PUT', headers: { ...headers, ...auth1 }, body: JSON.stringify({ enabled: false }) });
     assert.deepEqual(await off.json(), { ok: true, logging: false });
     assert.equal(await store.isPaused(7, chat), true);
@@ -312,4 +406,37 @@ test('recorder skips chats whose logging is switched off', async () => {
   await store.setLogging(9, chat, true);
   await recorder.record(9, sock, { type: 'notify', messages: [message('P2')] });
   assert.deepEqual((await store.messages(9, chat)).map((item) => item.id), ['P2']);
+});
+
+test('netbirdAddress reads the CLI status and falls back to the wt0 interface', async () => {
+  const status = JSON.stringify({ netbirdIp: '100.122.76.124/16', fqdn: 'minipc.netbird.cloud' });
+  assert.deepEqual(await netbirdAddress({ run: async () => ({ stdout: status }), interfaces: () => ({}) }),
+    { ip: '100.122.76.124', fqdn: 'minipc.netbird.cloud' });
+  const interfaces = () => ({ eth0: [{ family: 'IPv4', address: '192.168.1.2' }], wt0: [{ family: 'IPv4', address: '100.122.1.1', internal: false }] });
+  assert.deepEqual(await netbirdAddress({ run: async () => { throw new Error('no cli'); }, interfaces }), { ip: '100.122.1.1', fqdn: null });
+  assert.equal(await netbirdAddress({ run: async () => { throw new Error('no cli'); }, interfaces: () => ({}) }), null);
+});
+
+test('web UI listens on every VPN address (Tailscale and NetBird)', async () => {
+  const { store } = await makeStore();
+  const dir = await tempDir();
+  const auth = await new ImportantAuth(path.join(dir, 'auth.json')).load();
+  const web = new ImportantWeb({
+    auth, store, port: 0,
+    resolveHost: async () => [{ ip: '127.0.0.1', kind: 'tailscale' }, { ip: '127.0.0.2', kind: 'netbird', name: 'minipc.netbird.cloud' }],
+    workers: { isImportant: () => true, list: async () => [], avatar: async () => null, retention: () => false, setRetention: async () => {} }
+  });
+  try {
+    await web.start();
+    assert.equal(web.running, true);
+    assert.deepEqual(web.hosts.map((host) => host.kind), ['tailscale', 'netbird']);
+    for (const server of web.servers.values()) {
+      const { address, port } = server.address();
+      const response = await fetch(`http://${address}:${port}/`);
+      assert.equal(response.status, 200);
+    }
+  } finally {
+    await web.stop();
+  }
+  assert.equal(web.running, false);
 });

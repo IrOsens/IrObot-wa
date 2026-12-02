@@ -1,11 +1,67 @@
 import pino from 'pino';
-import makeWASocket, { DisconnectReason, fetchLatestBaileysVersion, useMultiFileAuthState } from 'baileys';
+import makeWASocket, { DisconnectReason, fetchLatestBaileysVersion, fetchLatestWaWebVersion, useMultiFileAuthState } from 'baileys';
 
+const VERSION_TTL_MS = 6 * 60 * 60 * 1000;
 let cachedVersion = null;
+let cachedAt = 0;
 
-async function baileysVersion() {
-  if (!cachedVersion) cachedVersion = (await fetchLatestBaileysVersion()).version;
-  return cachedVersion;
+// WhatsApp rejects an outdated client version with "Connection Failure" (405), so the version comes
+// from web.whatsapp.com itself (Baileys' own list lags behind) and is refreshed every few hours.
+export async function waWebVersion() {
+  if (cachedVersion && Date.now() - cachedAt < VERSION_TTL_MS) return cachedVersion;
+  let result = await fetchLatestWaWebVersion().catch(() => null);
+  if (!result?.isLatest) result = await fetchLatestBaileysVersion().catch(() => result);
+  if (result?.version) {
+    cachedVersion = result.version;
+    cachedAt = Date.now();
+  }
+  return cachedVersion || result?.version;
+}
+
+const baileysVersion = waWebVersion;
+
+// After a reconnect the server announces pending items (offline_preview) and sends them in batches.
+// Baileys asks for one batch of 100 and never for the next one; with more than 100 pending items the
+// server then waits forever and holds back every new message until the next reconnect. Here the next
+// batch is requested whenever the server goes quiet before saying the backlog is done (ib > offline).
+const OFFLINE_BATCH_SIZE = 100;
+const OFFLINE_BATCH_IDLE_MS = 2500;
+const OFFLINE_BATCH_MAX_REQUESTS = 200;
+
+export function watchOfflineBatches(sock, { idleMs = OFFLINE_BATCH_IDLE_MS, log = null } = {}) {
+  let pending = false;
+  let requests = 0;
+  let timer = null;
+  const stop = () => { pending = false; clearTimeout(timer); };
+  const arm = () => {
+    clearTimeout(timer);
+    timer = setTimeout(async () => {
+      if (!pending) return;
+      if (requests >= OFFLINE_BATCH_MAX_REQUESTS) { stop(); return; }
+      requests += 1;
+      log?.info('Requesting next offline batch', { request: requests }).catch?.(() => {});
+      try {
+        await sock.sendNode({ tag: 'ib', attrs: {}, content: [{ tag: 'offline_batch', attrs: { count: String(OFFLINE_BATCH_SIZE) } }] });
+      } catch (error) {
+        log?.warn('Offline batch request failed', { error: error?.message }).catch?.(() => {});
+      }
+      arm();
+    }, idleMs);
+  };
+  sock.ws.on('frame', (node) => {
+    const children = Array.isArray(node?.content) ? node.content : [];
+    if (node?.tag === 'ib') {
+      if (children.some((child) => child.tag === 'offline_preview')) { pending = true; requests = 0; arm(); return; }
+      if (children.some((child) => child.tag === 'offline')) {
+        if (pending) log?.info('Offline backlog done', { extraBatches: requests }).catch?.(() => {});
+        stop();
+        return;
+      }
+    }
+    if (pending && node?.attrs?.offline !== undefined) arm();
+  });
+  sock.ev.on('connection.update', ({ connection }) => { if (connection === 'close') stop(); });
+  return { get pending() { return pending; }, get requests() { return requests; } };
 }
 
 // One WhatsApp connection for a worker (or a pairing attempt) with automatic reconnect.
@@ -34,6 +90,12 @@ export class WorkerConnection {
       browser: ['My device', 'Chrome', '1.0.0']
     });
     this.sock = sock;
+    watchOfflineBatches(sock, {
+      log: {
+        info: (message, meta) => this.logger.info(message, { worker: this.label, ...meta }),
+        warn: (message, meta) => this.logger.warn(message, { worker: this.label, ...meta })
+      }
+    });
 
     let inputQueue = Promise.resolve();
     const enqueue = (handler, value) => {

@@ -264,21 +264,12 @@ test('stimpa with only new audio applies configured sticker metadata', async () 
   }
 });
 
-test('stimpa uses OCR on only the first frame of an animated sticker', { skip: process.platform === 'win32' }, async () => {
-  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'stimpa-ocr-test-'));
-  const tesseract = path.join(dir, 'tesseract');
-  const sessions = new StimpaSessions(tesseract);
+test('stimpa result uses the default :3 title', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'stimpa-title-test-'));
+  const sessions = new StimpaSessions();
   try {
     const source = path.join(dir, 'source.webp');
     await animatedSticker(source);
-    const { width, height, frames } = await decodeStickerFrames(source);
-    await sharp(frames[0].data, { raw: { width, height, channels: 4 } })
-      .resize(1024, 1024).flatten({ background: '#b0b0b0' })
-      .extend({ top: 16, bottom: 16, left: 16, right: 16, background: '#b0b0b0' })
-      .png().toFile(path.join(dir, 'expected.png'));
-    await fs.writeFile(tesseract, `#!/bin/sh
-cmp "$1" "\${0%/*}/expected.png" && printf 'Halo\\nIrO\\n'
-`, { mode: 0o755 });
     await sessions.start('chat', 'actor', { path: source, type: 'stickerMessage', mimetype: 'image/webp' });
     const audioPath = path.join(dir, 'audio.ogg');
     await fs.writeFile(audioPath, 'audio');
@@ -287,7 +278,7 @@ cmp "$1" "\${0%/*}/expected.png" && printf 'Halo\\nIrO\\n'
       const image = new webp.Image();
       await image.load(buffer);
       const metadata = JSON.parse(image.exif.subarray(22).toString());
-      assert.equal(metadata['sticker-pack-name'], 'Halo IrO');
+      assert.equal(metadata['sticker-pack-name'], ':3');
       assert.equal(metadata['sticker-pack-publisher'], DEFAULT_STICKER_AUTHOR);
       assert.equal(image.frames.length, 2);
     });
