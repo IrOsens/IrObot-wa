@@ -68,9 +68,9 @@ import {
   mediaNode,
   quotedMediaNode
 } from './media.js';
-import { detectBlackBars, isAnimatedMedia, makeSmemeSticker, makeSticker, parseSmemeArgs, parseStickerArgs, reverseSticker, stickerToAudioVideo, stickerToDownload } from './sticker.js';
+import { crushStickerBuffer, detectBlackBars, extractQualityArg, isAnimatedMedia, makeSmemeSticker, makeSticker, parseSmemeArgs, parseStickerArgs, reverseSticker, stickerToAudioVideo, stickerToDownload } from './sticker.js';
 import {
-  SoundStickerAudioCache, audioFromMedia, downloadStickerAudio, isAudioSourceMedia, parseStickerAudioFlag, sendSoundSticker, stickerAudioOf
+  SoundStickerAudioCache, audioFromMedia, degradeStickerAudio, downloadStickerAudio, isAudioSourceMedia, parseStickerAudioFlag, prepareStickerAudio, sendSoundSticker, stickerAudioOf
 } from './soundSticker.js';
 import { QrSessions, downloadQrIcon, makeQrCode, parseQrArgs } from './qr.js';
 import { TaskRecorder, TaskScheduler, createTask, formatTaskList, formatWib, listTasks, parseTaskRecordingArgs, updateTaskState } from './tasks.js';
@@ -636,17 +636,17 @@ const HELP_ALIASES = {
 
 const HELP_DETAILS = {
   setup: ['Format: ,setup [statussave|backup|logs|changedmsg|errors]', ',setup root <path-server>', ',setup <fitur> group <nama-grup|jid>', ',setup <fitur> local [path]', 'Satu tujuan aktif per fitur. Error teknis selalu memakai grup.'],
-  stext: ['Format: ,stext [align=justify|left|right|center] <teks>', 'Default rata kiri dengan jarak huruf normal; alias: kiri, kanan, tengah, kiri-kanan.', 'Stiker 512×512, Arial hitam, panel putih membulat, low quality sedikit buram. Ukuran font otomatis menyesuaikan isi.', 'Contoh: ,stext align=center Halo dunia'],
+  stext: ['Format: ,stext [align=justify|left|right|center] [q=1-99] <teks>', 'Default rata kiri dengan jarak huruf normal; alias: kiri, kanan, tengah, kiri-kanan.', 'Stiker 512×512, Arial hitam, panel putih membulat, low quality sedikit buram. Ukuran font otomatis menyesuaikan isi.', 'q=1-99 menurunkan bitrate stiker (99 bagus, 1 hancur).', 'Contoh: ,stext align=center Halo dunia'],
   help: ['Format: ,help <command>', 'Contoh: ,help s, ,help dl.'],
-  s: ['Format: ,s [q=1-99]', 'Format: ,s <title>,<author> [q=1-99]', 'Format: ,s -a [title,author] [q=1-99]: reply video (mp4), stiker langsung jadi dengan audio videonya.', 'q menurunkan bitrate gambar/video (resolusi tetap 512): q=99 hampir bersih, q=50 mulai kotak-kotak, q=1 hancur total. Audio stiker tidak ikut diturunkan.', 'Format: ,s -a <link TikTok/IG/YouTube> [1:05]: video dari link langsung jadi stiker beraudio (tanpa -a: tanpa suara). Waktu opsional = mulai detik ke berapa.', 'Format: ,s -a <link mp3 / TikTok / IG / YouTube> [1:05] sambil kirim/reply gambar, stiker, atau video: stiker dari media itu, suaranya dari link.', 'Tanpa q = kualitas penuh. Kualitas/resolusi hanya diturunkan jika perlu agar ukuran sticker bisa dikirim.', 'Kirim/reply media atau sertakan URL media. Stiker beraudio yang di-,s ulang tetap membawa audionya.', 'Untuk memasukkan audio lain ke stiker, pakai ,stimpa.'],
-  smeme: ['Format: ,smeme -up <teks atas> -bottom <teks bawah>', 'Bisa salah satu saja: ,smeme -up <teks> atau ,smeme -bottom <teks> (format lama up/down tetap jalan).', 'Advanced: tambah kualitas 0.00001-99 di akhir (boleh desimal, mis. 0.5).', 'Audio stiker beraudio tetap ikut.'],
+  s: ['Format: ,s [q=1-99]', 'Format: ,s <title>,<author> [q=1-99]', 'Format: ,s -a [title,author] [q=1-99]: reply video (mp4), stiker langsung jadi dengan audio videonya.', 'q menurunkan bitrate gambar/video (resolusi tetap 512) dan audionya: q=99 hampir bersih, q=50 mulai kotak-kotak, q=1 hancur total + suara kresek.', 'Format: ,s -a <link TikTok/IG/YouTube> [1:05]: video dari link langsung jadi stiker beraudio (tanpa -a: tanpa suara). Waktu opsional = mulai detik ke berapa.', 'Format: ,s -a <link mp3 / TikTok / IG / YouTube> [1:05] sambil kirim/reply gambar, stiker, atau video: stiker dari media itu, suaranya dari link.', 'Tanpa q = kualitas penuh. Kualitas/resolusi hanya diturunkan jika perlu agar ukuran sticker bisa dikirim.', 'Kirim/reply media atau sertakan URL media. Stiker beraudio yang di-,s ulang tetap membawa audionya.', 'Untuk memasukkan audio lain ke stiker, pakai ,stimpa.'],
+  smeme: ['Format: ,smeme -up <teks atas> -bottom <teks bawah>', 'Bisa salah satu saja: ,smeme -up <teks> atau ,smeme -bottom <teks> (format lama up/down tetap jalan).', 'Kualitas: tambah q=1-99 (atau angka di akhir) untuk menurunkan bitrate gambar dan audio; 99 bagus, 1 hancur.', 'Audio stiker beraudio tetap ikut.'],
   resend: ['Format: ,resend', 'Legacy: ,rs', 'Reply media/view-once. Sticker statis dikirim sebagai PNG, sticker bergerak sebagai GIF.', 'Sticker beraudio dikirim sebagai video MP4 dengan audionya.'],
   qr: ['Format langsung: ,qr [style=square|dot|rounded] [bg=warna|#RRGGBB] <pesan>', 'Format sesi: ,qr [style=square|dot|rounded] [bg=warna|#RRGGBB], lalu kirim pesan terpisah dan akhiri dengan ,end.', 'Background: white, black, red, blue, green, yellow, purple, orange. Default style=square dan bg=white.', 'Lampirkan gambar/GIF pada pesan untuk menjadikannya ikon tengah QR. Caption tetap menjadi isi QR.'],
   status: ['Format: ,status atau ,status bot', ',status menampilkan server ringkas. ,status bot menampilkan destination, scheduler, changedmsg, statussave, dan warning nama grup duplikat.'],
   serverinfo: ['Format: ,serverinfo', 'Menampilkan spesifikasi server lengkap: OS, CPU, RAM, disk, network, Node.js, dan proses bot.'],
   topdf: ['Format: ,topdf [--name "nama"] [--split] [--max-size 1MB | --target-size 2MB]', '--max-size: batas maksimum; --target-size: ukuran tepat, maksimal 100MB.', 'Target tepat dapat menambahkan padding tanpa meningkatkan kualitas. Kompresi PDF dapat mengubah teks menjadi gambar.', 'Nama berspasi wajib dikutip dalam mode flag. Jangan campur flag dengan format lama.', 'Legacy: ,topdf nama max 1MB, ,topdf split nama, dan ,topdf nama,1MB tetap didukung.', 'Kirim/reply media setelah sesi dimulai. Selesai pakai ,end. Batal pakai ,cancel.'],
   tovideo: ['Kirim/reply gambar, video, atau stiker: ,tovideo [duration=3s] [speed=0.25-4|slow=1-4] [format=mp4|gif] [q=1-100].', 'speed=2 mempercepat 2×; slow=2 memperlambat 2× (video dan audio sumber). Tanpa duration, panjang hasil video menyesuaikan kecepatan; duration=... tetap menentukan panjang hasil.', 'Jika mulai dari stiker, kirim gambar/video template yang sudah menampilkan stiker itu di dalam sesi.', 'Tanpa duration, gambar dibuat 5 detik dan video mengikuti durasi aslinya. Durasi dapat diubah selama sesi.', 'Audio stiker beraudio otomatis jadi musik jika belum ada audio lain.', 'Sesi menerima stiker WhatsApp, audio, atau teks: duration=2m, speed=2, slow=2, sync, mute, unmute, vvol=50%, mvol=50%, q=80, format=gif.', 'Selesai: ,end atau ✅/👍/❤️ pada pesan sesi. Batal: ,cancel atau ❌/👎/❎.', 'Stiker harus terlihat pada sumber agar posisi, ukuran, dan rotasinya bisa dicocokkan. GIF WhatsApp tidak bersuara.'],
-  stimpa: ['Reply stiker (bergerak atau diam) dengan ,stimpa.', 'Bot mengirim frame pertama sebagai gambar kanvas. Edit gambar itu di WhatsApp, lalu kirim satu atau beberapa gambar edit tanpa crop.', 'Setiap gambar yang cocok ditumpuk pada stiker yang sama; gambar yang tidak cocok dilewati. Cukup kirim audio tanpa edit untuk sekadar menambah/mengganti audio. ,end membuat stiker; ,cancel membatalkan.', 'Audio stiker sumber ikut ke hasil. Kirim audio/VN/video atau link langsung mp3/video di sesi untuk mengganti audionya.', 'Bisa juga langsung: ,stimpa <link> sambil reply stiker, lalu ,end. Link bisa mp3/video langsung atau TikTok/IG/YouTube/X/FB.', 'Ambil dari menit tertentu: ,stimpa <link> 1:05 (10 detik mulai 1:05). File unduhan langsung dihapus dari server.'],
+  stimpa: ['Reply stiker (bergerak atau diam) dengan ,stimpa [q=1-99]. q menurunkan bitrate gambar dan audio hasil (99 bagus, 1 hancur).', 'Bot mengirim frame pertama sebagai gambar kanvas. Edit gambar itu di WhatsApp, lalu kirim satu atau beberapa gambar edit tanpa crop.', 'Setiap gambar yang cocok ditumpuk pada stiker yang sama; gambar yang tidak cocok dilewati. Cukup kirim audio tanpa edit untuk sekadar menambah/mengganti audio. ,end membuat stiker; ,cancel membatalkan.', 'Audio stiker sumber ikut ke hasil. Kirim audio/VN/video atau link langsung mp3/video di sesi untuk mengganti audionya.', 'Bisa juga langsung: ,stimpa <link> sambil reply stiker, lalu ,end. Link bisa mp3/video langsung atau TikTok/IG/YouTube/X/FB.', 'Ambil dari menit tertentu: ,stimpa <link> 1:05 (10 detik mulai 1:05). File unduhan langsung dihapus dari server.'],
   dl: ['Format: ,dl <link>', 'Format: ,dl mp3 <link> (audio saja)', 'Alias: ,yt, ,ig, ,tt. Bisa juga reply pesan yang berisi link.', 'Video maks 720p dan 64 MB. Carousel IG/TikTok foto dikirim semua (maks 10). File langsung dihapus dari server setelah terkirim.'],
   toimg: ['Format: ,toimg', 'Reply/kirim dokumen PDF, lalu bot mengirim tiap halaman sebagai gambar.'],
   note: ['Format: ,note list', 'Format: ,note add <judul> <teks>', 'Format: ,note get <id|judul>', 'Format: ,note del <id|judul>', 'Format: ,note rename <id|judul> <judul-baru>', 'Legacy: ,note <judul> <teks> dan ,note change tetap didukung.'],
@@ -1447,10 +1447,11 @@ async function makeStickerFromSource(jid, media, options, withAudio, audioOverri
     const [stickerResult, audioResult] = await Promise.allSettled([
       makeSticker(media, { ...options, animated, tools: state.tools }),
       audioOverride ? Promise.resolve(audioOverride) : withAudio
-        ? audioFromMedia(state.sock, state.tools, media)
-        : sourceStickerAudio(media, { strict: true })
+        ? audioFromMedia(state.sock, state.tools, media, { quality: options.quality })
+        : sourceStickerAudio(media, { strict: true, quality: options.quality })
     ]);
     if (audioResult.status === 'fulfilled') audio = audioResult.value;
+    if (audioOverride && audio) audio = await degradeStickerAudio(state.tools, audio, options.quality);
     if (stickerResult.status === 'rejected') throw stickerResult.reason;
     if (audioResult.status === 'rejected') throw audioResult.reason;
     await sendStickerResult(jid, stickerResult.value, { isAnimated: animated, audio, strict: true });
@@ -2415,14 +2416,16 @@ async function handleSocialDownload(message, command) {
 async function handleStimpa(message, command, actorJid) {
   const jid = message.key.remoteJid;
   assertNoActiveSession(jid);
-  const audioUrl = firstUrl(command?.rawArgs);
+  const { quality, rest: stimpaArgs } = extractQualityArg(command?.rawArgs);
+  const audioUrl = firstUrl(stimpaArgs);
   const media = await downloadQuotedOrOwnMedia(state.sock, message, 'stimpa-source');
   if (!media) throw new UserInputError('Reply stiker dengan ,stimpa.');
   try {
     const { session, preview } = await state.stimpaSessions.start(jid, actorJid, media);
+    session.quality = quality;
     if (audioUrl) await sendText(jid, `⏳ Ambil audio dari link${isSocialUrl(audioUrl) ? ' sosmed' : ''}…`);
     const urlAudio = audioUrl
-      ? await downloadUrlAudio(audioUrl, 'stimpa-url-audio', { startSec: startTimeFromArgs(command?.rawArgs, audioUrl) })
+      ? await downloadUrlAudio(audioUrl, 'stimpa-url-audio', { startSec: startTimeFromArgs(stimpaArgs, audioUrl) })
       : null;
     if (urlAudio?.ignored) throw new UserInputError(`Audio dari link gagal: ${urlAudio.reason}`);
     const audio = urlAudio ? null : await sourceStickerAudio(media);
@@ -2526,7 +2529,16 @@ async function finishStimpaByJid(jid, actorJid) {
       if (value <= lastPercent) return;
       lastPercent = value;
       await editText(jid, progress.key, progressText(value >= 100 ? `${label[0].toUpperCase()}${label.slice(1)} jadi` : title, value, step)).catch(() => {});
-    }, async (sticker, audio, { isAnimated = true } = {}) => sendStickerResult(jid, sticker, { isAnimated, audio }));
+    }, async (sticker, audio, { isAnimated = true } = {}) => {
+      // q from ,stimpa: picture and sound both drop to that bitrate; the session still owns `audio`.
+      const quality = session.quality ?? 100;
+      const finalAudio = quality < 100 && audio ? await prepareStickerAudio(state.tools, audio.path, { quality }) : audio;
+      try {
+        await sendStickerResult(jid, await crushStickerBuffer(sticker, quality), { isAnimated, audio: finalAudio });
+      } finally {
+        if (finalAudio !== audio) await cleanupFiles([finalAudio?.path]);
+      }
+    });
   } catch (error) {
     await editText(jid, progress.key, [`❌ *Stiker gagal dibuat*`, error.message, '', replyHint('Sesi masih jalan. Kirim gambar edit baru, lalu ,end lagi.')].join('\n'));
     if (error instanceof UserInputError) return true;

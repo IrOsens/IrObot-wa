@@ -144,10 +144,12 @@ test('sound sticker cache can restore quoted audio after a restart', async () =>
 
 test('stickerAudioProfile lowers audio quality with the sticker q', () => {
   assert.equal(stickerAudioProfile(100).filter, null);
-  assert.equal(stickerAudioProfile(60).bitrates[0], '64k');
-  assert.equal(stickerAudioProfile(25).bitrates[0], '32k');
-  assert.equal(stickerAudioProfile(25).filter, null);
-  assert.deepEqual(stickerAudioProfile(5).bitrates, ['6k']);
-  assert.match(stickerAudioProfile(5).filter, /aresample=8000,acrusher=bits=6/);
-  assert.match(stickerAudioProfile(0.3).filter, /aresample=4000,acrusher=bits=3/);
+  assert.equal(stickerAudioProfile(100).bitrates[0], '64k');
+  assert.equal(stickerAudioProfile(99).bitrates[0], '64k');
+  assert.equal(stickerAudioProfile(99).filter, null);
+  assert.ok(parseInt(stickerAudioProfile(50).bitrates[0], 10) < 30);
+  assert.equal(stickerAudioProfile(50).filter, null);
+  assert.match(stickerAudioProfile(20).filter, /acrusher=bits=5/);
+  assert.deepEqual(stickerAudioProfile(1).bitrates, ['6k']);
+  assert.match(stickerAudioProfile(1).filter, /aresample=3000,acrusher=bits=3/);
 });

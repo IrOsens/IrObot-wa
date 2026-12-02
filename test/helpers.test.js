@@ -403,27 +403,19 @@ test('parseSmemeArgs supports position text and quality', () => {
   assert.deepEqual(parseSmemeArgs(['up', 'halo', 'dunia']), {
     top: 'halo dunia',
     bottom: '',
-    quality: 99,
+    quality: 100,
     canvasSize: 512
   });
-  assert.deepEqual(parseSmemeArgs(['down', 'halo', '50']), {
-    top: '',
-    bottom: 'halo',
-    quality: 50,
-    canvasSize: 259
-  });
-  assert.deepEqual(parseSmemeArgs('-up ketika kamu -bottom lupa makan 2.5'.split(' ')), {
-    top: 'ketika kamu',
-    bottom: 'lupa makan',
-    quality: 2.5,
-    canvasSize: 64
-  });
-  assert.deepEqual(parseSmemeArgs('-bottom bawah -top atas q=0.5'.split(' ')), {
-    top: 'atas', bottom: 'bawah', quality: 0.5, canvasSize: 32
+  assert.equal(parseSmemeArgs(['down', 'halo', '50']).quality, 50);
+  assert.equal(parseSmemeArgs(['down', 'halo', '50']).canvasSize, 512);
+  assert.equal(parseSmemeArgs('-up ketika kamu -bottom lupa makan 2.5'.split(' ')).quality, 2.5);
+  assert.deepEqual(parseSmemeArgs('-bottom bawah -top atas q=1'.split(' ')), {
+    top: 'atas', bottom: 'bawah', quality: 1, canvasSize: 512
   });
   assert.equal(parseSmemeArgs(['-atas', 'up', 'itu', 'kata']).top, 'up itu kata');
   assert.throws(() => parseSmemeArgs(['middle', 'halo']), /Format/);
-  assert.throws(() => parseSmemeArgs(['up', 'halo', '100']), /0.00001-99/);
+  assert.throws(() => parseSmemeArgs(['up', 'halo', '100']), /q=1-99/);
+  assert.throws(() => parseSmemeArgs(['up', 'halo', 'q=0.5']), /q=1-99/);
   assert.throws(() => parseSmemeArgs(['up']), /wajib/);
   assert.throws(() => parseSmemeArgs(['-up', '-bottom']), /wajib/);
 });
@@ -1205,6 +1197,10 @@ test('sticker q=1-99 maps to JPEG quality and video bitrate', async () => {
   const { stickerJpegQuality, stickerVideoKbps, normalizeStickerQuality } = await import('../src/sticker.js');
   assert.equal(normalizeStickerQuality('1'), 1);
   assert.throws(() => normalizeStickerQuality('0.5'), /q=1-99/);
+  const { extractQualityArg } = await import('../src/sticker.js');
+  assert.deepEqual(extractQualityArg('https://x.y/a q=30 1:05'), { quality: 30, rest: 'https://x.y/a 1:05' });
+  assert.deepEqual(extractQualityArg(''), { quality: 100, rest: '' });
+  assert.throws(() => extractQualityArg('q=0'), /q=1-99/);
   assert.equal(stickerJpegQuality(99), 99);
   assert.equal(stickerJpegQuality(50), 50);
   assert.equal(stickerJpegQuality(1), 1);

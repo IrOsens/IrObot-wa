@@ -142,6 +142,9 @@ test('text sticker parsing and actual Arial renders fit a 512px canvas', async (
   try { await fs.access(fontfile); } catch { t.skip('Run npm run setup:font for actual Arial render tests.'); return; }
   assert.equal(parseTextSticker('hello').align, 'left');
   assert.equal(parseTextSticker('align=kiri halo').align, 'left');
+  assert.deepEqual(parseTextSticker('q=5 align=tengah halo q=9'), { text: 'halo q=9', align: 'center', quality: 5 });
+  assert.equal(parseTextSticker('halo').quality, 100);
+  assert.throws(() => parseTextSticker('q=100 halo'), /q=1-99/);
   const sizes = [];
   for (const align of ['left', 'right', 'center', 'justify']) {
     const result = await makeTextSticker({ text: 'Arial <teks> & aman\nBaris kedua untuk tes.', align, fontfile });

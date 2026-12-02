@@ -170,21 +170,31 @@ async function audioSeconds(tools, file) {
 }
 
 // Opus in Ogg, audio only (cover art streams stop the sticker from playing).
-// Sticker quality (q=0.00001-100) also degrades the sound: q >= 50 keeps it clean,
-// lower values drop the bitrate, and below 10 the audio is resampled and bit-crushed.
+// Sticker q (1-99) degrades the sound on the same scale as the picture: no q (100) keeps it clean,
+// the bitrate drops from 64k (q=99) to 6k (q=1), and below q=40 it is resampled and bit-crushed
+// harder and harder until q=1 is a 3-bit, 3 kHz crackle.
 export function stickerAudioProfile(quality = 100) {
   const q = Number(quality);
-  if (!Number.isFinite(q) || q >= 50) return { bitrates: AUDIO_BITRATES, filter: null };
-  if (q >= 10) {
-    const kbps = Math.max(8, Math.round((64 * q) / 50));
-    return { bitrates: [`${kbps}k`, ...AUDIO_BITRATES.filter((rate) => parseInt(rate, 10) < kbps)], filter: null };
-  }
-  const sampleRate = q < 1 ? 4000 : 8000;
-  const bits = q < 1 ? 3 : q < 5 ? 4 : 6;
+  if (!Number.isFinite(q) || q >= 100) return { bitrates: AUDIO_BITRATES, filter: null };
+  const clamped = Math.min(99, Math.max(1, q));
+  const kbps = Math.max(6, Math.round(6 * (64 / 6) ** ((clamped - 1) / 98)));
+  const bitrates = [`${kbps}k`, ...AUDIO_BITRATES.filter((rate) => parseInt(rate, 10) < kbps)];
+  if (clamped >= 40) return { bitrates, filter: null };
+  const t = (clamped - 1) / 39;
+  const sampleRate = Math.round(3000 + 13000 * t);
+  const bits = Math.round(3 + 5 * t);
   return {
-    bitrates: ['6k'],
+    bitrates,
     filter: `aresample=${sampleRate},acrusher=bits=${bits}:mode=log:aa=0,lowpass=f=${Math.round(sampleRate * 0.45)},aresample=48000`
   };
+}
+
+// Re-encodes already prepared sticker audio at sticker q; returns the new audio (old file removed).
+export async function degradeStickerAudio(tools, audio, quality) {
+  if (!audio?.path || !(Number(quality) < 100)) return audio;
+  const degraded = await prepareStickerAudio(tools, audio.path, { quality });
+  await cleanupFiles([audio.path]);
+  return degraded;
 }
 
 export async function prepareStickerAudio(tools, inputPath, { maxMs = AUDIO_MAX_MS, quality = 100 } = {}) {
@@ -249,7 +259,7 @@ export async function audioFromMedia(sock, tools, media, { quality = 100 } = {})
       if (!source) throw new UserInputError('Audio stiker tidak bisa diunduh.');
       const seconds = Number(stickerAudioOf(media).seconds);
       const { size } = await fs.stat(source.path);
-      if (Number(quality) >= 50 && seconds > 0 && seconds <= AUDIO_MAX_MS / 1000 && size <= AUDIO_MAX_BYTES) {
+      if (!(Number(quality) < 100) && seconds > 0 && seconds <= AUDIO_MAX_MS / 1000 && size <= AUDIO_MAX_BYTES) {
         const file = await fs.open(source.path, 'r');
         const header = Buffer.alloc(64);
         try { await file.read(header); } finally { await file.close(); }
