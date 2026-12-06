@@ -7,8 +7,10 @@ import { proto } from 'baileys';
 import {
   STICKER_AUDIO_MIMETYPE, SoundStickerAudioCache, audioFromMedia, encodeSoundStickerWrapper, parseStickerAudioFlag, prepareStickerAudio, stickerAudioOf, stickerAudioProfile
 } from '../src/soundSticker.js';
-import { detectTools } from '../src/tools.js';
+import { detectTools, runTool } from '../src/tools.js';
 import { TEMP_DIR } from '../src/config.js';
+import { animatedStickerSeconds, decodeStickerFrames, makeSticker } from '../src/sticker.js';
+import { fullStickerSpeed, parseStickerEffects, probeStickerStream } from '../src/stickerEffects.js';
 
 const tmp = (name) => path.join(os.tmpdir(), `sound-sticker-${process.pid}-${Math.random().toString(36).slice(2)}-${name}`);
 async function tempWritable() {
@@ -77,6 +79,65 @@ test('parseStickerAudioFlag strips -a and --audio', () => {
   assert.deepEqual(parseStickerAudioFlag('-a judul,author q=80'), { audio: true, rest: 'judul,author q=80' });
   assert.deepEqual(parseStickerAudioFlag('judul --audio'), { audio: true, rest: 'judul' });
   assert.deepEqual(parseStickerAudioFlag('judul-a,b'), { audio: false, rest: 'judul-a,b' });
+});
+
+test('sticker effect flags leave URL, metadata and quality intact', () => {
+  assert.deepEqual(parseStickerEffects('fx=DEEP Judul,IrO slow=2 https://example.com/x?q=80 q=55'), {
+    settings: { effect: 'deep', speed: 0.5 }, rest: 'Judul,IrO https://example.com/x?q=80 q=55'
+  });
+  assert.deepEqual(parseStickerEffects('--full fx=chipmunk', { allowFull: true }).settings,
+    { full: true, effect: 'chipmunk' });
+  for (const value of ['--full speed=2', 'fx=foo', 'speed=2 slow=2', 'slow=0', 'speed=5', 'fx=deep fx=off']) {
+    assert.throws(() => parseStickerEffects(value, { allowFull: true }));
+  }
+  assert.throws(() => parseStickerEffects('--full'));
+});
+
+test('full coverage retimes video and audio together, and audio filters alter pitch independently', async (t) => {
+  const tools = await detectTools();
+  if (!tools.ffmpeg || !tools.ffprobe || !await tempWritable()) return t.skip('FFmpeg and writable temp required');
+  const input = tmp('full.mp4');
+  const visual = tmp('full.webp');
+  const files = [input, visual];
+  try {
+    await runTool(tools.ffmpeg, ['-y', '-f', 'lavfi', '-i', 'color=red:s=64x64:d=15',
+      '-f', 'lavfi', '-i', 'color=blue:s=64x64:d=3',
+      '-f', 'lavfi', '-i', 'sine=f=440:d=18,volume=4',
+      '-filter_complex', '[0:v][1:v]concat=n=2:v=1:a=0[v]', '-map', '[v]', '-map', '2:a', input]);
+    const speed = fullStickerSpeed((await probeStickerStream(tools, input, 'v:0')).seconds);
+    const sticker = await makeSticker({ path: input, mimetype: 'video/mp4' }, { tools, speed, full: true });
+    await fs.writeFile(visual, sticker);
+    const visualDuration = await animatedStickerSeconds({ path: visual, mimetype: 'image/webp' });
+    assert.ok(visualDuration > 9.4 && visualDuration <= 10, `WebP duration: ${visualDuration}`);
+    const frames = (await decodeStickerFrames(visual)).frames;
+    assert.ok(frames[0].data[0] > 200);
+    assert.ok(frames.at(-1).data[2] > 200, 'the final blue segment is present');
+    assert.ok(sticker.length <= 950 * 1024);
+
+    for (const [effect, rate, expectedHz, expectedSeconds] of [
+      ['chipmunk', speed, 660, 9.8], ['deep', 0.5, 308, 4], ['earrape', 1, 440, 2]
+    ]) {
+      const audio = await prepareStickerAudio(tools, input, {
+        effect, speed: rate, startSec: effect === 'chipmunk' ? 0 : 16
+      });
+      files.push(audio.path);
+      const { seconds } = await probeStickerStream(tools, audio.path, 'a:0');
+      assert.ok(Math.abs(seconds - expectedSeconds) < 0.2, `${effect} duration: ${seconds}`);
+      const { stdout: pcm } = await runTool(tools.ffmpeg, ['-v', 'error', '-ss', '0.3', '-i', audio.path,
+        '-t', '0.5', '-ar', '48000', '-c:a', 'pcm_s16le', '-f', 's16le', '-'], { encoding: 'buffer' });
+      let crossings = 0;
+      let peak = 0;
+      for (let i = 2; i < pcm.length; i += 2) {
+        const sample = pcm.readInt16LE(i);
+        if (sample > 0 && pcm.readInt16LE(i - 2) <= 0) crossings++;
+        peak = Math.max(peak, Math.abs(sample));
+      }
+      assert.ok(Math.abs(crossings * 2 - expectedHz) < 25, `${effect} pitch: ${crossings * 2}`);
+      if (effect === 'earrape') assert.ok(peak < 30_000 && peak > 18_000, `distorted peak: ${peak}`);
+    }
+  } finally {
+    await Promise.all(files.map((file) => fs.rm(file, { force: true })));
+  }
 });
 
 test('prepareStickerAudio makes a short audio-only opus file', async (t) => {

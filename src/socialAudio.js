@@ -75,10 +75,12 @@ export function startTimeFromArgs(rawArgs, url) {
 }
 
 function describeFailure(error, video = false) {
-  const text = `${error?.stderr || ''}\n${error?.message || ''}`;
-  if (error?.killed || /timed? ?out/i.test(text)) return 'Link kelamaan diunduh, coba lagi atau pakai link lain.';
-  if (/private|login|sign in|cookies|age/i.test(text)) return 'Konten ini privat atau butuh login.';
-  if (/max-filesize|larger than/i.test(text)) return 'File di link terlalu besar.';
+  // execFile includes the command (and its --socket-timeout flag) in error.message.
+  const output = [error?.stderr, error?.stdout].filter(Boolean).join('\n');
+  const text = output || (error?.cmd ? '' : error?.message || '');
+  if (error?.killed || /timed? ?out|timeout/i.test(text)) return 'Link kelamaan diunduh, coba lagi atau pakai link lain.';
+  if (/private|log[ -]?in|sign in|authentication|cookies are required|age.restricted|401 Unauthorized/i.test(text)) return 'Konten ini privat atau butuh login.';
+  if (/max-filesize|filesize-max|larger than|maximum file size/i.test(text)) return 'File di link terlalu besar.';
   const what = video ? 'videonya' : 'audionya';
   if (/unsupported url|no video|no media|not available|removed|404/i.test(text)) return `Link ini tidak bisa diambil ${what} (privat/dihapus?).`;
   return `Link ini tidak bisa diambil ${what}.`;
@@ -86,7 +88,7 @@ function describeFailure(error, video = false) {
 
 // Downloads a short section of a social media link with yt-dlp, hands the file to `use`,
 // then removes the whole download folder (also .part files) no matter what happens.
-async function withSocialSection(tools, url, { startSec = 0, video = false, run = runTool, ytdlp = {} } = {}, use) {
+async function withSocialSection(tools, url, { startSec = 0, seconds = SECTION_SECONDS, video = false, run = runTool, ytdlp = {} } = {}, use) {
   await ensureYtdlp(tools, ytdlp);
   const dir = makeTempPath(video ? 'sosmed-clip' : 'sosmed');
   await fs.mkdir(dir, { recursive: true });
@@ -98,7 +100,7 @@ async function withSocialSection(tools, url, { startSec = 0, video = false, run 
       '--max-filesize', '80M',
       '-f', video ? CLIP_FORMAT : 'bestaudio/best',
       ...(video ? ['--merge-output-format', 'mp4'] : []),
-      '--download-sections', `*${start}-${start + SECTION_SECONDS}`,
+      '--download-sections', `*${start}-${start + seconds}`,
       '-o', path.join(dir, `${video ? 'clip' : 'audio'}.%(ext)s`)
     ];
     if (tools.ffmpeg) args.push('--ffmpeg-location', tools.ffmpeg);
@@ -159,7 +161,7 @@ const CLIP_FORMAT = [
 ].join('/');
 const MEDIA_EXT = {
   video: new Set(['.mp4', '.mov', '.webm', '.mkv', '.m4v']),
-  image: new Set(['.jpg', '.jpeg', '.png', '.webp', '.heic']),
+  image: new Set(['.jpg', '.jpeg', '.png', '.webp', '.heic', '.avif']),
   audio: new Set(['.m4a', '.mp3', '.opus', '.ogg', '.aac', '.wav'])
 };
 
@@ -168,9 +170,33 @@ function kindOfFile(file) {
   return Object.keys(MEDIA_EXT).find((kind) => MEDIA_EXT[kind].has(ext)) || null;
 }
 
+async function downloadedSocialFiles(dir, { byItem = false, visualOnly = false, videoItems = new Set() } = {}) {
+  const names = (await fs.readdir(dir)).filter((name) => {
+    const kind = kindOfFile(name);
+    if (kind === 'image' && videoItems.has(Number(name.split('.')[0]))) return false;
+    return kind && (!visualOnly || kind !== 'audio');
+  });
+  names.sort((a, b) => a.localeCompare(b, 'en', { numeric: true }));
+  const files = new Map();
+  let oversized = false;
+  for (const name of names) {
+    const file = path.join(dir, name);
+    const { size } = await fs.stat(file);
+    if (size > SOCIAL_DOWNLOAD_MAX_BYTES) { oversized = true; continue; }
+    const kind = kindOfFile(name);
+    const key = byItem ? name.split('.')[0] : name;
+    if (kind === 'video' || !files.has(key)) {
+      files.set(key, { path: file, kind, mimetype: mime.lookup(file) || 'application/octet-stream', size });
+    }
+  }
+  return { files: [...files.values()], oversized };
+}
+
 // Downloads a TikTok/Instagram/YouTube/... post (video, or every photo of a carousel) with yt-dlp.
 // `use` gets { title, uploader, files: [{ path, kind, mimetype, size }] }; the folder is always removed afterwards.
-export async function withSocialDownload(tools, url, { audioOnly = false, run = runTool, ytdlp = {} } = {}, use) {
+export async function withSocialDownload(tools, url, {
+  audioOnly = false, sticker = false, postImages = false, instagramCookies, run = runTool, ytdlp = {}
+} = {}, use) {
   await ensureYtdlp(tools, ytdlp);
   const dir = makeTempPath('sosmed-dl');
   await fs.mkdir(dir, { recursive: true });
@@ -179,32 +205,120 @@ export async function withSocialDownload(tools, url, { audioOnly = false, run = 
       '--no-progress', '--no-warnings', '--no-mtime',
       '--socket-timeout', '20',
       '--max-filesize', `${Math.floor(SOCIAL_DOWNLOAD_MAX_BYTES / 1024 / 1024)}M`,
-      '--playlist-items', '1-10',
-      '-f', audioOnly ? 'ba[ext=m4a]/ba/b' : VIDEO_FORMAT,
+      ...(postImages
+        ? ['--ignore-config', '--ignore-no-formats-error', '--no-abort-on-error', '--write-thumbnail', '--playlist-items', '1-10', '--retries', '1']
+        : sticker ? ['--no-playlist', '--playlist-items', '1', '--retries', '1'] : ['--playlist-items', '1-10']),
+      '-f', audioOnly ? 'ba[ext=m4a]/ba/b' : sticker ? CLIP_FORMAT : VIDEO_FORMAT,
       '--merge-output-format', 'mp4',
-      '--no-simulate', '--print', 'before_dl:%(uploader|)s\t%(title|)s',
-      '-o', path.join(dir, '%(autonumber)02d.%(ext)s')
+      '--no-simulate', '--print', postImages ? 'before_dl:%(playlist_index,autonumber)s:%(vcodec|photo)s' : 'before_dl:%(uploader|)s\t%(title|)s',
+      '-o', path.join(dir, postImages ? '%(playlist_index,autonumber)02d.%(ext)s' : '%(autonumber)02d.%(ext)s')
     ];
+    if (instagramCookies) {
+      const cookies = path.join(dir, 'instagram-cookies.txt');
+      await fs.copyFile(instagramCookies, cookies).catch(() => {
+        throw new UserInputError('File cookie Instagram tidak bisa dibaca di server.');
+      });
+      await fs.chmod(cookies, 0o600);
+      args.push('--cookies', cookies);
+    }
     if (tools.ffmpeg) args.push('--ffmpeg-location', tools.ffmpeg);
     args.push('--', url);
     let stdout = '';
+    let stderr = '';
+    let downloadError;
     try {
-      ({ stdout } = await run(tools.ytdlp, args, { timeout: 4 * 60_000, cwd: dir }));
+      ({ stdout, stderr } = await run(tools.ytdlp, args, { timeout: sticker ? 90_000 : 4 * 60_000, cwd: dir }));
     } catch (error) {
-      throw new UserInputError(describeFailure(error));
+      if (!postImages) throw new UserInputError(describeFailure(error, sticker));
+      // yt-dlp can exit nonzero for photo entries after writing their images.
+      downloadError = error;
+      ({ stdout = '', stderr = '' } = error);
     }
-    const names = (await fs.readdir(dir)).filter((name) => kindOfFile(name)).sort();
-    const files = [];
-    for (const name of names) {
-      const file = path.join(dir, name);
-      const { size } = await fs.stat(file);
-      if (size > SOCIAL_DOWNLOAD_MAX_BYTES) continue;
-      files.push({ path: file, kind: kindOfFile(name), mimetype: mime.lookup(file) || 'application/octet-stream', size });
+    const videoItems = new Set();
+    if (postImages) {
+      for (const [, index, codec] of String(stdout).matchAll(/^(\d+):([^\s]+)$/gm)) {
+        if (!['photo', 'none', 'NA'].includes(codec)) videoItems.add(Number(index));
+      }
     }
-    if (!files.length) throw new UserInputError(names.length ? 'File-nya terlalu besar untuk dikirim lewat WhatsApp (maks 64 MB).' : 'Tidak ada video/foto yang bisa diambil dari link ini.');
+    const { files, oversized } = await downloadedSocialFiles(dir, { byItem: postImages, visualOnly: postImages, videoItems });
+    if (!files.length) {
+      if (oversized || /max-filesize|larger than/i.test(`${stdout}\n${stderr}`)) {
+        throw new UserInputError('File-nya terlalu besar untuk dikirim lewat WhatsApp (maks 64 MB).');
+      }
+      if (downloadError) throw new UserInputError(describeFailure(downloadError, true));
+      throw new UserInputError('Tidak ada video/foto yang bisa diambil dari link ini.');
+    }
     const [uploader = '', title = ''] = String(stdout).split('\n').find((row) => row.includes('\t'))?.split('\t') || [];
     return await use({ title: title.trim(), uploader: uploader.trim(), files });
   } finally {
     await fs.rm(dir, { recursive: true, force: true, maxRetries: 3, retryDelay: 200 }).catch(() => {});
+  }
+}
+
+export function instagramPostUrl(value) {
+  let url;
+  try { url = new URL(value); } catch { return null; }
+  if (!['instagram.com', 'www.instagram.com', 'm.instagram.com'].includes(url.hostname) ||
+      url.username || url.password || url.port || !/^https?:$/.test(url.protocol)) return null;
+  const match = url.pathname.match(/^\/(?:[\w.]+\/)?(p|reel|reels|tv)\/([\w-]+)\/?$/i);
+  if (!match) return null;
+  const kind = match[1].toLowerCase();
+  return { kind, url: `https://www.instagram.com/${kind === 'reels' ? 'reel' : kind}/${match[2]}/` };
+}
+
+async function withInstagramGallery(tools, url, { run, instagramCookies }, use) {
+  const dir = makeTempPath('instagram-sticker');
+  await fs.mkdir(dir, { recursive: true });
+  try {
+    const args = [
+      '--config-ignore', '--no-input', '--http-timeout', '15', '--retries', '1',
+      '--range', '1-10', '--directory', dir, '--filename', '{num}.{media_id}.{extension}',
+      '--filesize-max', '64M'
+    ];
+    if (instagramCookies) {
+      if (!await fileExists(instagramCookies)) throw new UserInputError('File cookie Instagram tidak bisa dibaca di server.');
+      args.push('--cookies', path.resolve(instagramCookies));
+    }
+    let output;
+    try {
+      output = await run(tools.galleryDl, [...args, '--', url], { timeout: 90_000, cwd: dir });
+    } catch (error) {
+      throw new UserInputError(describeFailure(error, true));
+    }
+    const { files, oversized } = await downloadedSocialFiles(dir, { byItem: true, visualOnly: true });
+    if (!files.length) {
+      const message = oversized ? 'File di link terlalu besar.' : describeFailure(output, true);
+      throw new UserInputError(message);
+    }
+    return await use(files);
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true, maxRetries: 3, retryDelay: 200 }).catch(() => {});
+  }
+}
+
+export async function withInstagramStickerMedia(tools, post, { run = runTool, instagramCookies = process.env.INSTAGRAM_COOKIES_FILE } = {}, use) {
+  let started = false;
+  const convert = (files) => {
+    started = true;
+    return use(files);
+  };
+  const isPost = post.kind === 'p';
+  try {
+    return await withSocialDownload(tools, post.url, {
+      run, instagramCookies, sticker: true, postImages: isPost
+    }, ({ files }) => {
+      const media = isPost ? files : files.filter((file) => file.kind === 'video');
+      if (!media.length) throw new UserInputError('Link Instagram ini tidak punya video yang bisa diambil.');
+      return convert(media);
+    });
+  } catch (error) {
+    if (started || !tools.galleryDl) throw error;
+    try {
+      return await withInstagramGallery(tools, post.url, { run, instagramCookies }, convert);
+    } catch (fallbackError) {
+      if (started) throw fallbackError;
+      if (/login|terlalu besar/i.test(fallbackError.message)) throw fallbackError;
+      throw error;
+    }
   }
 }

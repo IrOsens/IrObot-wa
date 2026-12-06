@@ -18,6 +18,7 @@ async function main() {
   line('ffmpeg', tools.ffmpeg || 'missing');
   line('ffprobe', tools.ffprobe || 'missing');
   line('yt-dlp (link sosmed ,stimpa)', tools.ytdlp || 'missing');
+  line('gallery-dl (postingan Instagram ,s)', tools.galleryDl || 'missing');
   line('LibreOffice/soffice', tools.office || 'missing');
   line('Target primary group', APP_CONFIG.targets?.primaryGroup || 'missing');
   line('Backup destination default', APP_CONFIG.destinations?.backup || 'backup');

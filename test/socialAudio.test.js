@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { isSocialUrl, parseStartTime, startTimeFromArgs, withSocialAudio, withSocialDownload, withSocialClip, clipStartFromArgs, ensureYtdlp } from '../src/socialAudio.js';
+import { instagramPostUrl, isSocialUrl, parseStartTime, startTimeFromArgs, withInstagramStickerMedia, withSocialAudio, withSocialDownload, withSocialClip, clipStartFromArgs, ensureYtdlp } from '../src/socialAudio.js';
 
 test('isSocialUrl recognises social media hosts only', () => {
   assert.equal(isSocialUrl('https://vt.tiktok.com/ZS123/'), true);
@@ -52,7 +52,10 @@ test('withSocialAudio removes the download folder after success and failure', as
 
   const failing = async (command, args) => {
     dir = path.dirname(args[args.indexOf('-o') + 1]);
-    throw Object.assign(new Error('fail'), { stderr: 'ERROR: Private video. Sign in' });
+    const invocation = 'yt-dlp --socket-timeout 20';
+    throw Object.assign(new Error(`Command failed: ${invocation}`), {
+      cmd: invocation, stderr: 'ERROR: Private video. Sign in'
+    });
   };
   await assert.rejects(withSocialAudio(tools, 'https://vt.tiktok.com/x', { run: failing }, async () => {}), /privat/);
   await assert.rejects(fs.access(dir));
@@ -116,4 +119,53 @@ test('clipStartFromArgs only takes clock-like times', () => {
   assert.deepEqual(clipStartFromArgs(`${url} 1:05`, url), { startSec: 65, word: '1:05' });
   assert.deepEqual(clipStartFromArgs(`${url} 30s q=80`, url), { startSec: 30, word: '30s' });
   assert.deepEqual(clipStartFromArgs(`${url} Paket 2026`, url), { startSec: 0, word: '' });
+});
+
+test('Instagram sticker posts download photo and video items in carousel order', async () => {
+  const post = instagramPostUrl('http://instagram.com/user/p/Ab-C/?img_index=2#cover');
+  assert.deepEqual(post, { kind: 'p', url: 'https://www.instagram.com/p/Ab-C/' });
+  assert.equal(instagramPostUrl('https://instagram.com.example/p/x/'), null);
+  let dir;
+  const run = async (command, args) => {
+    assert.equal(command, 'yt-dlp');
+    assert.equal(args.at(-1), post.url);
+    assert.equal(args[args.indexOf('--playlist-items') + 1], '1-10');
+    assert.ok(args.includes('--write-thumbnail'));
+    assert.ok(!args.includes('--download-sections'));
+    dir = path.dirname(args[args.indexOf('-o') + 1]);
+    for (const name of ['10.jpg', '02.jpg', '02.mp4', '01.jpg', '03.jpg']) {
+      await fs.writeFile(path.join(dir, name), 'media');
+    }
+    throw Object.assign(new Error('No video formats found!'), { code: 1, stdout: '1:photo\n2:h264\n3:h264\n10:photo\n' });
+  };
+  await withInstagramStickerMedia({ ytdlp: 'yt-dlp' }, post, { run, instagramCookies: '' }, async (files) => {
+    assert.deepEqual(files.map(({ path: file }) => path.basename(file)), ['01.jpg', '02.mp4', '10.jpg']);
+  });
+  await assert.rejects(fs.access(dir));
+});
+
+test('Instagram Reel uses a native download and only retries download failures', async () => {
+  const post = instagramPostUrl('https://www.instagram.com/reel/DhcJfoevxYF/?knvt=b2FiZTQxY2c4YnF0');
+  assert.equal(post.url, 'https://www.instagram.com/reel/DhcJfoevxYF/');
+  const calls = [];
+  const run = async (command, args) => {
+    calls.push(command);
+    assert.equal(args.at(-1), post.url);
+    if (command === 'yt-dlp') {
+      assert.ok(!args.includes('--download-sections'));
+      throw Object.assign(new Error('timeout'), { killed: true });
+    }
+    const dir = args[args.indexOf('--directory') + 1];
+    await fs.writeFile(path.join(dir, '1.x.mp4'), 'video');
+    return {};
+  };
+  const tools = { galleryDl: 'gallery-dl', ytdlp: 'yt-dlp' };
+  const use = async (files) => assert.equal(files[0].kind, 'video');
+  await withInstagramStickerMedia(tools, post, { run, instagramCookies: '' }, use);
+  assert.deepEqual(calls, ['yt-dlp', 'gallery-dl']);
+  calls.length = 0;
+  await assert.rejects(withInstagramStickerMedia(tools, post, { run, instagramCookies: '' }, () => {
+    throw new Error('failed after download');
+  }), /failed after download/);
+  assert.deepEqual(calls, ['yt-dlp', 'gallery-dl']);
 });

@@ -10,6 +10,24 @@ const AVATAR_ID_RE = /^[a-f0-9]{40}$/;
 const DAY_CACHE_LIMIT = 21;
 const SECRET_LIMIT = 50_000;
 
+export function parseImportantMediaLink(value, { hosts, port }) {
+  let url;
+  try { url = new URL(value); } catch { return null; }
+  const match = url.pathname.match(/^\/api\/w\/(\d+)\/media\/([^/]+)$/);
+  if (!match || url.username || url.password || !['http:', 'https:'].includes(url.protocol)) return null;
+  const hostname = url.hostname.replace(/^\[|\]$/g, '').toLowerCase();
+  const linkPort = url.port || (url.protocol === 'https:' ? '443' : '80');
+  if (Number(linkPort) !== port || !hosts.some((host) => host?.toLowerCase() === hostname)) return null;
+  const workerId = Number(match[1]);
+  if (!Number.isSafeInteger(workerId) || workerId < 1 || !MEDIA_ID_RE.test(match[2])) return null;
+  return { workerId, mediaId: match[2] };
+}
+
+export function canUseImportantMediaLink({ jid, isOwner, isAdmin, isSelfChat, isWorker }) {
+  if (isWorker || !/^\d+(?::\d+)?@(?:s\.whatsapp\.net|lid)$/.test(jid || '')) return false;
+  return isOwner ? Boolean(isSelfChat) : Boolean(isAdmin);
+}
+
 // AES-256-GCM with a master key kept on the bot's own disk (not next to the data),
 // so the files on the storage disk cannot be read on their own.
 export class ImportantVault {

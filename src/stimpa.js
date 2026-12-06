@@ -36,7 +36,7 @@ export class StimpaSessions {
     if (animated && duration > MAX_DURATION_MS) throw new UserInputError('Durasi stiker melebihi 10 detik.');
     const reference = await previewFrame(decoded.frames[0].data, decoded.width, decoded.height);
     const preview = await sharp(reference, { raw: { width: CANVAS, height: CANVAS, channels: 4 } }).png().toBuffer();
-    const session = { jid, actorJid, media, animated, reference, edit: null, edits: [], audio: null, audioReplaced: false, files: [media.path], busy: false };
+    const session = { jid, actorJid, media, animated, reference, edit: null, edits: [], audio: null, audioReplaced: false, effects: {}, files: [media.path], busy: false };
     this.sessions.set(jid, session);
     this.touch(session);
     return { session, preview };
@@ -92,6 +92,20 @@ export class StimpaSessions {
     return session;
   }
 
+  setEffects(jid, settings) {
+    const session = this.get(jid);
+    if (!session || session.busy) return null;
+    Object.assign(session.effects, settings);
+    this.touch(session);
+    return session;
+  }
+
+  hasChanges(session) {
+    return Boolean(session.edit || session.audioReplaced ||
+      (session.audio && session.effects.effect && session.effects.effect !== 'off') ||
+      ((session.animated || session.audio) && session.effects.speed !== undefined && session.effects.speed !== 1));
+  }
+
   async cancel(jid, actorJid = null) {
     const session = this.get(jid);
     if (!session || (actorJid && session.actorJid !== actorJid) || session.busy) return false;
@@ -105,8 +119,8 @@ export class StimpaSessions {
     const session = this.get(jid);
     if (!session || session.actorJid !== actorJid) return false;
     if (session.busy) return true;
-    if (!session.edit && !session.audioReplaced) {
-      throw new UserInputError('Kirim gambar kanvas yang sudah diedit atau audio baru sebelum ,end.');
+    if (!this.hasChanges(session)) {
+      throw new UserInputError('Kirim gambar edit, audio baru, atau pengaturan efek sebelum ,end.');
     }
     session.busy = true;
     clearTimeout(session.timer);

@@ -4,6 +4,7 @@ import { generateWAMessage, prepareWAMessageMedia, proto } from 'baileys';
 import { makeTempPath } from './config.js';
 import { UserInputError } from './errors.js';
 import { cleanupFiles, downloadMessageMedia } from './media.js';
+import { STICKER_DURATION_SECONDS, stickerAudioFilters } from './stickerEffects.js';
 import { runTool } from './tools.js';
 
 // WhatsApp "sound stickers" are not in WAProto yet (WhiskeySockets/Baileys#2932).
@@ -16,7 +17,7 @@ const STICKER_EMOJI_FIELD = 25;
 const STICKER_AUDIO_FIELD = 26;
 export const STICKER_AUDIO_MIMETYPE = 'audio/ogg; codecs=opus';
 const AUDIO_MAX_BYTES = 950 * 1024;
-const AUDIO_MAX_MS = 10_000;
+const AUDIO_MAX_MS = STICKER_DURATION_SECONDS * 1000;
 const AUDIO_BITRATES = ['64k', '48k', '32k', '24k', '16k'];
 const PATCHED = Symbol.for('iro.soundStickerPatched');
 
@@ -197,22 +198,25 @@ export async function degradeStickerAudio(tools, audio, quality) {
   return degraded;
 }
 
-export async function prepareStickerAudio(tools, inputPath, { maxMs = AUDIO_MAX_MS, quality = 100 } = {}) {
+export async function prepareStickerAudio(tools, inputPath, { maxMs = AUDIO_MAX_MS, quality = 100, effect, speed = 1, startSec = 0 } = {}) {
   if (!tools?.ffmpeg) throw new UserInputError('FFmpeg diperlukan untuk stiker beraudio.');
   if (!(await hasAudioStream(tools, inputPath)) && tools.ffprobe) throw new UserInputError('Media tidak memiliki audio.');
   const profile = stickerAudioProfile(quality);
+  const filters = [...stickerAudioFilters({ effect, speed }), profile.filter].filter(Boolean);
+  // Limit the level after q processing too, since bit crushing can introduce peaks.
+  if (effect === 'earrape') filters.push('alimiter=limit=0.8:level=false:latency=true');
   for (const bitrate of profile.bitrates) {
     const output = makeTempPath('sticker-audio', '.ogg');
     try {
       await runTool(tools.ffmpeg, [
-        '-y', '-i', inputPath,
+        '-y', ...(startSec ? ['-ss', String(startSec)] : []), '-i', inputPath,
         '-t', String(maxMs / 1000),
         '-vn', '-map', '0:a:0',
-        ...(profile.filter ? ['-af', profile.filter] : []),
+        ...(filters.length ? ['-af', filters.join(',')] : []),
         '-ac', '1', '-ar', '48000',
         '-c:a', 'libopus', '-b:a', bitrate, '-application', 'audio',
         '-map_metadata', '-1', '-f', 'ogg', output
-      ]);
+      ], { timeout: 90_000 });
       const stat = await fs.stat(output);
       if (stat.size <= AUDIO_MAX_BYTES) return { path: output, seconds: await audioSeconds(tools, output) };
     } catch (error) {
@@ -248,7 +252,7 @@ export function isAudioSourceMedia(media) {
 
 // Turns a downloaded audio, voice note, video or sound sticker into sticker audio.
 // The caller still owns media.path.
-export async function audioFromMedia(sock, tools, media, { quality = 100 } = {}) {
+export async function audioFromMedia(sock, tools, media, { quality = 100, effect, speed = 1, startSec = 0 } = {}) {
   if (!isAudioSourceMedia(media)) {
     throw new UserInputError(media?.type === 'stickerMessage' ? 'Stiker ini tidak memiliki audio.' : 'Kirim audio, voice note, video, atau stiker beraudio.');
   }
@@ -259,7 +263,8 @@ export async function audioFromMedia(sock, tools, media, { quality = 100 } = {})
       if (!source) throw new UserInputError('Audio stiker tidak bisa diunduh.');
       const seconds = Number(stickerAudioOf(media).seconds);
       const { size } = await fs.stat(source.path);
-      if (!(Number(quality) < 100) && seconds > 0 && seconds <= AUDIO_MAX_MS / 1000 && size <= AUDIO_MAX_BYTES) {
+      if (!effect && speed === 1 && !startSec && !(Number(quality) < 100)
+          && seconds > 0 && seconds <= AUDIO_MAX_MS / 1000 && size <= AUDIO_MAX_BYTES) {
         const file = await fs.open(source.path, 'r');
         const header = Buffer.alloc(64);
         try { await file.read(header); } finally { await file.close(); }
@@ -270,7 +275,7 @@ export async function audioFromMedia(sock, tools, media, { quality = 100 } = {})
         }
       }
     }
-    return await prepareStickerAudio(tools, source.path, { quality });
+    return await prepareStickerAudio(tools, source.path, { quality, effect, speed, startSec });
   } finally {
     if (source !== media) await cleanupFiles([source?.path]);
   }

@@ -3,10 +3,13 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { ImportantStore, ImportantVault } from '../src/importantStore.js';
+import { canUseImportantMediaLink, ImportantStore, ImportantVault, parseImportantMediaLink } from '../src/importantStore.js';
 import { ImportantAuth, generateKey, normalizeKey } from '../src/importantAuth.js';
 import crypto from 'node:crypto';
 import { proto } from 'baileys';
+import sharp from 'sharp';
+import { CommandAccessStore } from '../src/commandAccess.js';
+import { IMPORTANT_PORT, TEMP_DIR } from '../src/config.js';
 import { ImportantRecorder, decryptSecretEncrypted, normalizeMessage } from '../src/importantRecorder.js';
 import { ImportantWeb, netbirdAddress } from '../src/importantWeb.js';
 
@@ -21,6 +24,71 @@ async function makeStore() {
 }
 
 const DAY = 86_400_000;
+
+test('private sticker links match a configured Important endpoint and require a privileged private chat', () => {
+  const mediaId = '2026-12-05_2ae470ee253ee71e5df6ec87';
+  const path = `/api/w/3/media/${mediaId}`;
+  const endpoint = { hosts: ['minipc', '100.64.1.2'], port: 8790 };
+  assert.deepEqual(parseImportantMediaLink(`http://minipc:8790${path}?download=1`, endpoint), { workerId: 3, mediaId });
+  for (const url of [
+    `http://minipc.example:8790${path}`, `http://minipc:80${path}`, `http://name@minipc:8790${path}`,
+    `http://minipc:8790${path}bad`, `http://minipc:8790/api/w/0/media/${mediaId}`
+  ]) assert.equal(parseImportantMediaLink(url, endpoint), null);
+  const jid = '123@s.whatsapp.net';
+  assert.equal(canUseImportantMediaLink({ jid, isOwner: true, isSelfChat: true }), true);
+  assert.equal(canUseImportantMediaLink({ jid: '123@lid', isAdmin: true }), true);
+  assert.equal(canUseImportantMediaLink({ jid, isOwner: true, isSelfChat: false }), false);
+  assert.equal(canUseImportantMediaLink({ jid, isAdmin: true, isWorker: true }), false);
+  assert.equal(canUseImportantMediaLink({ jid: '123@g.us', isAdmin: true }), false);
+  assert.equal(canUseImportantMediaLink({ jid }), false);
+});
+
+test(',s reads an encrypted Important attachment for the owner and registered admin DMs', async () => {
+  const { onMessageUpsert, state } = await import('../src/index.js');
+  const { dir, store } = await makeStore();
+  const owner = '628111111111@s.whatsapp.net';
+  const admin = '628222222222@s.whatsapp.net';
+  const stranger = '628333333333@s.whatsapp.net';
+  const sent = [];
+  const access = new CommandAccessStore();
+  access.data = { all: false, chats: { [stranger]: true, '1@g.us': true }, admins: [{ id: 1, jid: admin }] };
+  const inactive = { has: () => false };
+  const overrides = {
+    sock: {
+      user: { id: owner },
+      sendMessage: async (jid, content) => {
+        sent.push({ jid, ...content });
+        return { key: { remoteJid: jid, fromMe: true, id: `out-${sent.length}` } };
+      }
+    },
+    commandAccess: access,
+    tools: {},
+    workerStore: { list: () => [{ id: 3, service: 'important' }], activeWorkers: () => [] },
+    important: { store },
+    saveRecorder: inactive, taskRecorder: inactive, anticall: inactive, pdfSessions: inactive,
+    toVideoSessions: inactive, stimpaSessions: inactive, qrSessions: inactive, restoreSessions: inactive
+  };
+  const previous = Object.fromEntries(Object.keys(overrides).map((key) => [key, state[key]]));
+  Object.assign(state, overrides);
+  try {
+    await fs.mkdir(TEMP_DIR, { recursive: true });
+    const png = await sharp({ create: { width: 30, height: 30, channels: 3, background: 'red' } }).png().toBuffer();
+    const id = await store.saveMedia(3, Date.now(), png);
+    const url = `http://${os.hostname()}:${IMPORTANT_PORT}/api/w/3/media/${id}`;
+    const run = (key, text) => onMessageUpsert({ messages: [{ key, message: { conversation: text } }] });
+    await run({ id: 'owner', fromMe: true, remoteJid: owner }, `,s ${url}`);
+    await run({ id: 'admin', fromMe: false, remoteJid: '222@lid', remoteJidAlt: admin }, `,s ${url}`);
+    await run({ id: 'stranger', fromMe: false, remoteJid: stranger }, `,s ${url}`);
+    await run({ id: 'group', fromMe: false, remoteJid: '1@g.us', participant: admin }, `,s ${url}`);
+    await run({ id: 'external-dm', fromMe: true, remoteJid: stranger }, `,s ${url}`);
+    await run({ id: 'full', fromMe: false, remoteJid: stranger }, ',s --full');
+    assert.deepEqual(sent.filter(({ sticker }) => sticker).map(({ jid }) => jid), [owner, '222@lid']);
+    assert.match(sent.findLast(({ jid }) => jid === stranger).text, /--full.*admin bot/);
+  } finally {
+    Object.assign(state, previous);
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
 
 test('vault encrypts with a fresh IV and keeps its key across loads', async () => {
   const dir = await tempDir();

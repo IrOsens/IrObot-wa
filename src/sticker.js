@@ -8,6 +8,7 @@ import sharp from 'sharp';
 import webp from 'node-webpmux';
 import { DEFAULT_STICKER_AUTHOR, DEFAULT_STICKER_TITLE, TEMP_DIR, makeTempPath } from './config.js';
 import { cleanupFiles, isLikelyAnimated } from './media.js';
+import { STICKER_DURATION_SECONDS } from './stickerEffects.js';
 import { runTool } from './tools.js';
 
 const require = createRequire(import.meta.url);
@@ -23,7 +24,7 @@ const TRANSPARENT = { r: 0, g: 0, b: 0, alpha: 0 };
 export const SMEME_STYLE = {
   baseSize: 512,
   minCanvasSize: 64,
-  maxDurationSeconds: 10,
+  maxDurationSeconds: STICKER_DURATION_SECONDS,
   fps: 15,
   fontScale: 0.12,
   paddingScale: 0.06,
@@ -73,10 +74,10 @@ export async function applyStickerMetadata(input, {
   return image.save(null);
 }
 
-export async function makeSticker(media, { author, title, tools, quality = 100, animated }) {
+export async function makeSticker(media, { author, title, tools, quality = 100, animated, speed = 1, full = false, startSec = 0 }) {
   animated ??= await isAnimatedMedia(media);
   const metadata = { author, title };
-  if (media.type === 'stickerMessage' && isWebpMedia(media) && quality === 100) {
+  if (media.type === 'stickerMessage' && isWebpMedia(media) && quality === 100 && speed === 1 && !startSec) {
     const image = new webp.Image();
     await image.load(media.path);
     const duration = image.frames?.reduce((ms, frame) => ms + normalizeFrameDelay(frame.delay), 0) || 0;
@@ -95,7 +96,10 @@ export async function makeSticker(media, { author, title, tools, quality = 100, 
     try {
       const rawSticker = makeTempPath('sticker', '.webp');
       temp.push(rawSticker);
-      if (animated) await renderAnimatedStickerWebp(media, rawSticker, tools, preset);
+      if (animated) await renderAnimatedStickerWebp(media, rawSticker, tools, {
+        ...preset, speed, startSec,
+        durationSeconds: full || speed !== 1 ? STICKER_DURATION_SECONDS : preset.durationSeconds
+      });
       else await renderStaticStickerWebp(media, rawSticker, preset);
 
       const sticker = await applyStickerMetadata(rawSticker, metadata);
@@ -109,6 +113,7 @@ export async function makeSticker(media, { author, title, tools, quality = 100, 
   }
 
   if (Number.isFinite(smallestOversize)) {
+    if (full) throw new UserInputError('Stiker durasi penuh masih terlalu besar untuk WhatsApp. Coba q=50 atau sumber yang lebih kecil.');
     throw new Error(`Sticker hasil konversi masih terlalu besar (${formatStickerBytes(smallestOversize)}). Coba URL/media yang lebih pendek atau lebih kecil.`);
   }
   throw lastError || new Error('Sticker gagal dibuat.');
@@ -241,7 +246,9 @@ async function renderAnimatedStickerWebp(media, outPath, tools, preset) {
       lossless: preset.lossless,
       jpegQuality: preset.jpegQuality,
       stickerQuality: preset.stickerQuality,
-      maxDurationMs: preset.durationSeconds * 1000
+      maxDurationMs: preset.durationSeconds * 1000,
+      speed: preset.speed,
+      fps: preset.fps
     });
     return;
   }
@@ -253,6 +260,7 @@ async function renderAnimatedStickerWebp(media, outPath, tools, preset) {
   const size = preset.canvas;
   let input = media.path;
   let crop = media.crop;
+  let { speed, startSec } = preset;
   const temp = [];
   try {
     if (preset.videoKbps) {
@@ -260,16 +268,18 @@ async function renderAnimatedStickerWebp(media, outPath, tools, preset) {
       temp.push(input);
       await encodeLowBitrateVideo(tools, media, input, preset);
       crop = null;
+      speed = 1;
+      startSec = 0;
     }
     if (!preset.jpegQuality) {
-      await encodeAnimatedStickerWebp(tools, input, outPath, { ...preset, crop, size, encodeArgs });
+      await encodeAnimatedStickerWebp(tools, input, outPath, { ...preset, crop, size, encodeArgs, speed, startSec });
       return;
     }
     // Then crush every frame like a still (JPEG at the same q) so low q is just as wrecked as images.
     const frames = makeTempPath('sticker-frames', '.webp');
     temp.push(frames);
     await encodeAnimatedStickerWebp(tools, input, frames, {
-      ...preset, crop, size, encodeArgs: ['-lossless', '1', '-compression_level', '0']
+      ...preset, crop, size, speed, startSec, encodeArgs: ['-lossless', '1', '-compression_level', '0']
     });
     await animatedWebpToStickerWebp(frames, outPath, {
       canvas: preset.canvas,
@@ -295,23 +305,26 @@ async function encodeLowBitrateVideo(tools, media, outPath, preset) {
   const kbps = preset.videoKbps;
   const filters = [
     media.crop ? `crop=${media.crop}` : null,
+    preset.speed !== 1 ? `settb=AVTB,setpts=(PTS-STARTPTS)/${preset.speed}` : null,
     `fps=${preset.fps}`,
     `scale=${preset.canvas}:${preset.canvas}:force_original_aspect_ratio=decrease:force_divisible_by=2`,
     'format=yuv420p'
   ].filter(Boolean);
-  const base = ['-y', '-i', media.path, '-t', String(preset.durationSeconds), '-vf', filters.join(','), '-an'];
+  const base = ['-y', ...(preset.startSec ? ['-ss', String(preset.startSec)] : []),
+    '-i', media.path, '-t', String(preset.durationSeconds), '-vf', filters.join(','), '-an'];
   const rate = ['-b:v', `${kbps}k`, '-maxrate', `${kbps}k`, '-bufsize', `${kbps * 2}k`];
   try {
     await runTool(tools.ffmpeg, [...base, '-c:v', 'libx264', '-preset', 'veryfast', ...rate,
-      '-x264-params', 'qpmax=51:no-deblock=1', outPath]);
+      '-x264-params', 'qpmax=51:no-deblock=1', outPath], { timeout: 120_000 });
   } catch {
-    await runTool(tools.ffmpeg, [...base, '-c:v', 'mpeg4', ...rate, '-qmax', '31', outPath]);
+    await runTool(tools.ffmpeg, [...base, '-c:v', 'mpeg4', ...rate, '-qmax', '31', outPath], { timeout: 120_000 });
   }
 }
 
-async function encodeAnimatedStickerWebp(tools, input, outPath, { crop, size, encodeArgs, ...preset }) {
+async function encodeAnimatedStickerWebp(tools, input, outPath, { crop, size, encodeArgs, speed = 1, startSec, ...preset }) {
   const filters = [
     crop ? `crop=${crop}` : null,
+    speed !== 1 ? `settb=AVTB,setpts=(PTS-STARTPTS)/${speed}` : null,
     `fps=${preset.fps}`,
     `scale=${size}:${size}:force_original_aspect_ratio=decrease`,
     `pad=${size}:${size}:-1:-1:color=0x00000000`,
@@ -319,6 +332,7 @@ async function encodeAnimatedStickerWebp(tools, input, outPath, { crop, size, en
   ].filter(Boolean);
   await runTool(tools.ffmpeg, [
     '-y',
+    ...(startSec ? ['-ss', String(startSec)] : []),
     '-i', input,
     '-t', String(preset.durationSeconds),
     '-vf', filters.join(','),
@@ -329,7 +343,7 @@ async function encodeAnimatedStickerWebp(tools, input, outPath, { crop, size, en
     '-pix_fmt', 'yuva420p',
     ...encodeArgs,
     outPath
-  ]);
+  ], { timeout: 120_000 });
 }
 
 // Social clips are often a square/portrait video letterboxed into 16:9 with black bars.
@@ -430,26 +444,30 @@ export function extractQualityArg(input) {
 
 // Applies q (1-99) to a finished sticker (static or animated), keeping its pack EXIF.
 // Used by commands that build their sticker elsewhere (smeme, stext, stimpa).
-export async function crushStickerBuffer(buffer, quality) {
+export async function crushStickerBuffer(buffer, quality, { speed = 1 } = {}) {
   const q = Number(quality);
-  if (!Number.isFinite(q) || q >= 100) return buffer;
-  const jpegQuality = stickerJpegQuality(q);
+  const crush = Number.isFinite(q) && q < 100;
+  if (!crush && speed === 1) return buffer;
   const source = new webp.Image();
   await source.load(buffer);
+  if (!crush && !source.hasAnim) return buffer;
+  const jpegQuality = crush ? stickerJpegQuality(q) : undefined;
   const exif = source.exif;
   const input = makeTempPath('crush-src', '.webp');
   const output = makeTempPath('crush-out', '.webp');
   try {
     await fs.writeFile(input, buffer);
     let smallest = null;
-    for (const webpQuality of [stickerWebpQuality(q), 60, 40]) {
+    for (const [index, webpQuality] of [crush ? stickerWebpQuality(q) : 90, 60, 40].entries()) {
       if (source.hasAnim) {
         await animatedWebpToStickerWebp(input, output, {
           canvas: Math.max(source.width, source.height),
           quality: webpQuality,
           jpegQuality,
           stickerQuality: q,
-          maxDurationMs: Infinity
+          maxDurationMs: speed === 1 ? Infinity : STICKER_DURATION_SECONDS * 1000,
+          speed,
+          fps: [15, 12, 8][index]
         });
       } else {
         await (await crushBitrate(sharp(buffer), jpegQuality, q))
@@ -462,6 +480,7 @@ export async function crushStickerBuffer(buffer, quality) {
       if (result.length <= STICKER_MAX_BYTES) return result;
       if (!smallest || result.length < smallest.length) smallest = result;
     }
+    if (speed !== 1 && source.hasAnim) throw new UserInputError('Stiker dengan kecepatan ini masih terlalu besar. Coba q=50 atau kecepatan lain.');
     return smallest.length < buffer.length ? smallest : buffer;
   } finally {
     await cleanupFiles([input, output]);
@@ -1057,10 +1076,12 @@ async function animatedWebpToStickerWebp(inputPath, outPath, {
   lossless = false,
   jpegQuality,
   stickerQuality,
+  speed = 1,
+  fps,
   maxDurationMs = SMEME_STYLE.maxDurationSeconds * 1000
 }) {
   const decoded = await decodeAnimatedWebpFrames(inputPath, {
-    maxDurationMs
+    maxDurationMs, speed, fps
   });
   let overlays = [];
   if (smeme) {
@@ -1106,7 +1127,7 @@ async function animatedWebpToStickerWebp(inputPath, outPath, {
   });
 }
 
-async function decodeAnimatedWebpFrames(inputPath, { maxDurationMs = 10_000 } = {}) {
+async function decodeAnimatedWebpFrames(inputPath, { maxDurationMs = 10_000, speed = 1, fps = 15 } = {}) {
   const image = new webp.Image();
   await image.load(inputPath);
   if (!image.hasAnim || !image.frames?.length) throw new Error('Frame sticker bergerak tidak ditemukan.');
@@ -1117,9 +1138,12 @@ async function decodeAnimatedWebpFrames(inputPath, { maxDurationMs = 10_000 } = 
   let canvas = Buffer.alloc(width * height * 4);
   const frames = [];
   let elapsed = 0;
+  let outputElapsed = 0;
+  let sample = null;
+  const minDelay = 1000 / fps;
 
   for (const [index, frame] of image.frames.entries()) {
-    const remaining = maxDurationMs - elapsed;
+    const remaining = maxDurationMs * speed - elapsed;
     if (remaining <= 0) break;
     const delay = Math.min(normalizeFrameDelay(frame.delay), remaining);
     const base = Buffer.from(canvas);
@@ -1142,13 +1166,32 @@ async function decodeAnimatedWebpFrames(inputPath, { maxDurationMs = 10_000 } = 
       .raw()
       .toBuffer();
 
-    frames.push({ data: Buffer.from(composited), delay });
     elapsed += delay;
+    if (speed === 1) {
+      frames.push({ data: composited, delay });
+    } else {
+      sample ||= composited;
+      const boundary = Math.round(elapsed / speed);
+      const outputDelay = boundary - outputElapsed;
+      if (outputDelay >= minDelay || index === image.frames.length - 1 || remaining === delay) {
+        if (outputDelay >= 20 || !frames.length) frames.push({ data: sample, delay: Math.max(1, outputDelay) });
+        else frames.at(-1).delay += outputDelay;
+        sample = null;
+        outputElapsed = boundary;
+      }
+    }
     canvas = Buffer.from(composited);
     if (frame.dispose) clearRawRect(canvas, width, height, x, y, frameWidth, frameHeight);
   }
 
   return { width, height, frames };
+}
+
+export async function animatedStickerSeconds(media) {
+  if (!isWebpMedia(media)) return null;
+  const image = new webp.Image();
+  await image.load(media.path);
+  return image.frames?.reduce((sum, frame) => sum + normalizeFrameDelay(frame.delay), 0) / 1000 || null;
 }
 
 export async function decodeStickerFrames(inputPath) {
