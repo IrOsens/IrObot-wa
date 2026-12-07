@@ -134,11 +134,11 @@ systemctl --user disable --now irobot-wa
 ## Command
 
 - Media: `,s`, `,stext`, `,smeme`, `,resend`, `,qr`, `,topdf`, `,toimg`, `,tovideo`, `,stimpa`, `,dl` (alias `,yt`, `,ig`, `,tt`)
-- Reminder/task: `,task list|add|loop|repeat|record|pause|stop|resume|del`, `,remindme <teks> <durasi>`
+- Reminder/task: `,task list|add|loop|repeat|record|pause|stop|resume|del`, `,remindme <teks> -duration <durasi>`
 - Save: `,save`, `,save update`, `,load`, `,load <id|judul>`, `,load del <id|judul>`, `,load rename <id|judul> <judul-baru>`
 - Note/link: `,note list|add|get|del|rename`, `,link list|add|get|del|rename`
 - Utility: `,info`, `,typing`, `,status`, `,status bot`, `,health`, `,wol`, `,backup`, `,restore`, `,clear`, `,update`, `,pull`, `,restartbot`, `,allow`, `,admin`, `,pause`, `,resume`, `,anticall`, `,changedmsg`, `,statussave`, `,config`, `,log`, `,net`, `,button`
-- Worker: `,jadibot`, `,jadibot kode`, `,worker list|info|session|exit|service|default|key`, `,cinta`
+- Worker: `,jadibot`, `,jadibot -kode`, `,worker list|info|session|exit|service|default|key`, `,cinta`
 - Session: `,end`, `,cancel`, `,confirm`
 
 ## Catatan Fitur
@@ -155,7 +155,10 @@ View-once/media:
 Sticker:
 
 - `,s` memakai kualitas maksimum secara default dan membuat canvas 512x512 dengan padding transparan.
-- Gunakan `q=1-99` di semua command pembuat stiker (`,s`, `,smeme`, `,stext`, `,stimpa`) untuk menurunkan bitrate gambar/video stiker (resolusi tetap 512) sekaligus audionya, contoh `,s q=80`, `,smeme -up halo q=20`, `,stext q=5 halo`, `,stimpa q=1`. `q=99` hampir bersih, `q=1` hancur total dengan suara kresek. Tanpa `q` = kualitas penuh.
+- Opsi command memakai `-nama nilai`, atau `-nama` untuk sakelar. Gunakan kutip untuk nilai berspasi. Subcommand, URL, target, dan isi pesan tetap ditulis langsung. Sintaks lama tetap diterima.
+- Contoh metadata stiker: `,s -author "Nama Kreator" -title "Judul Pack"`.
+- `,s`, `,stimpa` (link audio), `,dl` (beserta alias), dan `,tovideo` menerima `-start 1:05` dan `-end 1:12`. Kedua waktu menunjuk posisi pada sumber dan boleh ditulis sendiri. Misalnya `,s https://youtu.be/VIDEO -start 1:05 -end 1:12` mengambil detik 65–72 sebelum perubahan tempo.
+- Gunakan `-q 1-99` di semua command pembuat stiker (`,s`, `,smeme`, `,stext`, `,stimpa`) untuk menurunkan bitrate gambar/video stiker (resolusi tetap 512) sekaligus audionya, contoh `,s -q 80`, `,smeme -up halo -q 20`, `,stext -q 5 halo`, `,stimpa -q 1`. `-q 99` hampir bersih, `-q 1` hancur total dengan suara kresek. Tanpa `q` = kualitas penuh.
 - Stiker dari link TikTok/IG/YouTube otomatis membuang frame hitam (letterbox) di sekitar video.
 - `,smeme -up <teks atas> -bottom <teks bawah>` membuat meme dengan teks atas dan bawah sekaligus; `,smeme up <teks>` / `,smeme down <teks>` tetap didukung.
 - Judul stiker default `:3` (`sticker.defaultTitle`); judul yang ditulis manual lewat `,s Judul,Author` tetap dipakai. `,stext` memakai teks yang diketik.
@@ -167,9 +170,9 @@ QR code:
 - Langsung: `,qr <pesan>`. Hasil dikirim sebagai reply pada pesan command.
 - Sesi: kirim `,qr`, lanjutkan dengan beberapa pesan terpisah, lalu `,end`. Setiap pesan dibuat menjadi QR tersendiri dan hasilnya membalas pesan sumber masing-masing.
 - Sesi juga dapat diselesaikan dengan reaction `✅`/`👍`/`❤️`, atau dibatalkan dengan `,cancel` dan reaction `❌`/`👎`/`❎`.
-- Style opsional: `style=square`, `style=dot`, atau `style=rounded`.
-- Background opsional: `bg=white|black|red|blue|green|yellow|purple|orange` atau hex `bg=#RRGGBB`. Warna modul QR otomatis dibuat hitam/putih dengan kontras terbaik.
-- Contoh: `,qr style=dot bg=blue halo dunia` atau mulai sesi dengan `,qr style=rounded bg=#ffcc00`.
+- Style opsional: `-style square`, `-style dot`, atau `-style rounded`.
+- Background opsional: `-bg white|black|red|blue|green|yellow|purple|orange` atau hex `-bg #RRGGBB`. Warna modul QR otomatis dibuat hitam/putih dengan kontras terbaik.
+- Contoh: `,qr -style dot -bg blue halo dunia` atau mulai sesi dengan `,qr -style rounded -bg #ffcc00`.
 - Lampirkan gambar/GIF pada pesan yang memiliki teks/caption untuk menjadikannya ikon tengah QR. GIF memakai frame pertama; media tanpa teks ditolak.
 
 Operasional:
@@ -194,11 +197,11 @@ PDF:
 - Ketik `,topdf` atau `,topdf laporan`.
 - Ketik `,topdf split laporan` untuk membuat setiap media dalam sesi menjadi PDF terpisah saat `,end`.
 - Jika nama kosong, nama PDF default memakai format WIB seperti `23_5_2026_115700_IrOBot.pdf`.
-- Format utama: `,topdf --name "laporan" --max-size 1MB` untuk batas maksimum ukuran file.
-- Ukuran tepat: `,topdf --name "laporan" --target-size 2MB`; file yang terlalu besar dikompres, yang lebih kecil ditambah padding PDF valid. Padding tidak meningkatkan kualitas.
-- Split: `,topdf --split --name "scan" --max-size 500KB`; batas/target berlaku per PDF keluaran.
-- `--max-size` dan `--target-size` tidak boleh digabung. Target tepat maksimal 100MB. Satuan biner: 1KB = 1024 byte, 1MB = 1048576 byte; pecahan dibulatkan ke bawah, minimal 1 byte.
-- Nama berspasi memakai kutip dengan `--name`, termasuk nama seperti `"split max laporan"`. Opsi boleh diurutkan bebas; opsi duplikat/tidak dikenal ditolak. Jangan campur format flag dan format lama.
+- Format utama: `,topdf -name "laporan" -max-size 1MB` untuk batas maksimum ukuran file.
+- Ukuran tepat: `,topdf -name "laporan" -target-size 2MB`; file yang terlalu besar dikompres, yang lebih kecil ditambah padding PDF valid. Padding tidak meningkatkan kualitas.
+- Split: `,topdf -split -name "scan" -max-size 500KB`; batas/target berlaku per PDF keluaran.
+- `-max-size` dan `-target-size` tidak boleh digabung. Target tepat maksimal 100MB. Satuan biner: 1KB = 1024 byte, 1MB = 1048576 byte; pecahan dibulatkan ke bawah, minimal 1 byte.
+- Nama berspasi memakai kutip dengan `-name`, termasuk nama seperti `"split max laporan"`. Opsi boleh diurutkan bebas; opsi duplikat/tidak dikenal ditolak. Jangan campur format flag dan format lama.
 - Format lama `,topdf laporan max 1MB` dan `,topdf split scan max 1MB` tetap didukung.
 - Legacy `,topdf laporan,1MB` tetap didukung.
 - Kirim/reply beberapa media atau dokumen.
@@ -218,11 +221,11 @@ PDF ke image:
 Video dari gambar atau video:
 
 - Kirim gambar/video dengan caption `,tovideo`, atau reply gambar/video/stiker dengan command yang sama. Jika stiker dikirim lebih dulu, lanjutkan dengan gambar/video template yang sudah menampilkan stiker pada posisi tujuan.
-- Tanpa `duration`, gambar menjadi 5 detik dan video mengikuti durasi aslinya (dibagi faktor kecepatan bila dipakai). Gunakan `duration=3s`, `duration=2m`, atau gabungan satuan untuk menetapkan durasi hasil, termasuk saat sesi berlangsung.
-- `speed=2` mempercepat video dan audio sumber 2×, `slow=2` memperlambat 2×; rentang `speed=0.25-4` atau `slow=1-4`. Contoh: reply video dengan `,tovideo speed=2`, lalu `,end`. Gambar statis tetap statis; musik tambahan tidak diubah temponya. `duration=...` tetap menentukan durasi keluaran (video dipotong/diulang jika perlu).
-- Default MP4 dan `q=100`. Pakai `format=gif` untuk tampilan GIF WhatsApp tanpa audio, atau `q=80` untuk kualitas lebih rendah.
-- Bot membuka sesi. Kirim beberapa stiker WhatsApp yang sudah terlihat pada gambar/frame awal, audio musik, atau instruksi teks `duration=2m`, `speed=2`, `slow=2`, `sync`, `mute`, `unmute`, `vvol=50%`, `mvol=50%`, dan `format=gif`.
-- `sync` mengikuti durasi musik. Video dan audio yang lebih pendek diulang, sedangkan yang lebih panjang dipotong. Musik dan suara video dicampur kecuali `mute` dipakai. Musik pada mode GIF diabaikan.
+- Tanpa `duration`, gambar menjadi 5 detik dan video mengikuti durasi aslinya (dibagi faktor kecepatan bila dipakai). Gunakan `-duration 3s`, `-duration 2m`, atau gabungan satuan untuk menetapkan durasi hasil, termasuk saat sesi berlangsung.
+- `-speed 2` mempercepat video dan audio sumber 2×, `-slow 2` memperlambat 2×; rentang `-speed 0.25-4` atau `-slow 1-4`. Contoh: reply video dengan `,tovideo -speed 2`, lalu `,end`. Gambar statis tetap statis; musik tambahan tidak diubah temponya. `-duration ...` tetap menentukan durasi keluaran (video dipotong/diulang jika perlu).
+- Default MP4 dan `-q 100`. Pakai `-format gif` untuk tampilan GIF WhatsApp tanpa audio, atau `-q 80` untuk kualitas lebih rendah.
+- Bot membuka sesi. Kirim beberapa stiker WhatsApp yang sudah terlihat pada gambar/frame awal, audio musik, atau instruksi teks `-duration 2m`, `-speed 2`, `-slow 2`, `-sync`, `-mute`, `-unmute`, `-vvol 50%`, `-mvol 50%`, dan `-format gif`.
+- `-sync` mengikuti durasi musik. Video dan audio yang lebih pendek diulang, sedangkan yang lebih panjang dipotong. Musik dan suara video dicampur kecuali `-mute` dipakai. Musik pada mode GIF diabaikan.
 - Selesaikan dengan `,end` atau reaction ✅/👍/❤️; batalkan dengan `,cancel` atau ❌/👎/❎. Setelah konfirmasi bot mengirim satu pesan progres yang diedit sampai hasil terkirim.
 - Posisi, ukuran, dan rotasi stiker dicocokkan otomatis dari beberapa frame animasi, termasuk jika stiker memiliki ruang transparan. Area latar yang tertutup stiker diperkirakan. Jika tidak cocok, hasil tidak dikirim dan sesi bisa diperbaiki.
 - Jika runtime sharp tidak bisa render PDF langsung, fallback butuh Poppler `pdftoppm` atau ImageMagick `magick`.
@@ -233,15 +236,15 @@ Stiker bergerak dengan gambar edit:
 - Edit kanvas itu di WhatsApp dengan teks, coretan, atau gambar; kirim satu atau beberapa gambar hasil edit tanpa memotong gambar. Bot hanya menerima gambar yang cocok dengan kanvas sesi dan menumpuk edit dari semuanya. Gambar yang tidak cocok dilewati.
 - Ketik `,end` atau beri reaksi ✅/👍/❤️ pada prompt sesi. Bot menaruh gabungan perubahan pada setiap frame asli, lalu mengirim stiker WebP bergerak. `,cancel` atau ❌/👎/❎ membatalkan. Pemilik sesi dan nomor admin/host dapat mengakhiri/membatalkan sesi; pengguna lain tidak bisa.
 - Lapisan edit tetap pada posisi yang sama sementara animasi asli berjalan. Menghapus bagian asli atau menggerakkan lapisan edit secara terpisah belum didukung.
-- Audio stiker bisa diambil dari link: `,stimpa <link>` sambil reply stiker, atau kirim link di dalam sesi. Link bisa file mp3/video langsung, atau link sosmed (TikTok, Instagram, YouTube, X, Facebook, Threads, SoundCloud, dll.) yang diunduh dengan `yt-dlp`. Tambahkan waktu mulai untuk mengambil 10 detik dari bagian tertentu, contoh `,stimpa https://youtu.be/xxxx 1:05`.
+- Audio stiker bisa diambil dari link: `,stimpa <link>` sambil reply stiker, atau kirim link di dalam sesi. Link bisa file mp3/video langsung, atau link sosmed (TikTok, Instagram, YouTube, X, Facebook, Threads, SoundCloud, dll.) yang diunduh dengan `yt-dlp`. Pakai `-start` dan/atau `-end` untuk mengambil bagian tertentu, misalnya `,stimpa https://youtu.be/xxxx -start 1:05 -end 1:12`.
 - Di dalam sesi, kirim stiker beraudio (atau reply stiker beraudio) untuk memakai audionya. Boleh hanya ganti audio tanpa edit gambar: kirim audio/VN/video/stiker beraudio/link, lalu `,end`.
-- `,s <link Instagram>` membuat satu stiker per foto atau video sesuai urutan carousel, hingga 10 item. `,s -a <link>` menyertakan suara video jika tersedia. Untuk Reel atau video sosmed lain, tambahkan waktu mulai jika perlu, misalnya `,s -a <link> 1:05`.
+- `,s <link Instagram>` membuat satu stiker per foto atau video sesuai urutan carousel, hingga 10 item. `,s -audio <link>` menyertakan suara video jika tersedia. Untuk Reel atau video sosmed lain, tambahkan waktu mulai jika perlu, misalnya `,s -audio <link> -start 1:05`.
 - `,s http://minipc:8790/api/w/<worker>/media/<id>` membuat stiker dari arsip Important. Owner memakainya di chat sendiri, admin bot lewat DM. URL harus memakai alamat dan port Important milik bot.
-- `,s -a <link mp3 / TikTok / IG / YouTube> [1:05]` sambil kirim/reply gambar, stiker, atau video memakai link sebagai sumber suara.
-- Pakai `fx=chipmunk` untuk pitch tinggi, `fx=deep` untuk pitch rendah, atau `fx=earrape` untuk distorsi dengan pembatas puncak. Contoh `,s -a fx=deep q=80` sambil reply video, atau `,stimpa fx=chipmunk` sambil reply stiker beraudio. Di sesi `,stimpa`, kirim opsi efek sebagai teks. `fx=off` menghapus efek yang dipilih.
-- `speed=2` mempercepat animasi dan audionya, `slow=2` memperlambat keduanya. Rentang faktor 1–4. Pada stiker diam beraudio, opsi ini mengubah tempo audionya.
-- Khusus owner dan admin bot, reply video dengan `,s --full -a` atau sertakan URL. Bot mempercepat sumber dari awal hingga akhir supaya muat dalam 10 detik. Hapus waktu mulai, `speed=`, atau `slow=` saat memakai `--full`.
-- `,dl <link>` mengunduh video (maks 720p, 64 MB) atau semua foto carousel (maks 10) dari TikTok, Instagram, YouTube, dll. lalu mengirimnya ke chat. `,dl mp3 <link>` hanya audio. Bisa juga reply pesan berisi link. Folder unduhan langsung dihapus setelah terkirim.
+- `,s -audio <link mp3 / TikTok / IG / YouTube> [-start 1:05] [-end 1:12]` sambil kirim/reply gambar, stiker, atau video memakai link sebagai sumber suara.
+- Pakai `-fx chipmunk` untuk pitch tinggi, `-fx deep` untuk pitch rendah, atau `-fx earrape` untuk distorsi dengan pembatas puncak. Contoh `,s -audio -fx deep -q 80` sambil reply video, atau `,stimpa -fx chipmunk` sambil reply stiker beraudio. Di sesi `,stimpa`, kirim opsi efek sebagai teks. `-fx off` menghapus efek yang dipilih.
+- `-speed 2` mempercepat animasi dan audionya, `-slow 2` memperlambat keduanya. Rentang faktor 1–4. Pada stiker diam beraudio, opsi ini mengubah tempo audionya.
+- Khusus owner dan admin bot, reply video dengan `,s -full -audio` atau sertakan URL. Bot mempercepat sumber dari awal hingga akhir supaya muat dalam 10 detik. Hapus waktu mulai, `-speed`, atau `-slow` saat memakai `-full`.
+- `,dl <link>` mengunduh video (maks 720p, 64 MB) atau semua foto carousel (maks 10) dari TikTok, Instagram, YouTube, dll. lalu mengirimnya ke chat. `,dl -mp3 <link>` hanya audio. Bisa juga reply pesan berisi link. Folder unduhan langsung dihapus setelah terkirim.
 - Bot menghapus file sementara setelah selesai atau gagal. `npm run setup:full` memasang `yt-dlp`, termasuk untuk foto dan carousel Instagram. `gallery-dl` dapat dipasang lewat `pipx install gallery-dl` sebagai unduhan cadangan. Cek keduanya dengan `npm run doctor`. Jika Instagram meminta login, isi `INSTAGRAM_COOKIES_FILE` di `.env` dengan path absolut ke file cookie Instagram format Netscape yang hanya bisa dibaca akun bot. Simpan file cookie di luar repo.
 
 Anticall:
@@ -262,10 +265,10 @@ Save/load:
 
 Reminder:
 
-- `,remindme minum 10m`
+- `,remindme minum -duration 10m`
 - Durasi mendukung `10s`, `5m`, `2h`, `1d`, dan `1h30m`.
-- Reminder dikirim ke grup target `IrOBot`. `,remindme <durasi>` membuka listening untuk merekam isi reminder.
-- Task: `,task add "backup server" at 23:00`, `,task loop "cek koneksi" at 08:00`, `,task repeat 3 "ingatkan minum" at 21:00`, `,task record 08123431212 at 21:00`, `,task record Tim Produksi at 21:00`, `,task record Grup TA at 21:00`, `,task record loop 08123431212 at 08:00`, `,task pause 2`/`,task stop 2`, `,task resume 2`, `,task del 2`.
+- Reminder dikirim ke grup target `IrOBot`. `,remindme -duration <durasi>` membuka listening untuk merekam isi reminder.
+- Task: `,task add "backup server" -at 23:00`, `,task loop "cek koneksi" -at 08:00`, `,task repeat 3 "ingatkan minum" -at 21:00`, `,task record 08123431212 -at 21:00`, `,task record Tim Produksi -at 21:00`, `,task record Grup TA -at 21:00`, `,task record 08123431212 -forever -at 08:00`, `,task pause 2`/`,task stop 2`, `,task resume 2`, `,task del 2`.
 - `,task record` membuka sesi rekam untuk nomor, nama kontak, atau nama grup tujuan (tanpa tanda petik; nama yang sama/ambigu akan ditolak): kirim teks, gambar, video, dokumen, audio, sticker, lokasi, kontak, poll, atau event; ketik `,end` untuk menjadwalkan. Batalkan dengan `,cancel` atau reaction ❌/👎/❎ pada prompt sesi.
 - Legacy `,ltask`, `,ltask true|false|del <id>` tetap didukung.
 
@@ -320,11 +323,11 @@ Akun yang login lewat terminal tetap menjadi admin utama (owner). Akun lain bisa
 
 Mendaftar jadi worker:
 
-1. User mengetik `,jadibot` (QR) atau `,jadibot kode` (kode tautan) di chat mana pun dengan akun utama. Command ini terbuka untuk semua user.
+1. User mengetik `,jadibot` (QR) atau `,jadibot -kode` (kode tautan) di chat mana pun dengan akun utama. Command ini terbuka untuk semua user.
 2. Owner menerima notifikasi di chat pribadinya. Setujui dengan reply `accept`/`yes`/`ya`, atau react `✅`/`👍`/`❤️` pada notifikasi atau pada pesan `,jadibot` user. Tolak dengan reply `no`/`tolak` atau react `❌`/`👎`/`❎`. Permintaan kedaluwarsa setelah 10 menit.
 3. Setelah disetujui, QR dikirim ke chat yang sama (chat pribadi) atau ke chat pribadi user (jika `,jadibot` dikirim di grup). QR diperbarui otomatis dan berlaku 60 detik. Jika kedaluwarsa, user bisa `,jadibot` lagi tanpa persetujuan ulang selama 10 menit.
-   QR harus discan dari HP/perangkat lain. Pesan terakhir setelah QR menjelaskan alternatif: ketik `,jadibot kode` (bisa langsung saat QR masih aktif) lalu salin kode yang dikirim dan tempel di WhatsApp > Perangkat tertaut > Tautkan dengan nomor telepon.
-4. Admin juga bisa memakai `,jadibot` (QR) atau `,jadibot kode <nomor calon worker>` tanpa persetujuan. QR atau kodenya dikirim ke admin (di chat tempat command diketik, atau chat pribadi admin jika diketik di grup) untuk diteruskan ke calon worker, bukan untuk akun admin. Akun admin sendiri tidak bisa didaftarkan sebagai worker, dan admin hanya bisa memiliki satu QR/kode aktif dalam satu waktu.
+   QR harus discan dari HP/perangkat lain. Pesan terakhir setelah QR menjelaskan alternatif: ketik `,jadibot -kode` (bisa langsung saat QR masih aktif) lalu salin kode yang dikirim dan tempel di WhatsApp > Perangkat tertaut > Tautkan dengan nomor telepon.
+4. Admin juga bisa memakai `,jadibot` (QR) atau `,jadibot -kode <nomor calon worker>` tanpa persetujuan. QR atau kodenya dikirim ke admin (di chat tempat command diketik, atau chat pribadi admin jika diketik di grup) untuk diteruskan ke calon worker, bukan untuk akun admin. Akun admin sendiri tidak bisa didaftarkan sebagai worker, dan admin hanya bisa memiliki satu QR/kode aktif dalam satu waktu.
 5. Satu nomor hanya bisa menjadi satu worker. Worker tidak bisa dihapus dari bot; berhenti hanya dengan logout perangkat tertaut (bernama "My device") di WhatsApp.
 
 Command owner:
@@ -470,7 +473,7 @@ Alur utama: **tambahkan nomor sekali → status baru otomatis tersimpan → liha
 Command lanjutan tetap tersedia:
 
 ```text
-,statussave active [kontak] [page=2]
+,statussave active [kontak] [-page 2]
 ,statussave dump <id-status>
 ,statussave dump all <kontak>
 ,statussave del <nomor|id>
@@ -488,13 +491,13 @@ Save/update, anticall, task record, dan reminder listening mendukung teks, gamba
 - Penggantian save/anticall mempertahankan isi sebelumnya sampai penyimpanan baru berhasil.
 
 ```text
-,task record Grup Kerja every 30m count 3
-,task record 08123456789 every 2h forever
-,task record Grup Kerja every 1h count 5 at 08:00 12/09/2026
-,remindme 10m
+,task record Grup Kerja -every 30m -count 3
+,task record 08123456789 -every 2h -forever
+,task record Grup Kerja -every 1h -count 5 -at 08:00 -date 12/09/2026
+,remindme -duration 10m
 ```
 
-Kirim isi setelah command, lalu `,end`. Tanpa `at`, pengiriman pertama dilakukan setelah interval pertama dari `,end`. `count 3` berarti seluruh rekaman dikirim tiga kali; `forever` berulang sampai dipause/dihapus. Jam/tanggal memakai WIB. `,remindme <durasi>` membuka rekaman satu kali ke tujuan reminder lama; bentuk `,remindme <teks> <durasi>` tetap didukung.
+Kirim isi setelah command, lalu `,end`. Tanpa `-at`, pengiriman pertama dilakukan setelah interval pertama dari `,end`. `-count 3` berarti seluruh rekaman dikirim tiga kali; `-forever` berulang sampai dipause/dihapus. Jam/tanggal memakai WIB. `,remindme -duration <durasi>` membuka rekaman satu kali ke tujuan reminder lama; bentuk `,remindme <teks> -duration <durasi>` tetap didukung.
 
 `,task pause|resume|del <id>` tetap tersedia. Jadwal dan progres pengiriman tersimpan; interval yang terlewat tidak dikirim sekaligus setelah restart. Kegagalan atau hasil pengiriman ambigu mem-pause task tanpa mengurangi jumlah kiriman. Periksa penerima sebelum `resume`: item yang belum terkonfirmasi mungkin sebenarnya sudah sampai; resume akan mencoba item tersebut kembali. ID task stabil setelah penghapusan.
 
@@ -512,13 +515,13 @@ Laporan menyertakan ID kejadian, waktu, sumber, dan detail diagnostik dengan rah
 
 ```text
 ,stext Halo dunia
-,stext align=center Selamat pagi
-,stext align=kiri Teks rata kiri
-,stext align=right Teks rata kanan
-,stext align=justify Teks rata kiri-kanan
+,stext -align center Selamat pagi
+,stext -align kiri Teks rata kiri
+,stext -align right Teks rata kanan
+,stext -align justify Teks rata kiri-kanan
 ```
 
-Hasilnya stiker WebP 512×512, teks hitam Arial, panel putih bersudut membulat dengan tepi luar transparan 16 px dan jarak teks 36 px dari panel. Tampilan low quality memakai teks yang sedikit buram dan kompresi WebP; ukuran canvas tetap 512×512. Ukuran font otomatis mengikuti isi; setiap kata harus muat utuh dalam satu baris. Perpindahan baris hanya antarkata atau pada baris baru yang diketik. Contoh `anjay` tidak dipecah menjadi `anj` dan `ay`; font diperkecil jika perlu. Paragraf/baris baru dipertahankan. Default rata kiri dengan jarak huruf normal, tanpa direnggangkan untuk memenuhi lebar baris. Justify tetap tersedia jika dipilih melalui align=justify. Alias alignment: `kiri`, `kanan`, `tengah`, `kiri-kanan`. Teks yang tidak muat pada ukuran minimum 8 px harus dipendekkan, tanpa pemotongan diam-diam.
+Hasilnya stiker WebP 512×512, teks hitam Arial, panel putih bersudut membulat dengan tepi luar transparan 16 px dan jarak teks 36 px dari panel. Tampilan low quality memakai teks yang sedikit buram dan kompresi WebP; ukuran canvas tetap 512×512. Ukuran font otomatis mengikuti isi; setiap kata harus muat utuh dalam satu baris. Perpindahan baris hanya antarkata atau pada baris baru yang diketik. Contoh `anjay` tidak dipecah menjadi `anj` dan `ay`; font diperkecil jika perlu. Paragraf/baris baru dipertahankan. Default rata kiri dengan jarak huruf normal, tanpa direnggangkan untuk memenuhi lebar baris. Justify tetap tersedia jika dipilih melalui -align justify. Alias alignment: `kiri`, `kanan`, `tengah`, `kiri-kanan`. Teks yang tidak muat pada ukuran minimum 8 px harus dipendekkan, tanpa pemotongan diam-diam.
 
 Pasang Arial dan Impact: `npm run setup:font` (memerlukan `cabextract` dan `fc-scan` pada Linux). Installer memakai arsip Microsoft Core Fonts dengan pemeriksaan SHA-256 dari paket Ubuntu msttcorefonts, menyimpan font dan lisensi di `data/fonts/`. Font tidak diganti diam-diam jika belum tersedia. `setup:full` juga menjalankan pemasangan font. Untuk memasang Impact saja, jalankan `npm run setup:font -- --impact-only`.
 

@@ -1,3 +1,4 @@
+import { readCommandFlags } from './commandFlags.js';
 import { UserInputError } from './errors.js';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -46,7 +47,7 @@ export class PdfSessions {
     };
     if (session.maxSizeBytes && session.targetSizeBytes) {
       clearTimeout(session.timer);
-      throw new UserInputError('--max-size dan --target-size tidak boleh digabung.');
+      throw new UserInputError('-max-size dan -target-size tidak boleh digabung.');
     }
     this.sessions.set(jid, session);
     return session;
@@ -281,7 +282,7 @@ export function defaultPdfBaseName(date = new Date(), botName = PDF_DEFAULT_FILE
 export function parsePdfStartArgs(rawArgs) {
   const raw = String(rawArgs || '').trim();
   if (!raw) return { fileName: '', maxSizeBytes: null, split: false };
-  if (/(?:^|\s)--[^\s]*/.test(raw.replace(/"[^"]*"|'[^']*'/g, ''))) return parsePdfFlags(raw);
+  if (/(?:^|\s)--?[^\s]*/.test(raw.replace(/"[^"]*"|'[^']*'/g, ''))) return parsePdfFlags(raw);
   const split = /^split(?:\s+|$)/i.test(raw);
   let body = split ? raw.replace(/^split\s*/i, '').trim() : raw;
   let maxSizeBytes = null;
@@ -321,44 +322,23 @@ export function parsePdfSizeLimit(input) {
 function validateTargetSize(value) {
   if (value == null) return null;
   if (!Number.isSafeInteger(value) || value < 1 || value > 100 * 1024 * 1024) {
-    throw new UserInputError('--target-size harus antara 1B dan 100MB.');
+    throw new UserInputError('-target-size harus antara 1B dan 100MB.');
   }
   return value;
 }
 
 function parsePdfFlags(raw) {
-  const tokens = [];
-  const pattern = /\s*(?:"([^"]*)"|'([^']*)'|([^\s"']+))/gy;
-  let offset = 0;
-  while (offset < raw.length) {
-    pattern.lastIndex = offset;
-    const match = pattern.exec(raw);
-    if (!match) throw new UserInputError('Parameter PDF tidak valid. Contoh: ,topdf --name "laporan" --max-size 1MB');
-    tokens.push({ value: match[1] ?? match[2] ?? match[3], quoted: match[3] === undefined });
-    offset = pattern.lastIndex;
-    if (offset < raw.length && !/\s/.test(raw[offset])) throw new UserInputError('Pisahkan parameter PDF dengan spasi.');
-  }
-  const result = { fileName: '', maxSizeBytes: null, targetSizeBytes: null, split: false };
-  const seen = new Set();
-  for (let index = 0; index < tokens.length; index += 1) {
-    const token = tokens[index];
-    const flag = token.value.toLowerCase();
-    if (token.quoted || !['--name', '--split', '--max-size', '--target-size'].includes(flag)) {
-      throw new UserInputError(`Parameter PDF tidak dikenal: ${token.value}. Contoh: ,topdf --name "laporan" --max-size 1MB`);
-    }
-    if (seen.has(flag)) throw new UserInputError(`Parameter ${flag} tidak boleh diulang.`);
-    seen.add(flag);
-    if (flag === '--split') { result.split = true; continue; }
-    const value = tokens[++index];
-    if (!value || (!value.quoted && value.value.startsWith('--')) || !value.value.trim()) {
-      throw new UserInputError(`Nilai ${flag} wajib diisi. Contoh: ,topdf --name "laporan" --max-size 1MB`);
-    }
-    if (flag === '--name') result.fileName = value.value;
-    else if (flag === '--max-size') result.maxSizeBytes = parsePdfSizeLimit(value.value);
-    else result.targetSizeBytes = validateTargetSize(parsePdfSizeLimit(value.value));
-  }
-  if (result.maxSizeBytes && result.targetSizeBytes) throw new UserInputError('--max-size dan --target-size tidak boleh digabung.');
-  return result;
+  const { flags, positional } = readCommandFlags(raw, {
+    values: ['name', 'max-size', 'target-size'], switches: ['split'], strict: true
+  });
+  if (positional.length) throw new UserInputError('Format: ,topdf -name "laporan" -max-size 1MB');
+  if (flags['max-size'] && flags['target-size']) throw new UserInputError('-max-size dan -target-size tidak boleh digabung.');
+  return {
+    fileName: flags.name ?? '',
+    split: Boolean(flags.split),
+    maxSizeBytes: flags['max-size'] ? parsePdfSizeLimit(flags['max-size']) : null,
+    targetSizeBytes: flags['target-size'] ? validateTargetSize(parsePdfSizeLimit(flags['target-size'])) : null
+  };
 }
 
 export async function padPdfToSize(buffer, target) {

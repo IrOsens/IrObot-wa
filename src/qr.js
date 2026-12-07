@@ -1,3 +1,4 @@
+import { readCommandFlags } from './commandFlags.js';
 import { UserInputError } from './errors.js';
 import QRCode from 'qrcode';
 import sharp from 'sharp';
@@ -23,39 +24,13 @@ const QR_ICON_SIZE_RATIO = 0.18;
 const QR_ICON_GUARD_RATIO = 0.225;
 
 export function parseQrArgs(rawArgs = '') {
-  let rest = String(rawArgs || '').trim();
-  let style = 'square';
-  let background = QR_BACKGROUND_COLORS.white;
-  let styleSeen = false;
-  let backgroundSeen = false;
-
-  while (rest) {
-    const match = rest.match(/^(\S+)(?:\s+|$)/);
-    if (!match) break;
-    const token = match[1];
-    const separator = token.indexOf('=');
-    if (separator < 1) break;
-    const key = token.slice(0, separator).toLowerCase();
-    const value = token.slice(separator + 1);
-
-    if (key === 'style') {
-      if (styleSeen) throw new UserInputError('Opsi style hanya boleh ditulis satu kali.');
-      style = normalizeQrStyle(value);
-      styleSeen = true;
-    } else if (key === 'bg') {
-      if (backgroundSeen) throw new UserInputError('Opsi bg hanya boleh ditulis satu kali.');
-      background = normalizeQrBackground(value);
-      backgroundSeen = true;
-    } else {
-      break;
-    }
-    rest = rest.slice(match[0].length).trimStart();
-  }
-
+  const { flags, rest } = readCommandFlags(rawArgs, {
+    values: ['style', 'bg'], legacyEquals: ['style', 'bg'], leading: true
+  });
   return {
-    style,
-    background,
-    text: rest.trim()
+    style: flags.style === undefined ? 'square' : normalizeQrStyle(flags.style),
+    background: flags.bg === undefined ? QR_BACKGROUND_COLORS.white : normalizeQrBackground(flags.bg),
+    text: rest
   };
 }
 

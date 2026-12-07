@@ -1,3 +1,4 @@
+import { readCommandFlags } from './commandFlags.js';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import sharp from 'sharp';
@@ -10,23 +11,18 @@ const TEXT_INSET = 52;
 const TEXT_AREA = CANVAS - TEXT_INSET * 2;
 
 const ALIGNS = { justify: 'justify', 'kiri-kanan': 'justify', left: 'left', kiri: 'left', right: 'right', kanan: 'right', center: 'center', tengah: 'center' };
-// Leading options in any order: align=<...> and q=<1-99> (q lowers the bitrate like ,s).
 export function parseTextSticker(input) {
-  let text = String(input || '').trim();
-  let align = 'left';
-  let quality = 100;
-  for (let match; (match = text.match(/^(align|q)=(\S*)(?:\s+|$)/i));) {
-    if (match[1].toLowerCase() === 'q') quality = parseQualityValue(match[2]);
-    else {
-      align = ALIGNS[match[2].toLowerCase()];
-      if (!align) throw new UserInputError('Alignment: justify, left, right, center (kiri-kanan, kiri, kanan, tengah).');
-    }
-    text = text.slice(match[0].length).trim();
-  }
-  if (!text) throw new UserInputError('Format: ,stext [align=justify|left|right|center] [q=1-99] <teks>');
+  const { flags, rest: text } = readCommandFlags(input, {
+    values: ['align', 'q'], legacyEquals: ['align', 'q'], leading: true
+  });
+  const quality = flags.q === undefined ? 100 : parseQualityValue(flags.q);
+  const align = flags.align === undefined ? 'left' : ALIGNS[flags.align.toLowerCase()];
+  if (!align) throw new UserInputError('Gunakan -align justify, left, right, atau center.');
+  if (!text) throw new UserInputError('Format: ,stext [-align justify|left|right|center] [-q 1-99] <teks>');
   if (text.length > 10000) throw new UserInputError('Teks terlalu panjang; maksimal 10.000 karakter.');
   return { text, align, quality };
 }
+
 const escapeMarkup = (text) => text.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
 export async function makeTextSticker({ text, align = 'left', quality = 100, fontfile = path.join(DATA_DIR, 'fonts', 'arial.ttf') }) {
   await fs.access(fontfile).catch(() => { throw new Error('Font Arial belum tersedia. Jalankan npm run setup:font.'); });

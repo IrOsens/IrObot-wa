@@ -1,3 +1,5 @@
+import { readCommandFlags } from './commandFlags.js';
+import { mediaRangeLength, parseMediaRange, withTrimmedMedia } from './mediaRange.js';
 import { presentStatus, statusCaption } from './statusViewer.js';
 import { pathToFileURL } from 'node:url';
 import { AsyncLocalStorage } from 'node:async_hooks';
@@ -69,17 +71,17 @@ import {
   quotedMediaNode,
   saveBufferToTemp
 } from './media.js';
-import { animatedStickerSeconds, crushStickerBuffer, detectBlackBars, extractQualityArg, isAnimatedMedia, makeSmemeSticker, makeSticker, parseSmemeArgs, parseStickerArgs, reverseSticker, stickerToAudioVideo, stickerToDownload } from './sticker.js';
-import { fullStickerSpeed, parseStickerEffects, probeStickerStream, STICKER_DURATION_SECONDS } from './stickerEffects.js';
+import { animatedStickerSeconds, crushStickerBuffer, detectBlackBars, isAnimatedMedia, makeSmemeSticker, makeSticker, parseSmemeArgs, parseStickerCommand, parseQualityValue, reverseSticker, stickerToAudioVideo, stickerToDownload } from './sticker.js';
+import { fullStickerSpeed, stickerEffectSettings, probeStickerStream, STICKER_DURATION_SECONDS } from './stickerEffects.js';
 import {
-  SoundStickerAudioCache, audioFromMedia, downloadStickerAudio, isAudioSourceMedia, parseStickerAudioFlag, prepareStickerAudio, sendSoundSticker, stickerAudioOf
+  SoundStickerAudioCache, audioFromMedia, downloadStickerAudio, isAudioSourceMedia, prepareStickerAudio, sendSoundSticker, stickerAudioOf
 } from './soundSticker.js';
 import { QrSessions, downloadQrIcon, makeQrCode, parseQrArgs } from './qr.js';
-import { TaskRecorder, TaskScheduler, createTask, formatTaskList, formatWib, listTasks, parseTaskRecordingArgs, updateTaskState } from './tasks.js';
+import { TaskRecorder, TaskScheduler, createTask, formatTaskList, formatWib, listTasks, parseTaskRecordingArgs, taskCommandArgs, updateTaskState } from './tasks.js';
 import { PdfSessions, parsePdfOrderText, parsePdfStartArgs } from './pdf.js';
 import { ToVideoSessions, parseToVideoOptions, videoMediaKind } from './toVideo.js';
 import { StimpaSessions } from './stimpa.js';
-import { clipStartFromArgs, instagramPostUrl, isSocialUrl, startTimeFromArgs, withInstagramStickerMedia, withSocialAudio, withSocialClip, withSocialDownload } from './socialAudio.js';
+import { instagramPostUrl, isSocialUrl, parseStartTime, startTimeFromArgs, SOCIAL_DOWNLOAD_MAX_BYTES, withInstagramStickerMedia, withSocialAudio, withSocialClip, withSocialDownload } from './socialAudio.js';
 import { canUseImportantMediaLink, ImportantStore, ImportantVault, parseImportantMediaLink } from './importantStore.js';
 import { IMPORTANT_MAX_MEDIA_BYTES, ImportantRecorder } from './importantRecorder.js';
 import { ImportantAuth } from './importantAuth.js';
@@ -638,41 +640,42 @@ const HELP_ALIASES = {
 
 const HELP_DETAILS = {
   setup: ['Format: ,setup [statussave|backup|logs|changedmsg|errors]', ',setup root <path-server>', ',setup <fitur> group <nama-grup|jid>', ',setup <fitur> local [path]', 'Satu tujuan aktif per fitur. Error teknis selalu memakai grup.'],
-  stext: ['Format: ,stext [align=justify|left|right|center] [q=1-99] <teks>', 'Default rata kiri dengan jarak huruf normal; alias: kiri, kanan, tengah, kiri-kanan.', 'Stiker 512×512, Arial hitam, panel putih membulat, low quality sedikit buram. Ukuran font otomatis menyesuaikan isi.', 'q=1-99 menurunkan bitrate stiker (99 bagus, 1 hancur).', 'Contoh: ,stext align=center Halo dunia'],
-  help: ['Format: ,help <command>', 'Contoh: ,help s, ,help dl.'],
+  stext: ['Format: ,stext [-align justify|left|right|center] [-q 1-99] <teks>', 'Default rata kiri dengan jarak huruf normal; alias: kiri, kanan, tengah, kiri-kanan.', 'Stiker 512×512, Arial hitam, panel putih membulat, low quality sedikit buram. Ukuran font otomatis menyesuaikan isi.', '-q 1-99 menurunkan bitrate stiker (99 bagus, 1 hancur).', 'Contoh: ,stext -align center Halo dunia'],
+  help: ['Format: ,help <command>', 'Opsi memakai -nama nilai atau -nama untuk sakelar. Kutip nilai berspasi.', 'Contoh: ,help s, ,help dl.'],
   s: [
-    'Kirim/reply gambar, video, atau stiker dengan ,s [judul,author] [q=1-99]. Stiker beraudio membawa audio sumbernya.',
-    'Pakai ,s -a untuk suara video. Sambil reply media, ,s -a <link audio> [1:05] mengganti audionya.',
+    'Kirim/reply gambar, video, atau stiker dengan ,s [-title "judul"] [-author "nama"] [-q 1-99]. Stiker beraudio membawa audio sumbernya.',
+    'Pakai ,s -audio untuk suara video. Sambil reply media, ,s -audio <link audio> [-start 1:05] [-end 1:12] mengganti audionya.',
     'Pakai ,s <link> untuk media langsung atau sosmed. Postingan carousel Instagram mengirim satu stiker per item, hingga 10.',
-    'Efek audio: fx=chipmunk, fx=deep, atau fx=earrape. Contoh: ,s -a fx=chipmunk q=80.',
-    'speed=2 mempercepat animasi dan audionya, slow=2 memperlambat. Faktor 1–4.',
-    'Owner/admin bot: ,s --full -a mempercepat sumber dari awal hingga akhir agar muat dalam 10 detik.',
+    'Efek audio: -fx chipmunk, -fx deep, atau -fx earrape. Contoh: ,s -audio -fx chipmunk -q 80.',
+    '-speed 2 mempercepat animasi dan audionya, -slow 2 memperlambat. Faktor 1–4.',
+    'Potong media dengan -start 1:05 dan/atau -end 1:12. Keduanya posisi pada sumber.',
+    'Owner/admin bot: ,s -full -audio mempercepat sumber dari awal hingga akhir agar muat dalam 10 detik.',
     'Link media arsip Important tersedia untuk owner di chat sendiri dan admin bot lewat DM.'
   ],
-  smeme: ['Format: ,smeme -up <teks atas> -bottom <teks bawah>', 'Bisa salah satu saja: ,smeme -up <teks> atau ,smeme -bottom <teks> (format lama up/down tetap jalan).', 'Kualitas: tambah q=1-99 (atau angka di akhir) untuk menurunkan bitrate gambar dan audio; 99 bagus, 1 hancur.', 'Audio stiker beraudio tetap ikut.'],
+  smeme: ['Format: ,smeme -up <teks atas> -bottom <teks bawah>', 'Bisa salah satu saja: ,smeme -up <teks> atau ,smeme -bottom <teks> (format lama up/down tetap jalan).', 'Kualitas: tambah -q 1-99 (atau angka di akhir) untuk menurunkan bitrate gambar dan audio; 99 bagus, 1 hancur.', 'Audio stiker beraudio tetap ikut.'],
   resend: ['Format: ,resend', 'Legacy: ,rs', 'Reply media/view-once. Sticker statis dikirim sebagai PNG, sticker bergerak sebagai GIF.', 'Sticker beraudio dikirim sebagai video MP4 dengan audionya.'],
-  qr: ['Format langsung: ,qr [style=square|dot|rounded] [bg=warna|#RRGGBB] <pesan>', 'Format sesi: ,qr [style=square|dot|rounded] [bg=warna|#RRGGBB], lalu kirim pesan terpisah dan akhiri dengan ,end.', 'Background: white, black, red, blue, green, yellow, purple, orange. Default style=square dan bg=white.', 'Lampirkan gambar/GIF pada pesan untuk menjadikannya ikon tengah QR. Caption tetap menjadi isi QR.'],
+  qr: ['Format langsung: ,qr [-style square|dot|rounded] [-bg warna|#RRGGBB] <pesan>', 'Format sesi: ,qr [-style square|dot|rounded] [-bg warna|#RRGGBB], lalu kirim pesan terpisah dan akhiri dengan ,end.', 'Background: white, black, red, blue, green, yellow, purple, orange. Default -style square dan -bg white.', 'Lampirkan gambar/GIF pada pesan untuk menjadikannya ikon tengah QR. Caption tetap menjadi isi QR.'],
   status: ['Format: ,status atau ,status bot', ',status menampilkan server ringkas. ,status bot menampilkan destination, scheduler, changedmsg, statussave, dan warning nama grup duplikat.'],
   serverinfo: ['Format: ,serverinfo', 'Menampilkan spesifikasi server lengkap: OS, CPU, RAM, disk, network, Node.js, dan proses bot.'],
-  topdf: ['Format: ,topdf [--name "nama"] [--split] [--max-size 1MB | --target-size 2MB]', '--max-size: batas maksimum; --target-size: ukuran tepat, maksimal 100MB.', 'Target tepat dapat menambahkan padding tanpa meningkatkan kualitas. Kompresi PDF dapat mengubah teks menjadi gambar.', 'Nama berspasi wajib dikutip dalam mode flag. Jangan campur flag dengan format lama.', 'Legacy: ,topdf nama max 1MB, ,topdf split nama, dan ,topdf nama,1MB tetap didukung.', 'Kirim/reply media setelah sesi dimulai. Selesai pakai ,end. Batal pakai ,cancel.'],
-  tovideo: ['Kirim/reply gambar, video, atau stiker: ,tovideo [duration=3s] [speed=0.25-4|slow=1-4] [format=mp4|gif] [q=1-100].', 'speed=2 mempercepat 2×; slow=2 memperlambat 2× (video dan audio sumber). Tanpa duration, panjang hasil video menyesuaikan kecepatan; duration=... tetap menentukan panjang hasil.', 'Jika mulai dari stiker, kirim gambar/video template yang sudah menampilkan stiker itu di dalam sesi.', 'Tanpa duration, gambar dibuat 5 detik dan video mengikuti durasi aslinya. Durasi dapat diubah selama sesi.', 'Audio stiker beraudio otomatis jadi musik jika belum ada audio lain.', 'Sesi menerima stiker WhatsApp, audio, atau teks: duration=2m, speed=2, slow=2, sync, mute, unmute, vvol=50%, mvol=50%, q=80, format=gif.', 'Selesai: ,end atau ✅/👍/❤️ pada pesan sesi. Batal: ,cancel atau ❌/👎/❎.', 'Stiker harus terlihat pada sumber agar posisi, ukuran, dan rotasinya bisa dicocokkan. GIF WhatsApp tidak bersuara.'],
+  topdf: ['Format: ,topdf [-name "nama"] [-split] [-max-size 1MB | -target-size 2MB]', '-max-size: batas maksimum; -target-size: ukuran tepat, maksimal 100MB.', 'Target tepat dapat menambahkan padding tanpa meningkatkan kualitas. Kompresi PDF dapat mengubah teks menjadi gambar.', 'Nama berspasi wajib dikutip dalam mode flag. Jangan campur flag dengan format lama.', 'Legacy: ,topdf nama max 1MB, ,topdf split nama, dan ,topdf nama,1MB tetap didukung.', 'Kirim/reply media setelah sesi dimulai. Selesai pakai ,end. Batal pakai ,cancel.'],
+  tovideo: ['Kirim/reply gambar, video, atau stiker: ,tovideo [-duration 3s] [-speed 0.25-4|-slow 1-4] [-format mp4|gif] [-q 1-100].', '-speed 2 mempercepat 2×; -slow 2 memperlambat 2× (video dan audio sumber). Tanpa duration, panjang hasil video menyesuaikan kecepatan; -duration ... tetap menentukan panjang hasil.', 'Potong template video dengan -start 5 dan/atau -end 12.', 'Jika mulai dari stiker, kirim gambar/video template yang sudah menampilkan stiker itu di dalam sesi.', 'Tanpa duration, gambar dibuat 5 detik dan video mengikuti durasi aslinya. Durasi dapat diubah selama sesi.', 'Audio stiker beraudio otomatis jadi musik jika belum ada audio lain.', 'Sesi menerima stiker WhatsApp, audio, atau teks: -duration 2m, -speed 2, -slow 2, -sync, -mute, -unmute, -vvol 50%, -mvol 50%, -q 80, -format gif.', 'Selesai: ,end atau ✅/👍/❤️ pada pesan sesi. Batal: ,cancel atau ❌/👎/❎.', 'Stiker harus terlihat pada sumber agar posisi, ukuran, dan rotasinya bisa dicocokkan. GIF WhatsApp tidak bersuara.'],
   stimpa: [
     'Reply stiker dengan ,stimpa. Edit gambar kanvas yang dikirim bot dan kirim kembali tanpa crop.',
-    'Ganti audio dengan audio/VN/video/stiker beraudio, atau link mp3/sosmed. Waktu mulai opsional, misalnya ,stimpa <link> 1:05.',
-    'Di awal atau selama sesi, pakai fx=chipmunk, fx=deep, fx=earrape, atau fx=off. speed=2 dan slow=2 mengubah tempo animasi dan audio.',
-    'Pakai q=1-99 saat membuka sesi untuk mengatur kualitas gambar dan audio.',
+    'Ganti audio dengan audio/VN/video/stiker beraudio, atau link mp3/sosmed. Potong audio link dengan ,stimpa <link> -start 1:05 -end 1:12.',
+    'Di awal atau selama sesi, pakai -fx chipmunk, -fx deep, -fx earrape, atau -fx off. -speed 2 dan -slow 2 mengubah tempo animasi dan audio.',
+    'Pakai -q 1-99 saat membuka sesi untuk mengatur kualitas gambar dan audio.',
     'Selesaikan dengan ,end atau reaksi ✅/👍/❤️. Batalkan dengan ,cancel.'
   ],
-  dl: ['Format: ,dl <link>', 'Format: ,dl mp3 <link> (audio saja)', 'Alias: ,yt, ,ig, ,tt. Bisa juga reply pesan yang berisi link.', 'Video maks 720p dan 64 MB. Carousel IG/TikTok foto dikirim semua (maks 10). File langsung dihapus dari server setelah terkirim.'],
+  dl: ['Format: ,dl <link> [-mp3] [-start 1:05] [-end 1:12]', 'Pakai -mp3 untuk audio saja.', 'Alias: ,yt, ,ig, ,tt. Bisa juga reply pesan yang berisi link.', 'Video maks 720p dan 64 MB. Carousel IG/TikTok foto dikirim semua (maks 10). File langsung dihapus dari server setelah terkirim.'],
   toimg: ['Format: ,toimg', 'Reply/kirim dokumen PDF, lalu bot mengirim tiap halaman sebagai gambar.'],
   note: ['Format: ,note list', 'Format: ,note add <judul> <teks>', 'Format: ,note get <id|judul>', 'Format: ,note del <id|judul>', 'Format: ,note rename <id|judul> <judul-baru>', 'Legacy: ,note <judul> <teks> dan ,note change tetap didukung.'],
   link: ['Format: ,link list', 'Format: ,link add <nama> <https://link>', 'Format: ,link get <id|nama>', 'Format: ,link del <id|nama>', 'Format: ,link rename <id|nama> <nama-baru>', 'Legacy: ,link <nama> <url> dan ,link change tetap didukung.'],
   save: ['Format: ,save <judul> [teks awal]', 'Format: ,save update <id|"judul lama"> ["judul baru"]', 'Saat update, bot menampilkan 2 isi terakhir dari save lama (jika tersedia). Kirim konten tambahan lalu ,end; isi lama tetap ada dan ID tidak berubah.'],
   load: ['Format: ,load', 'Format: ,load <id|judul>', 'Format: ,load del <id|judul>', 'Format: ,load rename <id|"judul lama"> <judul-baru>', 'Legacy: ,load change tetap didukung.'],
-  remindme: [',remindme <durasi> membuka listening teks/media/VN/lokasi.', 'Format: ,remindme <teks> <durasi>', 'Unit: s = detik, m = menit, h = jam, d = hari.', 'Contoh: ,remindme cek server 1h30m'],
-  task: [',task record <target> every <durasi> count <jumlah>', ',task record <target> every <durasi> forever', 'Tambahkan at <HH:MM> [DD/MM/YYYY] untuk waktu mulai WIB.', 'Pengiriman pertama setelah interval dari ,end; count adalah total kiriman.', 'Task gagal/hasil ambigu dipause; periksa sebelum ,task resume <id>. Resume melanjutkan item belum terkonfirmasi, yang mungkin sudah terkirim.', 'Format: ,task list', 'Format: ,task add <teks> at <HH:MM>', 'Format: ,task add <teks> at <HH:MM> <DD/MM/YYYY>', 'Format: ,task loop <teks> at <HH:MM>', 'Format: ,task repeat <jumlah> <teks> at <HH:MM>', 'Format: ,task record [loop|repeat <jumlah>] <nomor|nama kontak|nama grup> at <HH:MM> [DD/MM/YYYY]', 'Setelah record, kirim pesan bebas/media lalu ,end. ,cancel atau reaction ❌/👎/❎ membatalkan rekaman.', 'Format: ,task pause|stop <id>', 'Format: ,task resume <id>', 'Format: ,task del <id>', 'Legacy: ,ltask true|false|del <id> tetap didukung.'],
+  remindme: [',remindme -duration <durasi> membuka listening teks/media/VN/lokasi.', 'Format: ,remindme <teks> -duration <durasi>', 'Unit: s = detik, m = menit, h = jam, d = hari.', 'Contoh: ,remindme cek server -duration 1h30m'],
+  task: [',task record <target> -every <durasi> -count <jumlah>', ',task record <target> -every <durasi> -forever', 'Tambahkan -at <HH:MM> [-date DD/MM/YYYY] untuk waktu mulai WIB.', 'Pengiriman pertama setelah interval dari ,end; count adalah total kiriman.', 'Task gagal/hasil ambigu dipause; periksa sebelum ,task resume <id>. Resume melanjutkan item belum terkonfirmasi, yang mungkin sudah terkirim.', 'Format: ,task list', 'Format: ,task add <teks> -at <HH:MM>', 'Format: ,task add <teks> -at <HH:MM> -date DD/MM/YYYY', 'Format: ,task loop <teks> -at <HH:MM>', 'Format: ,task repeat <jumlah> <teks> -at <HH:MM>', 'Format: ,task record <target> -at <HH:MM> [-date DD/MM/YYYY] [-count <jumlah> | -forever]', 'Setelah record, kirim pesan bebas/media lalu ,end. ,cancel atau reaction ❌/👎/❎ membatalkan rekaman.', 'Format: ,task pause|stop <id>', 'Format: ,task resume <id>', 'Format: ,task del <id>', 'Legacy: ,ltask true|false|del <id> tetap didukung.'],
   wol: ['Format: ,wol list', 'Format: ,wol add <mac>', 'Format: ,wol wake <id|mac>', 'Format: ,wol del <id|mac>', 'Legacy: ,won, ,won save <mac>, ,won <id|mac>, dan ,won del <id|mac> tetap didukung.'],
-  log: ['Format: ,log [baris]', 'Default 30 baris, maksimal 80 baris.'],
+  log: ['Format: ,log [-lines <baris>]', 'Default 30 baris, maksimal 80 baris.'],
   net: ['Format: ,net', 'Cek IP publik, DNS, HTTP latency, IP lokal, dan estimasi download kecil.'],
   services: ['Format: ,services', 'Menampilkan listener TCP/UDP yang terbuka, klasifikasi web/SSH/Samba/dll, IP lokal, IP NetBird, dan URL Tailscale.'],
   health: ['Format: ,health', 'Status teknis proses, tool, data count, scheduler, dan runtime file.'],
@@ -685,7 +688,7 @@ const HELP_DETAILS = {
     ',statussave list <nomor> atau ,statussave show <nomor> — tampilkan seluruh isi status aktif beserta caption asli di chat ini',
     ',statussave on / off — aktifkan/nonaktifkan auto-save', ',statussave del <nomor|id> — hapus nomor pemantauan',
     ',statussave setup — pilih tujuan grup atau server',
-    'Lanjutan: ,statussave active [kontak] [page=2] untuk daftar metadata; ,statussave dump <id-status>|all <kontak> untuk arsip manual.',
+    'Lanjutan: ,statussave active [kontak] [-page <nomor>] untuk daftar metadata; ,statussave dump <id-status>|all <kontak> untuk arsip manual.',
     'Menampilkan status tidak mengubah tujuan arsip. Hanya status aktif yang diterima bot yang tersedia.'],
   backup: ['Format: ,backup', 'Backup data/ ke satu tujuan aktif. Pilih grup/server dengan ,setup backup.'],
   restore: ['Format: ,restore atau ,restore save', ',restore memulihkan seluruh data/. ,restore save hanya memulihkan koleksi save.', 'Kirim ZIP/semua part, lalu ,end. Pada restore save pilih semua atau beberapa save dengan angka; 0 kembali. Pilih timpa/gabung lalu ,confirm.'],
@@ -705,10 +708,10 @@ const HELP_DETAILS = {
     'Format: ,worker key reset: buat key baru dan keluarkan semua login lama'
   ],
   jadibot: [
-    'Format: ,jadibot atau ,jadibot kode',
+    'Format: ,jadibot atau ,jadibot -kode',
     'Permintaan dikirim ke admin. Setelah disetujui, QR (atau kode tautan) dikirim dan berlaku 60 detik.',
     'Satu nomor hanya bisa menjadi satu worker. Berhenti jadi worker: logout perangkat tertaut di WhatsApp.',
-    'Admin: ,jadibot (QR) atau ,jadibot kode <nomor calon worker> tanpa persetujuan. QR/kode dikirim ke admin untuk diteruskan ke calon worker.'
+    'Admin: ,jadibot (QR) atau ,jadibot -kode <nomor calon worker> tanpa persetujuan. QR/kode dikirim ke admin untuk diteruskan ke calon worker.'
   ],
   test: [
     'Format: ,test (hanya admin lewat ,worker session pada worker dengan service audit)',
@@ -1419,22 +1422,13 @@ async function readArchivedStickerMedia(link) {
 
 async function handleSticker(message, command, context) {
   const jid = message.key.remoteJid;
-  const flag = parseStickerAudioFlag(command.rawArgs);
-  const { settings, rest } = parseStickerEffects(flag.rest, { allowFull: true });
-  if (settings.full && !context.isOwner && !isStickerAdmin(message, context) && !context.canFullSticker) {
-    throw new UserInputError('--full hanya tersedia untuk owner atau admin bot.');
+  const { url, range, audio, options } = parseStickerCommand(command.rawArgs, {
+    defaultAuthor: DEFAULT_STICKER_AUTHOR, defaultTitle: null
+  });
+  if (options.full && !context.isOwner && !isStickerAdmin(message, context) && !context.canFullSticker) {
+    throw new UserInputError('-full (alias --full) hanya tersedia untuk owner atau admin bot.');
   }
-  const url = firstUrl(rest);
-  const { startSec, word } = url ? clipStartFromArgs(rest, url) : { startSec: 0, word: '' };
-  if (settings.full && word) throw new UserInputError('--full memakai sumber dari awal. Hapus waktu mulai.');
-  const options = {
-    ...parseStickerArgs(rest.split(/\s+/).filter((part) => part !== url && part !== word).join(' '), {
-      defaultAuthor: DEFAULT_STICKER_AUTHOR, defaultTitle: null
-    }),
-    ...settings,
-    effect: settings.effect === 'off' ? undefined : settings.effect
-  };
-  const withAudio = flag.audio || Boolean(options.effect);
+  const withAudio = audio || Boolean(options.effect);
   const archived = importantStickerLink(url);
   if (archived && !canUseArchivedSticker(message, context)) {
     throw new UserInputError('Link Important hanya bisa dipakai owner di chat sendiri atau admin bot lewat DM.');
@@ -1448,12 +1442,12 @@ async function handleSticker(message, command, context) {
         if (archived) {
           const audio = await readArchivedStickerMedia(archived);
           try {
-            return await makeStickerFromSource(jid, media, options, { audioSource: { ...audio, startSec } });
+            return await makeStickerFromSource(jid, media, options, { audioSource: { ...audio, ...range } });
           } finally {
             await cleanupFiles([audio.path]);
           }
         }
-        return withStickerLinkAudio(url, { startSec, full: options.full, speed: options.speed }, (audioSource) =>
+        return withStickerLinkAudio(url, { range, full: options.full, speed: options.speed }, (audioSource) =>
           makeStickerFromSource(jid, media, options, { audioSource }));
       });
     }
@@ -1467,7 +1461,7 @@ async function handleSticker(message, command, context) {
             try {
               const source = { ...item, type: item.kind === 'video' ? 'videoMessage' : 'imageMessage' };
               if (item.kind === 'video') source.crop = await detectBlackBars(state.tools, source.path);
-              await makeStickerFromSource(jid, source, options, { withAudio, startSec, optionalAudio: true });
+              await makeStickerFromSource(jid, source, options, { withAudio, range, optionalAudio: true });
               sent++;
             } catch (error) {
               if (!(error instanceof UserInputError) || files.length === 1) throw error;
@@ -1482,27 +1476,26 @@ async function handleSticker(message, command, context) {
     }
     if (!media && isSocialUrl(url)) {
       await withStickerProgress(jid, withAudio ? 'Ambil video dan audio' : 'Ambil video', async () => {
-        const convert = async (clip) => {
+        const convert = async (clip, clipRange = null) => {
           clip.crop = await detectBlackBars(state.tools, clip.path);
-          await makeStickerFromSource(jid, clip, options, { withAudio });
+          await makeStickerFromSource(jid, clip, options, { withAudio, range: clipRange });
         };
         if (options.full) {
           return withSocialDownload(state.tools, url, { sticker: true }, async ({ files }) => {
             const video = files.find((file) => file.kind === 'video');
-            if (!video) throw new UserInputError('Link ini tidak punya video untuk --full.');
+            if (!video) throw new UserInputError('Link ini tidak punya video untuk -full.');
             await convert({ ...video, type: 'videoMessage' });
           });
         }
-        return withSocialClip(state.tools, url, {
-          startSec, seconds: stickerClipSeconds(options.speed)
-        }, convert);
+        return withSocialClip(state.tools, url, stickerSocialSection(range, options.speed), (clip) =>
+          convert(clip, range ? { startSec: 0, endSec: range.endSec === undefined ? undefined : mediaRangeLength(range) } : null));
       });
       return;
     }
     if (!media && archived) media = await readArchivedStickerMedia(archived);
     if (!media && url) media = await downloadUrlMedia(url, 'sticker-url');
     if (!media) throw new UserInputError('Kirim/reply media, atau sertakan link media / TikTok / IG / YouTube.');
-    await makeStickerFromSource(jid, media, options, { withAudio, startSec: url ? startSec : 0 });
+    await makeStickerFromSource(jid, media, options, { withAudio, range });
   } finally {
     await cleanupFiles([media?.path]);
   }
@@ -1510,6 +1503,14 @@ async function handleSticker(message, command, context) {
 
 function stickerClipSeconds(speed = 1) {
   return Math.ceil(STICKER_DURATION_SECONDS * Math.max(1, speed)) + 2;
+}
+
+function stickerSocialSection(range, speed) {
+  return {
+    startSec: range?.startSec ?? 0,
+    seconds: Math.min(stickerClipSeconds(speed), mediaRangeLength(range)),
+    exact: Boolean(range)
+  };
 }
 
 async function withStickerProgress(jid, label, action) {
@@ -1525,7 +1526,7 @@ async function withStickerProgress(jid, label, action) {
 }
 
 async function makeStickerFromSource(jid, media, options, {
-  withAudio = false, audioSource = null, optionalAudio = false, startSec = 0
+  withAudio = false, audioSource = null, optionalAudio = false, range = null
 } = {}) {
   if (!['stickerMessage', 'imageMessage', 'videoMessage'].includes(media.type) &&
       !/^(image|video)\//i.test(media.mimetype || '')) {
@@ -1536,7 +1537,7 @@ async function makeStickerFromSource(jid, media, options, {
   const fromSticker = stickerAudioOf(media);
   const fromVideo = !audioSource && !fromSticker && withAudio && isVideoSourceMedia(media);
   if (withAudio && !audioSource && !fromSticker && !fromVideo && !optionalAudio) {
-    throw new UserInputError('Pakai video atau stiker yang punya audio, atau sertakan link audio dengan ,s -a <link>.');
+    throw new UserInputError('Pakai video atau stiker yang punya audio, atau sertakan link audio dengan ,s -audio <link>.');
   }
 
   let downloadedAudio = null;
@@ -1544,11 +1545,11 @@ async function makeStickerFromSource(jid, media, options, {
   try {
     const animated = await isAnimatedMedia(media);
     let speed = options.speed ?? 1;
-    let audioInput = audioSource || (fromVideo ? { ...media, startSec } : null);
-    if (fromSticker && !audioInput && options.full) {
+    let audioInput = audioSource || (fromVideo ? { ...media, ...range } : null);
+    if (fromSticker && !audioInput && (options.full || range)) {
       downloadedAudio = await downloadStickerAudio(state.sock, media);
       if (!downloadedAudio) throw new UserInputError('Audio stiker tidak bisa diunduh.');
-      audioInput = downloadedAudio;
+      audioInput = { ...downloadedAudio, ...range };
     }
     const audioStream = audioInput && (tools.ffprobe || options.full)
       ? await probeStickerStream(tools, audioInput.path, 'a:0')
@@ -1557,29 +1558,31 @@ async function makeStickerFromSource(jid, media, options, {
       if (!optionalAudio) throw new UserInputError('Media tidak memiliki audio.');
       audioInput = null;
     }
-    if (audioStream?.seconds && audioInput.startSec >= audioStream.seconds) {
-      throw new UserInputError('Waktu mulai melewati durasi audio.');
-    }
+    if (audioInput) mediaRangeLength(audioInput, audioStream?.seconds);
+    if (range && !animated && !audioInput) throw new UserInputError('-start dan -end memerlukan media bergerak atau audio.');
     if (options.full) {
       const visual = animated
         ? await animatedStickerSeconds(media) ?? (await probeStickerStream(tools, media.path, 'v:0'))?.seconds
         : 0;
       if ((animated && !visual) || (audioInput && !audioStream?.seconds)) {
-        throw new UserInputError('Durasi media tidak terbaca untuk --full.');
+        throw new UserInputError('Durasi media tidak terbaca untuk -full.');
       }
       if (!visual && !audioInput && !optionalAudio) {
-        throw new UserInputError('--full perlu media bergerak atau audio.');
+        throw new UserInputError('-full perlu media bergerak atau audio.');
       }
       if (visual || audioStream) speed = fullStickerSpeed(Math.max(visual || 0, audioStream?.seconds || 0));
     }
-    if (startSec && isVideoSourceMedia(media) && tools.ffprobe) {
-      const video = await probeStickerStream(tools, media.path, 'v:0');
-      if (video?.seconds && startSec >= video.seconds) throw new UserInputError('Waktu mulai melewati durasi video.');
+    if (range && animated && range.startSec) {
+      const seconds = await animatedStickerSeconds(media) ??
+        (tools.ffprobe && (await probeStickerStream(tools, media.path, 'v:0'))?.seconds);
+      mediaRangeLength(range, seconds);
     }
     const [stickerResult, audioResult] = await Promise.allSettled([
-      makeSticker(media, { ...options, speed, startSec: isVideoSourceMedia(media) ? startSec : 0, animated, tools }),
+      makeSticker(media, { ...options, speed, ...range, animated, tools }),
       audioInput
-        ? prepareStickerAudio(tools, audioInput.path, { ...options, speed, startSec: audioInput.startSec })
+        ? prepareStickerAudio(tools, audioInput.path, {
+          ...options, speed, startSec: audioInput.startSec, endSec: audioInput.endSec
+        })
         : fromSticker
           ? audioFromMedia(state.sock, tools, media, { ...options, speed })
           : null
@@ -1598,8 +1601,8 @@ function isVideoSourceMedia(media) {
   return media?.type !== 'stickerMessage' && /^video\//i.test(media?.mimetype || '');
 }
 
-async function withStickerLinkAudio(url, { startSec = 0, full = false, speed = 1 } = {}, use) {
-  const useFull = (media) => use({ ...media, startSec });
+async function withStickerLinkAudio(url, { range, full = false, speed = 1 } = {}, use) {
+  const useFull = (media) => use({ ...media, ...range });
   const instagram = instagramPostUrl(url);
   if (instagram) {
     return withInstagramStickerMedia(state.tools, instagram, {}, async (files) => {
@@ -1613,7 +1616,8 @@ async function withStickerLinkAudio(url, { startSec = 0, full = false, speed = 1
     if (full) {
       return withSocialDownload(state.tools, url, { sticker: true, audioOnly: true }, ({ files }) => useFull(files[0]));
     }
-    return withSocialAudio(state.tools, url, { startSec, seconds: stickerClipSeconds(speed) }, use);
+    return withSocialAudio(state.tools, url, stickerSocialSection(range, speed), (media) =>
+      use({ ...media, startSec: 0, endSec: range?.endSec === undefined ? undefined : mediaRangeLength(range) }));
   }
   const media = await downloadUrlMedia(url, 'sticker-url-audio');
   try {
@@ -1675,7 +1679,7 @@ async function maybeCollectQrItem(message, text) {
 
 async function handleSmeme(message, command) {
   const jid = message.key.remoteJid;
-  const smeme = parseSmemeArgs(command.args);
+  const smeme = parseSmemeArgs(command.rawArgs);
   let media = null;
   let audio = null;
   try {
@@ -2229,11 +2233,14 @@ function resolveStatusContact(input) {
 
 async function handleStatusBrowse(message, command) {
   const jid = message.key.remoteJid;
-  const [action, ...args] = command.args;
+  let [action, ...args] = command.args;
   if (action === 'active') {
-    let page = 1;
-    const last = args.at(-1)?.match(/^page=(\d+)$/);
-    if (last) { page = Math.max(1, Number(last[1])); args.pop(); }
+    const { flags, positional } = readCommandFlags(command.rawArgs, {
+      values: ['page'], legacyEquals: ['page'], strict: true
+    });
+    if (flags.page !== undefined && !/^\d+$/.test(flags.page)) throw new UserInputError('Gunakan -page dengan nomor halaman.');
+    let page = Math.max(1, Number(flags.page ?? 1));
+    args = positional.slice(1).map(({ value }) => value);
     const author = args.length ? resolveStatusContact(args.join(' ')) : null;
     const items = state.statusInbox.list(author).sort((a, b) => a.author.localeCompare(b.author) || a.timestamp - b.timestamp);
     let target; try { target = storageTarget('statussave'); } catch {}
@@ -2245,7 +2252,7 @@ async function handleStatusBrowse(message, command) {
       lines.push(`\n#${item.id} • ${state.contactNames.get(item.author) || displayPhoneFromJid(item.author)}`, `${messageTypeName(msg)} • ${formatWib(new Date(item.timestamp).toISOString())}`, target && item.saved.includes(target.key) ? 'Sudah tersimpan' : 'Belum tersimpan');
     }
     if (!items.length) lines.push('Belum ada status aktif yang diterima bot.');
-    lines.push('\n,statussave dump <id-status>', ',statussave dump all <nomor|nama-kontak>', ',statussave active [kontak] page=2');
+    lines.push('\n,statussave dump <id-status>', ',statussave dump all <nomor|nama-kontak>', ',statussave active [kontak] -page 2');
     return sendText(jid, lines.join('\n'));
   }
   storageTarget('statussave');
@@ -2416,25 +2423,26 @@ async function handleTyping(message, command, context) {
 
 async function handleTask(message, command, actorJid = messageActorJid(message)) {
   const jid = message.key.remoteJid;
-  const action = (command.args[0] || 'list').toLowerCase();
-  if (!command.args.length || action === 'list') {
+  const args = taskCommandArgs(command.rawArgs, command.args);
+  const action = (args[0] || 'list').toLowerCase();
+  if (!args.length || action === 'list') {
     await sendTaskList(jid, actorJid);
     return;
   }
   if (isTaskStateAction(action)) {
-    await handleTaskStateChange(jid, actorJid, action, command.args[1], ',task pause|resume|del <id>');
+    await handleTaskStateChange(jid, actorJid, action, args[1], ',task pause|resume|del <id>');
     return;
   }
   if (action === 'record') {
     assertNoActiveSession(jid);
-    const schedule = parseTaskRecordingArgs(command.args);
+    const schedule = parseTaskRecordingArgs(args);
     const target = resolveDestinationInput(schedule.targetInput, actorJid);
     const session = state.taskRecorder.start(jid, schedule, actorJid, target);
     const sent = await sendText(jid, botText(`Mulai rekam task ke ${session.schedule.targetName}. Kirim teks, gambar, video, dokumen, audio, sticker, lokasi, kontak, poll, atau event. Selesai: ,end atau reaction ✅/👍/❤️. Batal: ,cancel atau reaction ❌/👎/❎.`));
     registerSessionPrompt(sent.key, jid, actorJid);
     return;
   }
-  const task = await createTask(state.sock, message, command.args);
+  const task = await createTask(state.sock, message, args);
   await sendText(jid, botText(`Task #${task.id} dibuat.\nBerikutnya: ${formatWib(task.nextRunAt)}`));
 }
 
@@ -2510,24 +2518,46 @@ async function handleTopdf(message, command, actorJid) {
   registerSessionPrompt(sent.key, jid, actorJid);
 }
 
-// ,dl [mp3] <link>: TikTok / Instagram / YouTube / ... -> video or photos (or audio) in the chat.
+// ,dl [-mp3] <link>: TikTok / Instagram / YouTube / ... -> video or photos (or audio) in the chat.
 // The download folder is removed right after sending.
 async function handleSocialDownload(message, command) {
   const jid = message.key.remoteJid;
   const quoted = extractQuotedMessage(message);
-  const url = firstUrl(command.rawArgs) || firstUrl(quoted ? getMessageText(quoted) : '');
-  if (!url) throw new UserInputError(`Kirim link-nya: ${cmd(`${COMMAND_PREFIX}${command.name} <link>`)} atau ${cmd(`${COMMAND_PREFIX}${command.name} mp3 <link>`)} untuk audio saja. Bisa juga reply pesan yang berisi link.`);
-  const audioOnly = /(^|\s)(mp3|audio|-a)(\s|$)/i.test(String(command.rawArgs).replace(url, ' '));
+  const { flags, rest } = readCommandFlags(command.rawArgs, {
+    values: ['start', 'end'], switches: ['mp3'], aliases: { mp3: 'mp3', audio: 'mp3', '-audio': 'mp3', '-a': 'mp3' }, strict: true
+  });
+  const range = parseMediaRange(flags);
+  const url = firstUrl(rest) || firstUrl(quoted ? getMessageText(quoted) : '');
+  if (!url) throw new UserInputError(`Kirim link-nya: ${cmd(`${COMMAND_PREFIX}${command.name} <link>`)} atau ${cmd(`${COMMAND_PREFIX}${command.name} -mp3 <link>`)} untuk audio saja. Bisa juga reply pesan yang berisi link.`);
+  const audioOnly = Boolean(flags.mp3);
   const progress = await sendText(jid, `⏳ *Mengunduh${audioOnly ? ' audio' : ''}…*\n${replyHint(new URL(url).hostname.replace(/^www\./, ''))}`);
   await withSocialDownload(state.tools, url, { audioOnly }, async ({ title, uploader, files }) => {
     const caption = [title ? `*${title.slice(0, 200)}*` : '', uploader ? replyHint(uploader) : ''].filter(Boolean).join('\n');
-    for (const [index, file] of files.entries()) {
-      const text = index === 0 ? caption : '';
-      if (file.kind === 'video') await sendBotMessage(jid, { video: { url: file.path }, mimetype: 'video/mp4', caption: text });
-      else if (file.kind === 'image') await sendBotMessage(jid, { image: { url: file.path }, caption: text });
-      else await sendBotMessage(jid, { audio: { url: file.path }, mimetype: file.mimetype === 'audio/mpeg' ? 'audio/mpeg' : 'audio/mp4' });
+    let sent = 0;
+    let skipped = 0;
+    const errors = [];
+    for (const file of files) {
+      if (range && file.kind === 'image') { skipped++; continue; }
+      const text = sent === 0 ? caption : '';
+      try {
+        await withTrimmedMedia(state.tools, file, range, async (output) => {
+          if (range && (await fs.stat(output.path)).size > SOCIAL_DOWNLOAD_MAX_BYTES) {
+            throw new UserInputError('Hasil potong terlalu besar untuk dikirim (maks 64 MB).');
+          }
+          if (output.kind === 'video') await sendBotMessage(jid, { video: { url: output.path }, mimetype: 'video/mp4', caption: text });
+          else if (output.kind === 'image') await sendBotMessage(jid, { image: { url: output.path }, caption: text });
+          else await sendBotMessage(jid, { audio: { url: output.path }, mimetype: output.mimetype === 'audio/mpeg' ? 'audio/mpeg' : 'audio/mp4' });
+        });
+        sent++;
+      } catch (error) {
+        if (!(error instanceof UserInputError) || files.length === 1) throw error;
+        errors.push(error.message);
+      }
     }
-    await editText(jid, progress.key, `✅ *Terkirim* · ${files.length} file`).catch(() => {});
+    if (!sent) throw new UserInputError(errors[0] || 'Pemotongan memerlukan video atau audio.');
+    const notes = [...new Set(errors)];
+    if (skipped) notes.unshift(`${skipped} foto dilewati karena pemotongan memerlukan media berdurasi.`);
+    await editText(jid, progress.key, [`✅ *Terkirim* · ${sent} file`, ...notes].join('\n')).catch(() => {});
   }).catch(async (error) => {
     await editText(jid, progress.key, userErrorText(error.message)).catch(() => {});
     if (!(error instanceof UserInputError)) throw error;
@@ -2538,11 +2568,11 @@ async function stageStimpaAudio(media) {
   const startSec = media.startSec || 0;
   const stream = await probeStickerStream(state.tools, media.path, 'a:0');
   if (!stream) throw new UserInputError('Media tidak memiliki audio.');
-  if (stream.seconds && startSec >= stream.seconds) throw new UserInputError('Waktu mulai melewati durasi audio.');
+  const duration = mediaRangeLength({ ...media, startSec }, stream.seconds);
   const file = makeTempPath('stimpa-audio', path.extname(media.path));
   try {
     await fs.copyFile(media.path, file);
-    return { path: file, startSec, seconds: stream.seconds ? stream.seconds - startSec : null };
+    return { path: file, startSec, endSec: media.endSec, seconds: Number.isFinite(duration) ? duration : null };
   } catch (error) {
     await cleanupFiles([file]);
     throw error;
@@ -2561,17 +2591,33 @@ async function stageStimpaStickerAudio(media) {
   }
 }
 
-function stageStimpaLinkAudio(url, startSec) {
-  // The user can speed the sound up later in the session.
-  return withStickerLinkAudio(url, { startSec, speed: 4 }, stageStimpaAudio);
+function parseStimpaOptions(text, { initial = false } = {}) {
+  const values = ['fx', 'speed', 'slow'];
+  const { flags, rest, positional } = readCommandFlags(text, {
+    values: [...values, 'start', 'end', ...(initial ? ['q'] : [])],
+    legacyEquals: [...values, ...(initial ? ['q'] : [])]
+  });
+  const url = firstUrl(rest);
+  const legacyStart = url && positional.some((token) => !token.quoted && token.value !== url && parseStartTime(token.value) > 0)
+    ? startTimeFromArgs(positional.filter((token) => !token.quoted).map(({ value }) => value).join(' '), url)
+    : undefined;
+  const range = parseMediaRange(flags, legacyStart);
+  if (range && !url) throw new UserInputError('-start dan -end di ,stimpa memerlukan link audio.');
+  return {
+    settings: stickerEffectSettings(flags), rest, url, range,
+    quality: flags.q === undefined ? 100 : parseQualityValue(flags.q)
+  };
+}
+
+function stageStimpaLinkAudio(url, range) {
+  // Download enough audio for a later speed adjustment.
+  return withStickerLinkAudio(url, { range, speed: 4 }, stageStimpaAudio);
 }
 
 async function handleStimpa(message, command, actorJid) {
   const jid = message.key.remoteJid;
   assertNoActiveSession(jid);
-  const { quality, rest: stimpaArgs } = extractQualityArg(command?.rawArgs);
-  const { settings, rest } = parseStickerEffects(stimpaArgs);
-  const audioUrl = firstUrl(rest);
+  const { quality, settings, url: audioUrl, range } = parseStimpaOptions(command?.rawArgs, { initial: true });
   const media = await downloadQuotedOrOwnMedia(state.sock, message, 'stimpa-source');
   if (!media) throw new UserInputError('Reply stiker dengan ,stimpa.');
   try {
@@ -2580,7 +2626,7 @@ async function handleStimpa(message, command, actorJid) {
     state.stimpaSessions.setEffects(jid, settings);
     if (audioUrl) await sendText(jid, `⏳ Ambil audio dari link${isSocialUrl(audioUrl) ? ' sosmed' : ''}…`);
     const audio = audioUrl
-      ? await stageStimpaLinkAudio(audioUrl, startTimeFromArgs(rest, audioUrl))
+      ? await stageStimpaLinkAudio(audioUrl, range)
       : await stageStimpaStickerAudio(media).catch(async (error) => {
         await logger.warn('Sticker audio unavailable', { error: error.message });
         return null;
@@ -2604,18 +2650,18 @@ async function collectStimpaItem(message) {
   let source = null;
   try {
     const text = getMessageText(message);
-    const { settings, rest } = parseStickerEffects(text);
+    const { settings, rest, url: audioUrl, range } = parseStimpaOptions(text);
     const hasSettings = Object.keys(settings).length > 0;
     if (!found && hasSettings && !rest) {
       updated = state.stimpaSessions.setEffects(jid, settings);
     } else {
       const quoted = found ? null : quotedMediaNode(message);
       const sticker = found?.type === 'stickerMessage' ? found : quoted?.type === 'stickerMessage' ? quoted : null;
-      const url = found ? null : firstUrl(rest);
+      const url = found ? null : audioUrl;
       let audio = null;
       if (url) {
         if (isSocialUrl(url)) await sendText(jid, '⏳ Ambil audio dari link sosmed…');
-        audio = await stageStimpaLinkAudio(url, startTimeFromArgs(rest, url));
+        audio = await stageStimpaLinkAudio(url, range);
       } else if (sticker) {
         const media = { type: 'stickerMessage', node: { ...sticker.node }, sourceMessage: sticker.message };
         audio = await stageStimpaStickerAudio(media);
@@ -2653,9 +2699,9 @@ function formatStimpaSession(session) {
     `• Gambar: ${session.edits.length ? `${session.edits.length} diterima` : 'kirim hasil edit kanvas (tanpa crop)'}`,
     `• Audio: ${audio}`,
     ...(effect && effect !== 'off' ? [`• Efek audio: ${effect}`] : []),
-    ...(speed !== 1 ? [`• Kecepatan: ${speed < 1 ? `slow=${1 / speed}` : `speed=${speed}`}`] : []),
-    replyHint('Ganti audio: kirim audio/VN/video, stiker beraudio, link mp3, atau link TikTok/IG/YouTube (+ waktu mulai, mis. 1:05). Boleh audio saja tanpa edit gambar.'),
-    replyHint('Ketik fx=chipmunk, fx=deep, fx=earrape, fx=off, speed=2, atau slow=2.'),
+    ...(speed !== 1 ? [`• Kecepatan: ${speed < 1 ? `-slow ${1 / speed}` : `-speed ${speed}`}`] : []),
+    replyHint('Ganti audio: kirim audio/VN/video, stiker beraudio, link mp3, atau link TikTok/IG/YouTube (mis. -start 1:05 -end 1:12). Boleh audio saja tanpa edit gambar.'),
+    replyHint('Ketik -fx chipmunk, -fx deep, -fx earrape, -fx off, -speed 2, atau -slow 2.'),
     '',
     `✅ Buat ${session.animated ? 'stiker bergerak' : 'stiker'}: ${cmd(',end')} atau ✅/👍/❤️`,
     `✖️ Batal: ${cmd(',cancel')} atau ❌/👎/❎`
@@ -2668,7 +2714,7 @@ async function finishStimpaByJid(jid, actorJid) {
   if (session.busy) return true;
   const { effect, speed = 1 } = session.effects;
   if (effect && effect !== 'off' && !session.audio) {
-    await sendText(jid, userErrorText('Tambahkan audio untuk memakai efek, atau ketik fx=off.'));
+    await sendText(jid, userErrorText('Tambahkan audio untuk memakai efek, atau ketik -fx off.'));
     return true;
   }
   if (!state.stimpaSessions.hasChanges(session)) {
@@ -2688,7 +2734,7 @@ async function finishStimpaByJid(jid, actorJid) {
     }, async (sticker, audio, { isAnimated = true } = {}) => {
       const quality = session.quality ?? 100;
       const finalAudio = audio ? await prepareStickerAudio(state.tools, audio.path, {
-        quality, effect: effect === 'off' ? undefined : effect, speed, startSec: audio.startSec
+        quality, effect: effect === 'off' ? undefined : effect, speed, startSec: audio.startSec, endSec: audio.endSec
       }) : null;
       try {
         await sendStickerResult(jid, await crushStickerBuffer(sticker, quality, { speed }), { isAnimated, audio: finalAudio, strict: true });
@@ -2743,11 +2789,11 @@ function formatToVideoSession(session) {
   return [
     `🎬 *Sesi video* · ${options.format.toUpperCase()}`,
     `• Sumber: ${videoMediaKind(session.source) || 'kirim gambar/video template'}`,
-    `• Durasi: ${duration} · speed ${options.speed || 1}× · q=${options.quality}`,
+    `• Durasi: ${duration} · speed ${options.speed || 1}× · kualitas ${options.quality}`,
     `• Stiker: ${session.stickers.length} · Musik: ${session.music ? (session.musicFromSticker ? 'dari stiker' : 'ada') : 'belum ada'}`,
     !session.source ? replyHint('Template harus sudah menampilkan stiker di posisi tujuan.') : null,
     options.format === 'gif' && session.music ? replyHint('GIF WhatsApp tidak bersuara, musik diabaikan.') : null,
-    replyHint('Opsi: duration=2m, speed=2, slow=2, sync, mute, vvol=50%, mvol=50%, q=80, format=gif'),
+    replyHint('Opsi: -start 5, -end 12, -duration 2m, -speed 2, -slow 2, -sync, -mute, -unmute, -vvol 50%, -mvol 50%, -q 80, -format gif'),
     '',
     SESSION_FOOTER
   ].filter(Boolean).join('\n');
@@ -3391,10 +3437,12 @@ async function maybeCollectPdfItem(message, text) {
 }
 
 async function handleReminder(message, command) {
-  if (command.args.length === 1) {
+  const { flags, positional } = readCommandFlags(command.rawArgs, { values: ['duration'] });
+  const args = flags.duration === undefined ? command.args : [...positional.map(({ value }) => value), flags.duration];
+  if (args.length === 1) {
     const jid = message.key.remoteJid;
     assertNoActiveSession(jid);
-    const intervalMs = parseDurationMs(command.args[0]);
+    const intervalMs = parseDurationMs(args[0]);
     const actorJid = messageActorJid(message);
     const target = resolveDestinationInput(PRIMARY_TARGET_NAME, actorJid);
     state.taskRecorder.start(jid, { targetInput: PRIMARY_TARGET_NAME, intervalMs, count: 1, loop: false }, actorJid, target);
@@ -3402,7 +3450,7 @@ async function handleReminder(message, command) {
     registerSessionPrompt(sent.key, jid, actorJid);
     return;
   }
-  const reminder = await createReminder(command.args);
+  const reminder = await createReminder(args);
   await sendText(message.key.remoteJid, botText(`Reminder #${reminder.id} dibuat. Terkirim dalam ${formatCountdown(new Date(reminder.dueAt).getTime() - Date.now())} ke ${PRIMARY_TARGET_NAME}.`));
 }
 
@@ -3420,7 +3468,11 @@ async function handleBackup(jid) {
 }
 
 async function handleLog(jid, command) {
-  const lines = Number(command.args[0] || 30);
+  const { flags, positional } = readCommandFlags(command.rawArgs, { values: ['lines'], strict: true });
+  if (flags.lines !== undefined && (positional.length || !/^[1-9]\d*$/.test(flags.lines))) {
+    throw new UserInputError('Format: ,log -lines <jumlah baris>.');
+  }
+  const lines = Number(flags.lines ?? (command.args[0] || 30));
   const limit = Number.isInteger(lines) && lines > 0 ? Math.min(lines, 80) : 30;
   const entries = await fs.readdir(LOG_DIR).catch(() => []);
   const files = entries
@@ -4173,7 +4225,7 @@ async function onMessageUpsert(event) {
       rememberSoundSticker(message);
       if (!message.message?.protocolMessage) await maybeMirrorChangedMessage(message);
       const archiveDm = command?.name === 's' && canUseArchivedSticker(message, context)
-        && importantStickerLink(firstUrl(command.rawArgs));
+        && importantStickerLink(parseStickerCommand(command.rawArgs).url);
       if (context.isOwner && adminWorkerSession && !archiveDm && await handleAdminSessionMessage(message, text, command)) continue;
 
       const sessionActive = activeSessionType(jid);
@@ -4613,6 +4665,11 @@ async function safeSendText(jid, text) {
 
 async function handleJadibot(message, command, context) {
   const jid = message.key.remoteJid;
+  const { flags, positional } = readCommandFlags(command.rawArgs, { switches: ['kode'], aliases: { '-code': 'kode' }, strict: true });
+  if (flags.kode) {
+    if (['code', 'kode'].includes(positional[0]?.value.toLowerCase())) throw new UserInputError('Opsi -kode hanya boleh ditulis satu kali.');
+    command = { ...command, args: ['kode', ...positional.map(({ value }) => value)] };
+  }
   const firstArg = (command.args[0] || '').toLowerCase();
   const mode = ['kode', 'code'].includes(firstArg) ? 'code' : 'qr';
   if (context.isOwner) {
@@ -4661,7 +4718,7 @@ async function handleAdminJadibot(message, command, mode) {
   let phoneJid = null;
   if (mode === 'code') {
     const phoneInput = command.args.slice(1).join(' ').trim();
-    if (!phoneInput) throw new UserInputError('Format: ,jadibot kode <nomor calon worker>');
+    if (!phoneInput) throw new UserInputError(`Format: ${cmd(',jadibot -kode <nomor calon worker>')}`);
     phoneJid = normalizePhoneToWhatsAppJid(phoneInput);
     if (isOwnerAccountJid(phoneJid)) throw new UserInputError('Nomor admin utama tidak bisa menjadi worker.');
     const existing = state.workerStore.findByPhone(phoneJid);
@@ -4861,8 +4918,8 @@ async function sendPairingImage(pairing, qr) {
   if (!pairing.hintSent) {
     pairing.hintSent = true;
     await sendText(pairing.dmJid, pairing.request.byAdmin
-      ? 'Calon worker tidak bisa scan QR? Ketik *,jadibot kode <nomor calon worker>*, lalu kirim kodenya ke calon worker untuk dimasukkan di WhatsApp > Perangkat tertaut > Tautkan dengan nomor telepon.'
-      : 'Tidak bisa scan QR (misalnya hanya punya satu HP)? Bisa login pakai kode: ketik *,jadibot kode*, nanti kodenya dikirim dan tinggal disalin untuk login.');
+      ? 'Calon worker tidak bisa scan QR? Ketik *,jadibot -kode <nomor calon worker>*, lalu kirim kodenya ke calon worker untuk dimasukkan di WhatsApp > Perangkat tertaut > Tautkan dengan nomor telepon.'
+      : 'Tidak bisa scan QR (misalnya hanya punya satu HP)? Bisa login pakai kode: ketik *,jadibot -kode*, nanti kodenya dikirim dan tinggal disalin untuk login.');
   }
 }
 
@@ -4876,7 +4933,7 @@ async function expireJadibotPairing(pairing) {
   }
   await logger.warn('Pairing expired', { requester: pairing.request.requesterJid, mode: pairing.request.mode, delivered: Boolean(pairing.deliveredAt), registered: pairing.connection.isRegistered() });
   const byAdmin = Boolean(pairing.request.byAdmin);
-  const hint = pairing.request.mode === 'qr' ? ` Jika QR tidak bisa discan, coba ,jadibot kode${byAdmin ? ' <nomor>' : ''}.` : '';
+  const hint = pairing.request.mode === 'qr' ? ` Jika QR tidak bisa discan, coba ,jadibot -kode${byAdmin ? ' <nomor>' : ''}.` : '';
   const approvalNote = byAdmin ? '' : ' (tanpa persetujuan ulang selama 10 menit)';
   await failJadibotPairing(pairing, `QR/kode kedaluwarsa. Ketik ,jadibot lagi untuk mendapatkan yang baru${approvalNote}.${hint}`, pairing.deliveredAt ? pairing.dmJid : pairing.request.chatJid);
 }

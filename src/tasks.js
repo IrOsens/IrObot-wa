@@ -1,3 +1,4 @@
+import { readCommandFlags } from './commandFlags.js';
 import { UserInputError } from './errors.js';
 import { atomicJson } from './storage.js';
 import { parseDurationMs } from './reminders.js';
@@ -21,11 +22,11 @@ const FULL_DATE = /^\d{1,2}\/\d{1,2}\/\d{4}$/;
 const TASK_FORMAT = [
   'Format task:',
   ',task list',
-  ',task add <teks> at <HH:MM>',
-  ',task add <teks> at <HH:MM> <DD/MM/YYYY>',
-  ',task loop <teks> at <HH:MM>',
-  ',task repeat <jumlah> <teks> at <HH:MM>',
-  ',task record [loop|repeat <jumlah>] <nomor|nama kontak|nama grup> at <HH:MM> [DD/MM/YYYY]',
+  ',task add <teks> -at <HH:MM>',
+  ',task add <teks> -at <HH:MM> -date DD/MM/YYYY',
+  ',task loop <teks> -at <HH:MM>',
+  ',task repeat <jumlah> <teks> -at <HH:MM>',
+  ',task record <target> -at <HH:MM> [-date DD/MM/YYYY] [-count <jumlah> | -forever]',
   ',task pause|stop <id>',
   ',task resume <id>',
   ',task del <id>'
@@ -133,6 +134,33 @@ export function formatWib(iso) {
   return `${date} ${time} WIB`;
 }
 
+export function taskCommandArgs(raw, legacyArgs) {
+  const { flags, positional } = readCommandFlags(raw, {
+    values: ['at', 'date', 'every', 'count'], switches: ['forever']
+  });
+  if (!Object.keys(flags).length) return legacyArgs;
+  const args = positional.map(({ value }) => value);
+  const action = args[0]?.toLowerCase();
+  if (!['add', 'loop', 'repeat', 'record'].includes(action)) throw new UserInputError(TASK_FORMAT);
+  if (flags.date && !flags.at) throw new UserInputError('-date memerlukan -at.');
+  if (flags.count && flags.forever) throw new UserInputError('Pilih -count atau -forever.');
+  if (action !== 'record' && (flags.every || flags.count || flags.forever)) {
+    throw new UserInputError('-every, -count, dan -forever dipakai pada ,task record.');
+  }
+  const firstText = action === 'repeat' ? 2 : 1;
+  const body = args.slice(firstText).join(' ');
+  if (!body) throw new UserInputError(TASK_FORMAT);
+  args.splice(firstText, args.length - firstText, body);
+  if (flags.every) {
+    if (!flags.count && !flags.forever) throw new UserInputError('-every memerlukan -count atau -forever.');
+    args.push('every', flags.every, ...(flags.forever ? ['forever'] : ['count', flags.count]));
+  } else if (flags.count || flags.forever) {
+    args.splice(1, 0, ...(flags.forever ? ['loop'] : ['repeat', flags.count]));
+  }
+  if (flags.at) args.push('at', flags.at, ...(flags.date ? [flags.date] : []));
+  return args;
+}
+
 export function parseTaskArgs(args) {
   const first = String(args[0] || '').toLowerCase();
   if (['add', 'loop', 'repeat'].includes(first)) return parseNaturalTaskArgs(args);
@@ -144,7 +172,7 @@ export function parseTaskRecordingArgs(args) {
   if (String(values.shift() || '').toLowerCase() !== 'record') {
     throw new UserInputError('Format rekam task: ,task record [loop|repeat <jumlah>] <nomor> at <HH:MM> [DD/MM/YYYY]');
   }
-  const everyIndex = values.findIndex((value) => value.toLowerCase() === 'every');
+  const everyIndex = values.findIndex((value, index) => index > 0 && value.toLowerCase() === 'every');
   if (everyIndex >= 1) {
     const targetInput = values.slice(0, everyIndex).join(' ');
     const rest = values.slice(everyIndex + 1);
@@ -176,7 +204,7 @@ export function parseTaskRecordingArgs(args) {
       throw new UserInputError('Format rekam task: ,task record repeat <jumlah> <nomor> at <HH:MM> [DD/MM/YYYY]');
     }
   }
-  const atIndex = values.findIndex((value) => String(value).toLowerCase() === 'at');
+  const atIndex = values.findIndex((value, index) => index > 0 && String(value).toLowerCase() === 'at');
   if (atIndex < 1) {
     throw new UserInputError('Format rekam task: ,task record [loop|repeat <jumlah>] <nomor|nama kontak|nama grup> at <HH:MM> [DD/MM/YYYY]');
   }
@@ -201,7 +229,7 @@ function parseNaturalTaskArgs(args) {
     startIndex = 2;
   }
 
-  const atIndex = args.findIndex((arg, index) => index >= startIndex && String(arg).toLowerCase() === 'at');
+  const atIndex = args.findIndex((arg, index) => index > startIndex && String(arg).toLowerCase() === 'at');
   if (atIndex < 0) throw new UserInputError(TASK_FORMAT);
 
   const text = args.slice(startIndex, atIndex).join(' ').trim();

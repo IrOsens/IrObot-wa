@@ -241,10 +241,10 @@ test('jadibot request notifies the owner and can be rejected by replying to the 
     assert.match(sent.at(-1).content.text, /baru saja ditolak/);
 
     await send({ remoteJid: ownerJid, fromMe: true }, { conversation: ',jadibot kode' });
-    assert.match(sent.at(-1).content.text, /Format: `,jadibot kode <nomor calon worker>`/);
+    assert.match(sent.at(-1).content.text, /Format: `,jadibot -kode <nomor calon worker>`/);
 
     await state.workerStore.create({ phoneJid: workerPhone, name: 'Tako' });
-    await send({ remoteJid: ownerJid, fromMe: true }, { conversation: ',jadibot kode 08111111111' });
+    await send({ remoteJid: ownerJid, fromMe: true }, { conversation: ',jadibot -kode 08111111111' });
     assert.match(sent.at(-1).content.text, /sudah terhubung sebagai worker #1/);
 
     await send({ remoteJid: ownerJid, fromMe: true }, { conversation: ',jadibot kode 08999999999' });

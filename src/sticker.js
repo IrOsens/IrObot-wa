@@ -1,3 +1,6 @@
+import { parseMediaRange } from './mediaRange.js';
+import { clipStartFromArgs } from './socialAudio.js';
+import { readCommandFlags } from './commandFlags.js';
 import { UserInputError } from './errors.js';
 import fs from 'node:fs/promises';
 import { createRequire } from 'node:module';
@@ -8,7 +11,7 @@ import sharp from 'sharp';
 import webp from 'node-webpmux';
 import { DEFAULT_STICKER_AUTHOR, DEFAULT_STICKER_TITLE, TEMP_DIR, makeTempPath } from './config.js';
 import { cleanupFiles, isLikelyAnimated } from './media.js';
-import { STICKER_DURATION_SECONDS } from './stickerEffects.js';
+import { STICKER_DURATION_SECONDS, stickerEffectSettings } from './stickerEffects.js';
 import { runTool } from './tools.js';
 
 const require = createRequire(import.meta.url);
@@ -74,10 +77,10 @@ export async function applyStickerMetadata(input, {
   return image.save(null);
 }
 
-export async function makeSticker(media, { author, title, tools, quality = 100, animated, speed = 1, full = false, startSec = 0 }) {
+export async function makeSticker(media, { author, title, tools, quality = 100, animated, speed = 1, full = false, startSec = 0, endSec }) {
   animated ??= await isAnimatedMedia(media);
   const metadata = { author, title };
-  if (media.type === 'stickerMessage' && isWebpMedia(media) && quality === 100 && speed === 1 && !startSec) {
+  if (media.type === 'stickerMessage' && isWebpMedia(media) && quality === 100 && speed === 1 && !startSec && endSec === undefined) {
     const image = new webp.Image();
     await image.load(media.path);
     const duration = image.frames?.reduce((ms, frame) => ms + normalizeFrameDelay(frame.delay), 0) || 0;
@@ -98,7 +101,8 @@ export async function makeSticker(media, { author, title, tools, quality = 100, 
       temp.push(rawSticker);
       if (animated) await renderAnimatedStickerWebp(media, rawSticker, tools, {
         ...preset, speed, startSec,
-        durationSeconds: full || speed !== 1 ? STICKER_DURATION_SECONDS : preset.durationSeconds
+        durationSeconds: Math.min(full || speed !== 1 || startSec || endSec !== undefined ? STICKER_DURATION_SECONDS : preset.durationSeconds,
+          endSec === undefined ? Infinity : (endSec - startSec) / speed)
       });
       else await renderStaticStickerWebp(media, rawSticker, preset);
 
@@ -113,7 +117,7 @@ export async function makeSticker(media, { author, title, tools, quality = 100, 
   }
 
   if (Number.isFinite(smallestOversize)) {
-    if (full) throw new UserInputError('Stiker durasi penuh masih terlalu besar untuk WhatsApp. Coba q=50 atau sumber yang lebih kecil.');
+    if (full) throw new UserInputError('Stiker durasi penuh masih terlalu besar untuk WhatsApp. Coba -q 50 atau sumber yang lebih kecil.');
     throw new Error(`Sticker hasil konversi masih terlalu besar (${formatStickerBytes(smallestOversize)}). Coba URL/media yang lebih pendek atau lebih kecil.`);
   }
   throw lastError || new Error('Sticker gagal dibuat.');
@@ -248,6 +252,7 @@ async function renderAnimatedStickerWebp(media, outPath, tools, preset) {
       stickerQuality: preset.stickerQuality,
       maxDurationMs: preset.durationSeconds * 1000,
       speed: preset.speed,
+      startMs: Math.round((preset.startSec ?? 0) * 1000),
       fps: preset.fps
     });
     return;
@@ -411,7 +416,7 @@ function stickerPresets(animated, requestedQuality) {
   return presets;
 }
 
-export const STICKER_QUALITY_RANGE = 'q=1-99 (99 paling bagus, 1 paling jelek)';
+export const STICKER_QUALITY_RANGE = '-q 1-99 (q=1-99, 99 paling bagus, 1 paling jelek)';
 
 // q=1-99 lowers the bitrate (compression), never the resolution; 100 is the untouched default.
 export function normalizeStickerQuality(value) {
@@ -428,18 +433,18 @@ export function parseQualityValue(value) {
   const text = String(value ?? '');
   const quality = Number(text);
   if (!/^(?:\d+(?:\.\d+)?|\.\d+)$/.test(text) || quality < 1 || quality > 99) {
-    throw new UserInputError(`Kualitas sticker harus ${STICKER_QUALITY_RANGE}, mis. q=50 atau q=1.`);
+    throw new UserInputError(`Kualitas sticker harus ${STICKER_QUALITY_RANGE}, mis. -q 50 atau -q 1.`);
   }
   return quality;
 }
 
 // Pulls one "q=<1-99>" out of free text; quality is 100 (untouched) when absent.
 export function extractQualityArg(input) {
-  const raw = String(input || '');
-  const tokens = raw.match(/(?:^|\s)q=\S*(?=\s|$)/gi) || [];
-  if (tokens.length > 1) throw new UserInputError('Parameter kualitas sticker hanya boleh satu kali.');
-  const quality = tokens.length ? parseQualityValue(tokens[0].trim().slice(2)) : 100;
-  return { quality, rest: raw.replace(/(?:^|\s)q=\S*(?=\s|$)/gi, ' ').replace(/[ \t]+/g, ' ').trim() };
+  const { flags, positional } = readCommandFlags(input, { values: ['q'], legacyEquals: ['q'] });
+  return {
+    quality: flags.q === undefined ? 100 : parseQualityValue(flags.q),
+    rest: positional.map(({ raw }) => raw).join(' ')
+  };
 }
 
 // Applies q (1-99) to a finished sticker (static or animated), keeping its pack EXIF.
@@ -480,7 +485,7 @@ export async function crushStickerBuffer(buffer, quality, { speed = 1 } = {}) {
       if (result.length <= STICKER_MAX_BYTES) return result;
       if (!smallest || result.length < smallest.length) smallest = result;
     }
-    if (speed !== 1 && source.hasAnim) throw new UserInputError('Stiker dengan kecepatan ini masih terlalu besar. Coba q=50 atau kecepatan lain.');
+    if (speed !== 1 && source.hasAnim) throw new UserInputError('Stiker dengan kecepatan ini masih terlalu besar. Coba -q 50 atau kecepatan lain.');
     return smallest.length < buffer.length ? smallest : buffer;
   } finally {
     await cleanupFiles([input, output]);
@@ -516,38 +521,40 @@ function smemePositionOf(word, { bare }) {
   return bare ? SMEME_POSITION_FLAGS.get(value) || null : null;
 }
 
-const SMEME_FORMAT = 'Format: ,smeme -up <teks> -bottom <teks> [q=1-99]\nAtau: ,smeme up <teks> / ,smeme down <teks>';
+const SMEME_FORMAT = 'Format: ,smeme -up <teks> -bottom <teks> [-q 1-99]\nAtau: ,smeme up <teks> / ,smeme down <teks>';
 
 // ,smeme -up <atas> -bottom <bawah> [q]; the legacy "up <text>" / "down <text>" form still works.
 export function parseSmemeArgs(args) {
-  const words = (Array.isArray(args) ? args : String(args || '').split(/\s+/)).filter(Boolean);
-  const texts = { top: [], bottom: [] };
-  let quality = 100;
-  const qualityIndex = words.findIndex((word) => /^q=/i.test(word));
-  if (qualityIndex >= 0) quality = parseQualityValue(words.splice(qualityIndex, 1)[0].slice(2));
-  else if (words.length > 1 && /^(?:\d+(?:\.\d+)?|\.\d+)$/.test(words.at(-1))) quality = parseQualityValue(words.pop());
+  const raw = Array.isArray(args) ? args.map((word) => /\s/.test(word) ? JSON.stringify(word) : word).join(' ') : args;
+  const { flags, positional: words } = readCommandFlags(raw, { values: ['q'], legacyEquals: ['q'] });
+  let quality = flags.q === undefined ? 100 : parseQualityValue(flags.q);
+  if (!flags.q && words.length > 1 && !words.at(-1).quoted && !words.at(-1).literal && /^(?:\d+(?:\.\d+)?|\.\d+)$/.test(words.at(-1).value)) {
+    quality = parseQualityValue(words.pop().value);
+  }
 
+  const texts = { top: [], bottom: [] };
   let current = null;
   for (const [index, word] of words.entries()) {
-    const position = smemePositionOf(word, { bare: index === 0 });
-    if (position) { current = position; continue; }
+    const position = !word.quoted && !word.literal && smemePositionOf(word.value, { bare: index === 0 });
+    if (position) {
+      if (texts[position].length || current === position) throw new UserInputError(`Posisi ${word.value} hanya boleh ditulis satu kali.`);
+      if (current && !texts[current].length) throw new UserInputError('Teks smeme wajib diisi.');
+      current = position;
+      continue;
+    }
     if (!current) throw new UserInputError(SMEME_FORMAT);
-    texts[current].push(word);
+    texts[current].push(word.value);
   }
   if (!current) throw new UserInputError(SMEME_FORMAT);
   const top = texts.top.join(' ').trim();
   const bottom = texts.bottom.join(' ').trim();
-  if (!top && !bottom) throw new UserInputError('Teks smeme wajib diisi.');
+  if (!texts[current].length || (!top && !bottom)) throw new UserInputError('Teks smeme wajib diisi.');
   return {
     top,
     bottom,
     quality,
     canvasSize: SMEME_STYLE.baseSize
   };
-}
-
-function smemeWebpQuality() {
-  return SMEME_STYLE.webpQuality;
 }
 
 export async function makeSmemeSticker(media, { author, title, tools, smeme }) {
@@ -560,7 +567,9 @@ export async function makeSmemeSticker(media, { author, title, tools, smeme }) {
   const sticker = animated
     ? await makeAnimatedSmemeSticker(media, { metadata, tools, smeme })
     : await makeStaticSmemeSticker(media, { metadata, smeme });
-  return crushStickerBuffer(sticker, smeme.quality);
+  const result = await crushStickerBuffer(sticker, smeme.quality);
+  if (result.length > STICKER_MAX_BYTES) throw new UserInputError('Stiker meme masih terlalu besar. Coba sumber yang lebih pendek atau turunkan -q.');
+  return result;
 }
 
 async function makeStaticSmemeSticker(media, { metadata, smeme }) {
@@ -580,7 +589,7 @@ async function makeStaticSmemeSticker(media, { metadata, smeme }) {
     const overlays = await makeSmemeOverlays(smeme, bounds || info);
     const image = sharp(data, { raw: info });
     await (overlays.length ? image.composite(overlays) : image)
-      .webp({ quality: smemeWebpQuality(smeme) })
+      .webp({ quality: SMEME_STYLE.webpQuality })
       .toFile(rawSticker);
 
     return await applyStickerMetadata(rawSticker, metadata);
@@ -591,76 +600,63 @@ async function makeStaticSmemeSticker(media, { metadata, smeme }) {
 
 async function makeAnimatedSmemeSticker(media, { metadata, tools, smeme }) {
   const tempDir = await fs.mkdtemp(path.join(TEMP_DIR, 'smeme-frames-'));
-  const temp = [];
+  const canvas = smeme.canvasSize;
   try {
-    const canvas = smeme.canvasSize;
-    if (await isAnimatedWebpMedia(media)) {
-      const rawSticker = makeTempPath('smeme', '.webp');
-      temp.push(rawSticker);
-      await animatedWebpToStickerWebp(media.path, rawSticker, {
-        canvas,
-        smeme,
-        quality: smemeWebpQuality(smeme)
-      });
-
-      return await applyStickerMetadata(rawSticker, metadata);
-    }
-
-    if (!tools?.ffmpeg) throw new Error('FFmpeg belum tersedia. Smeme bergerak butuh FFmpeg.');
-    await runTool(tools.ffmpeg, [
-      '-y',
-      '-i', media.path,
-      '-t', String(SMEME_STYLE.maxDurationSeconds),
-      '-vf', `fps=${SMEME_STYLE.fps},scale=${canvas}:${canvas}:force_original_aspect_ratio=decrease,format=rgba`,
-      path.join(tempDir, 'frame-%04d.png')
-    ]);
-
-    const entries = (await fs.readdir(tempDir))
-      .filter((name) => /^frame-\d+\.png$/.test(name))
-      .sort();
-    if (!entries.length) throw new UserInputError('Frame smeme bergerak tidak ditemukan.');
-
+    const frames = [];
     let bounds;
-    let width;
-    let height;
-    // Opaque video normally fills the frame immediately. Transparent GIFs can need more frames.
-    for (const name of entries) {
-      const { data, info } = await sharp(path.join(tempDir, name))
-        .ensureAlpha().raw().toBuffer({ resolveWithObject: true });
-      ({ width, height } = info);
-      bounds = visibleSmemeBounds(data, width, height, bounds);
-      if (bounds?.width === width && bounds.height === height) break;
-    }
-    const overlays = await makeSmemeOverlays(smeme, fitSmemeBounds(
-      bounds || { left: 0, top: 0, width, height }, width, height, canvas, 1
-    ));
+    const addFrame = async (image, delay) => {
+      const { data, info } = await image.resize(canvas, canvas, {
+        fit: 'contain', background: TRANSPARENT
+      }).toColourspace('srgb').ensureAlpha().raw().toBuffer({ resolveWithObject: true });
+      bounds = visibleSmemeBounds(data, info.width, info.height, bounds);
+      const file = path.join(tempDir, `canvas-${frames.length}.png`);
+      await sharp(data, { raw: info }).png().toFile(file);
+      frames.push({ file, delay });
+    };
 
-    for (const name of entries) {
-      const source = path.join(tempDir, name);
-      const out = path.join(tempDir, name.replace('frame-', 'overlay-'));
-      const image = sharp(source).resize(canvas, canvas, {
-        fit: 'contain', withoutEnlargement: true, background: TRANSPARENT
+    if (await isAnimatedWebpMedia(media)) {
+      const { width, height, frames: decoded } = await decodeAnimatedWebpFrames(media.path);
+      for (const { data, delay } of decoded) await addFrame(sharp(data, {
+        raw: { width, height, channels: 4 }
+      }), delay);
+    } else {
+      if (!tools?.ffmpeg) throw new Error('FFmpeg belum tersedia. Smeme bergerak butuh FFmpeg.');
+      const fps = SMEME_STYLE.fps;
+      await runTool(tools.ffmpeg, [
+        '-y', '-i', media.path, '-t', String(SMEME_STYLE.maxDurationSeconds),
+        '-vf', `fps=${fps},format=rgba,scale=${canvas}:${canvas}:force_original_aspect_ratio=decrease:flags=lanczos`,
+        '-an', '-threads', '1', path.join(tempDir, 'source-%04d.png')
+      ]);
+      const names = (await fs.readdir(tempDir)).filter((name) => /^source-\d+\.png$/.test(name)).sort();
+      for (const [index, name] of names.entries()) {
+        const delay = Math.round((index + 1) * 1000 / fps) - Math.round(index * 1000 / fps);
+        await addFrame(sharp(path.join(tempDir, name)), delay);
+      }
+    }
+    if (!frames.length) throw new UserInputError('Frame smeme bergerak tidak ditemukan.');
+
+    const overlays = await makeSmemeOverlays(smeme, bounds || { width: canvas, height: canvas });
+    const rawSticker = path.join(tempDir, 'smeme.webp');
+    const requested = smeme.quality < 100;
+    const presets = requested ? [[90, 1]] : [[90, 1], [82, 1], [72, 1], [72, 2], [62, 2], [52, 3]];
+    for (const [quality, step] of presets) {
+      const encoded = [];
+      for (let index = 0; index < frames.length; index += step) {
+        const image = sharp(frames[index].file);
+        const buffer = await (overlays.length ? image.composite(overlays) : image)
+          .webp({ quality, alphaQuality: 100, effort: 4 }).toBuffer();
+        const delay = frames.slice(index, index + step).reduce((sum, frame) => sum + frame.delay, 0);
+        encoded.push(await webp.Image.generateFrame({ buffer, delay, blend: false, dispose: false }));
+      }
+      await webp.Image.save(rawSticker, {
+        width: canvas, height: canvas, frames: encoded, bgColor: [0, 0, 0, 0], loops: 0
       });
-      await (overlays.length ? image.composite(overlays) : image).png().toFile(out);
+      const sticker = await applyStickerMetadata(rawSticker, metadata);
+      if (requested || sticker.length <= STICKER_MAX_BYTES) return sticker;
     }
-
-    const rawSticker = makeTempPath('smeme', '.webp');
-    temp.push(rawSticker);
-    await runTool(tools.ffmpeg, [
-      '-y',
-      '-framerate', String(SMEME_STYLE.fps),
-      '-i', path.join(tempDir, 'overlay-%04d.png'),
-      '-loop', '0',
-      '-an',
-      // libwebp reads -q:v as its 0-100 quality; 10 is the long-standing default here.
-      '-q:v', String(Math.max(1, 100 - SMEME_STYLE.webpQuality)),
-      rawSticker
-    ]);
-
-    return await applyStickerMetadata(rawSticker, metadata);
+    throw new UserInputError('Stiker meme masih terlalu besar. Coba sumber yang lebih pendek atau pakai -q.');
   } finally {
-    await cleanupFiles(temp);
-    await fs.rm(tempDir, { recursive: true, force: true }).catch(() => {});
+    await fs.rm(tempDir, { recursive: true, force: true });
   }
 }
 
@@ -772,15 +768,6 @@ function visibleSmemeBounds(data, width, height, previous) {
     return { left, top, width: right - left, height: bottom - top };
   }
   return null;
-}
-
-function fitSmemeBounds(bounds, width, height, canvas, scale = canvas / Math.max(width, height)) {
-  return {
-    left: Math.floor((canvas - Math.round(width * scale)) / 2) + Math.floor(bounds.left * scale),
-    top: Math.floor((canvas - Math.round(height * scale)) / 2) + Math.floor(bounds.top * scale),
-    width: Math.max(1, Math.round(bounds.width * scale)),
-    height: Math.max(1, Math.round(bounds.height * scale))
-  };
 }
 
 async function makeSmemeOverlays(smeme, bounds) {
@@ -1071,26 +1058,18 @@ function isWebpMedia(media) {
 
 async function animatedWebpToStickerWebp(inputPath, outPath, {
   canvas,
-  smeme,
   quality = 90,
   lossless = false,
   jpegQuality,
   stickerQuality,
   speed = 1,
   fps,
+  startMs = 0,
   maxDurationMs = SMEME_STYLE.maxDurationSeconds * 1000
 }) {
   const decoded = await decodeAnimatedWebpFrames(inputPath, {
-    maxDurationMs, speed, fps
+    maxDurationMs, speed, fps, startMs
   });
-  let overlays = [];
-  if (smeme) {
-    const { width, height } = decoded;
-    const bounds = decoded.frames.reduce((previous, frame) => (
-      visibleSmemeBounds(frame.data, width, height, previous)
-    ), null) || { left: 0, top: 0, width, height };
-    overlays = await makeSmemeOverlays(smeme, fitSmemeBounds(bounds, width, height, canvas));
-  }
   const frames = [];
   for (const frame of decoded.frames) {
     let image = sharp(frame.data, {
@@ -1104,7 +1083,6 @@ async function animatedWebpToStickerWebp(inputPath, outPath, {
       background: { r: 0, g: 0, b: 0, alpha: 0 }
     });
     if (jpegQuality) image = await crushBitrate(image, jpegQuality, stickerQuality);
-    if (overlays.length) image = image.composite(overlays);
     const buffer = await image.webp(lossless
       ? { lossless: true, effort: 6 }
       : { quality, alphaQuality: 100, effort: jpegQuality ? 2 : 6 }).toBuffer();
@@ -1127,7 +1105,7 @@ async function animatedWebpToStickerWebp(inputPath, outPath, {
   });
 }
 
-async function decodeAnimatedWebpFrames(inputPath, { maxDurationMs = 10_000, speed = 1, fps = 15 } = {}) {
+async function decodeAnimatedWebpFrames(inputPath, { maxDurationMs = 10_000, speed = 1, fps = 15, startMs = 0 } = {}) {
   const image = new webp.Image();
   await image.load(inputPath);
   if (!image.hasAnim || !image.frames?.length) throw new Error('Frame sticker bergerak tidak ditemukan.');
@@ -1143,7 +1121,7 @@ async function decodeAnimatedWebpFrames(inputPath, { maxDurationMs = 10_000, spe
   const minDelay = 1000 / fps;
 
   for (const [index, frame] of image.frames.entries()) {
-    const remaining = maxDurationMs * speed - elapsed;
+    const remaining = startMs + maxDurationMs * speed - elapsed;
     if (remaining <= 0) break;
     const delay = Math.min(normalizeFrameDelay(frame.delay), remaining);
     const base = Buffer.from(canvas);
@@ -1166,12 +1144,16 @@ async function decodeAnimatedWebpFrames(inputPath, { maxDurationMs = 10_000, spe
       .raw()
       .toBuffer();
 
+    const overlap = Math.round(Math.max(0, elapsed + delay - Math.max(elapsed, startMs)));
     elapsed += delay;
+    canvas = frame.dispose ? Buffer.from(composited) : composited;
+    if (frame.dispose) clearRawRect(canvas, width, height, x, y, frameWidth, frameHeight);
+    if (!overlap) continue;
     if (speed === 1) {
-      frames.push({ data: composited, delay });
+      frames.push({ data: composited, delay: overlap });
     } else {
       sample ||= composited;
-      const boundary = Math.round(elapsed / speed);
+      const boundary = Math.round((elapsed - startMs) / speed);
       const outputDelay = boundary - outputElapsed;
       if (outputDelay >= minDelay || index === image.frames.length - 1 || remaining === delay) {
         if (outputDelay >= 20 || !frames.length) frames.push({ data: sample, delay: Math.max(1, outputDelay) });
@@ -1180,8 +1162,6 @@ async function decodeAnimatedWebpFrames(inputPath, { maxDurationMs = 10_000, spe
         outputElapsed = boundary;
       }
     }
-    canvas = Buffer.from(composited);
-    if (frame.dispose) clearRawRect(canvas, width, height, x, y, frameWidth, frameHeight);
   }
 
   return { width, height, frames };
@@ -1323,9 +1303,40 @@ export function parseStickerMeta(input, options = {}) {
 
 export function parseStickerArgs(input, options = {}) {
   const raw = Array.isArray(input) ? input.join(' ') : String(input || '');
-  const { quality, rest } = extractQualityArg(raw);
+  const { flags, rest } = readCommandFlags(raw, {
+    values: ['author', 'title', 'q'], legacyEquals: ['q'], strict: true
+  });
   return {
     ...parseStickerMeta(rest, options),
-    quality
+    ...(flags.author !== undefined && { author: flags.author }),
+    ...(flags.title !== undefined && { title: flags.title }),
+    quality: flags.q === undefined ? 100 : parseQualityValue(flags.q)
+  };
+}
+
+export function parseStickerCommand(input, defaults) {
+  const { flags, positional } = readCommandFlags(input, {
+    values: ['author', 'title', 'q', 'fx', 'speed', 'slow', 'start', 'end'],
+    switches: ['audio', 'full'], aliases: { '-a': 'audio' }, legacyEquals: ['q', 'fx', 'speed', 'slow'],
+    strict: true
+  });
+  const urlToken = positional.find(({ value }) => /^https?:\/\//i.test(value));
+  const legacy = urlToken && positional.find((token) =>
+    token !== urlToken && !token.quoted && clipStartFromArgs(token.value).word);
+  const range = parseMediaRange(flags, legacy ? clipStartFromArgs(legacy.value).startSec : undefined);
+  if (flags.full && range) throw new UserInputError('-full tidak bisa digabung dengan -start atau -end.');
+  const text = positional.filter((token) => token !== urlToken && token !== legacy).map(({ value }) => value).join(' ');
+  const settings = stickerEffectSettings(flags);
+  return {
+    url: urlToken?.value,
+    range,
+    audio: Boolean(flags.audio),
+    options: {
+      ...parseStickerMeta(text, defaults), ...settings,
+      ...(flags.author !== undefined && { author: flags.author }),
+      ...(flags.title !== undefined && { title: flags.title }),
+      quality: flags.q === undefined ? 100 : parseQualityValue(flags.q),
+      effect: settings.effect === 'off' ? undefined : settings.effect
+    }
   };
 }

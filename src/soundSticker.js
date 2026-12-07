@@ -1,3 +1,5 @@
+import { readCommandFlags } from './commandFlags.js';
+import { mediaRangeLength } from './mediaRange.js';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { generateWAMessage, prepareWAMessageMedia, proto } from 'baileys';
@@ -198,11 +200,15 @@ export async function degradeStickerAudio(tools, audio, quality) {
   return degraded;
 }
 
-export async function prepareStickerAudio(tools, inputPath, { maxMs = AUDIO_MAX_MS, quality = 100, effect, speed = 1, startSec = 0 } = {}) {
+export async function prepareStickerAudio(tools, inputPath, { maxMs = AUDIO_MAX_MS, quality = 100, effect, speed = 1, startSec = 0, endSec } = {}) {
   if (!tools?.ffmpeg) throw new UserInputError('FFmpeg diperlukan untuk stiker beraudio.');
   if (!(await hasAudioStream(tools, inputPath)) && tools.ffprobe) throw new UserInputError('Media tidak memiliki audio.');
   const profile = stickerAudioProfile(quality);
-  const filters = [...stickerAudioFilters({ effect, speed }), profile.filter].filter(Boolean);
+  const length = endSec === undefined ? Infinity : mediaRangeLength({ startSec, endSec });
+  const filters = [
+    Number.isFinite(length) && `atrim=duration=${length}`,
+    ...stickerAudioFilters({ effect, speed }), profile.filter
+  ].filter(Boolean);
   // Limit the level after q processing too, since bit crushing can introduce peaks.
   if (effect === 'earrape') filters.push('alimiter=limit=0.8:level=false:latency=true');
   for (const bitrate of profile.bitrates) {
@@ -210,7 +216,7 @@ export async function prepareStickerAudio(tools, inputPath, { maxMs = AUDIO_MAX_
     try {
       await runTool(tools.ffmpeg, [
         '-y', ...(startSec ? ['-ss', String(startSec)] : []), '-i', inputPath,
-        '-t', String(maxMs / 1000),
+        '-t', String(Math.min(maxMs / 1000, length / speed)),
         '-vn', '-map', '0:a:0',
         ...(filters.length ? ['-af', filters.join(',')] : []),
         '-ac', '1', '-ar', '48000',
@@ -252,7 +258,7 @@ export function isAudioSourceMedia(media) {
 
 // Turns a downloaded audio, voice note, video or sound sticker into sticker audio.
 // The caller still owns media.path.
-export async function audioFromMedia(sock, tools, media, { quality = 100, effect, speed = 1, startSec = 0 } = {}) {
+export async function audioFromMedia(sock, tools, media, { quality = 100, effect, speed = 1, startSec = 0, endSec } = {}) {
   if (!isAudioSourceMedia(media)) {
     throw new UserInputError(media?.type === 'stickerMessage' ? 'Stiker ini tidak memiliki audio.' : 'Kirim audio, voice note, video, atau stiker beraudio.');
   }
@@ -263,7 +269,7 @@ export async function audioFromMedia(sock, tools, media, { quality = 100, effect
       if (!source) throw new UserInputError('Audio stiker tidak bisa diunduh.');
       const seconds = Number(stickerAudioOf(media).seconds);
       const { size } = await fs.stat(source.path);
-      if (!effect && speed === 1 && !startSec && !(Number(quality) < 100)
+      if (!effect && speed === 1 && !startSec && endSec === undefined && !(Number(quality) < 100)
           && seconds > 0 && seconds <= AUDIO_MAX_MS / 1000 && size <= AUDIO_MAX_BYTES) {
         const file = await fs.open(source.path, 'r');
         const header = Buffer.alloc(64);
@@ -275,17 +281,17 @@ export async function audioFromMedia(sock, tools, media, { quality = 100, effect
         }
       }
     }
-    return await prepareStickerAudio(tools, source.path, { quality, effect, speed, startSec });
+    return await prepareStickerAudio(tools, source.path, { quality, effect, speed, startSec, endSec });
   } finally {
     if (source !== media) await cleanupFiles([source?.path]);
   }
 }
 
 export function parseStickerAudioFlag(rawArgs) {
-  const raw = String(rawArgs || '');
-  const pattern = /(?:^|\s)(?:-a|--audio)(?=\s|$)/gi;
-  const audio = pattern.test(raw);
-  return { audio, rest: raw.replace(pattern, ' ').replace(/\s+/g, ' ').trim() };
+  const { flags, positional } = readCommandFlags(rawArgs, {
+    switches: ['audio'], aliases: { '-a': 'audio' }
+  });
+  return { audio: Boolean(flags.audio), rest: positional.map(({ raw }) => raw).join(' ') };
 }
 
 // A reply's quotedMessage carries the sticker but usually not its sound (field 134 is

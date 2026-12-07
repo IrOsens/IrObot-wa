@@ -88,12 +88,12 @@ function describeFailure(error, video = false) {
 
 // Downloads a short section of a social media link with yt-dlp, hands the file to `use`,
 // then removes the whole download folder (also .part files) no matter what happens.
-async function withSocialSection(tools, url, { startSec = 0, seconds = SECTION_SECONDS, video = false, run = runTool, ytdlp = {} } = {}, use) {
+async function withSocialSection(tools, url, { startSec = 0, seconds = SECTION_SECONDS, video = false, exact = false, run = runTool, ytdlp = {} } = {}, use) {
   await ensureYtdlp(tools, ytdlp);
   const dir = makeTempPath(video ? 'sosmed-clip' : 'sosmed');
   await fs.mkdir(dir, { recursive: true });
   try {
-    const start = Math.max(0, Math.floor(Number(startSec) || 0));
+    const start = Math.max(0, Number(startSec) || 0);
     const args = [
       '--no-playlist', '--no-progress', '--no-warnings', '--no-mtime',
       '--socket-timeout', '20',
@@ -101,6 +101,7 @@ async function withSocialSection(tools, url, { startSec = 0, seconds = SECTION_S
       '-f', video ? CLIP_FORMAT : 'bestaudio/best',
       ...(video ? ['--merge-output-format', 'mp4'] : []),
       '--download-sections', `*${start}-${start + seconds}`,
+      ...(exact ? ['--force-keyframes-at-cuts'] : []),
       '-o', path.join(dir, `${video ? 'clip' : 'audio'}.%(ext)s`)
     ];
     if (tools.ffmpeg) args.push('--ffmpeg-location', tools.ffmpeg);

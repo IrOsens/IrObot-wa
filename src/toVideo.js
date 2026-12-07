@@ -1,3 +1,5 @@
+import { readCommandFlags } from './commandFlags.js';
+import { mediaRangeLength, parseMediaRange, withTrimmedMedia } from './mediaRange.js';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
@@ -17,9 +19,27 @@ let renderQueue = Promise.resolve();
 
 export function parseToVideoOptions(text, { previous = {} } = {}) {
   const options = { durationMs: 5000, durationMode: 'auto', format: 'mp4', quality: 100, videoVolume: 100, musicVolume: 100, mute: false, speed: 1, ...previous };
-  for (const token of String(text || '').trim().split(/\s+/).filter(Boolean)) {
-    const [key, ...parts] = token.toLowerCase().split('=');
-    const value = parts.join('=');
+  const values = ['duration', 'format', 'speed', 'slow', 'q', 'vvol', 'mvol', 'start', 'end'];
+  const { flags, positional } = readCommandFlags(text, {
+    values, legacyEquals: values.slice(0, 7), switches: ['mute', 'unmute', 'sync'],
+    aliases: { mute: 'mute', unmute: 'unmute', sync: 'sync' }, strict: true
+  });
+  if (positional.length) throw new UserInputError(`Opsi tidak dikenal: ${positional[0].value}.`);
+  for (const group of [['speed', 'slow'], ['mute', 'unmute'], ['sync', 'duration']]) {
+    if (group.every((flag) => flags[flag] !== undefined)) throw new UserInputError(`Pilih salah satu: -${group.join(' atau -')}.`);
+  }
+  if (flags.start !== undefined || flags.end !== undefined) {
+    const prior = previous.range;
+    options.range = parseMediaRange({
+      start: flags.start ?? prior?.startSec,
+      end: flags.end ?? prior?.endSec
+    });
+  }
+  for (const [key, raw] of Object.entries(flags)) {
+    if (key === 'start' || key === 'end') continue;
+    const value = String(raw).toLowerCase();
+    const parts = raw === true ? [] : [value];
+    const token = `-${key} ${value}`;
     if (key === 'mute' && !parts.length) options.mute = true;
     else if (key === 'unmute' && !parts.length) options.mute = false;
     else if (key === 'sync' && !parts.length) {
@@ -35,7 +55,7 @@ export function parseToVideoOptions(text, { previous = {} } = {}) {
       const factor = Number(value);
       if (!/^\d+(?:\.\d+)?$/.test(value) || !Number.isFinite(factor)
         || factor < (key === 'speed' ? 0.25 : 1) || factor > 4) {
-        throw new UserInputError('Gunakan speed=0.25-4 atau slow=1-4 (contoh: speed=2, slow=2).');
+        throw new UserInputError('Gunakan -speed 0.25-4 atau -slow 1-4 (contoh: -speed 2, -slow 2).');
       }
       options.speed = key === 'slow' ? 1 / factor : factor;
     }
@@ -44,8 +64,8 @@ export function parseToVideoOptions(text, { previous = {} } = {}) {
       if (key === 'q' && number >= 1 && number <= 100) options.quality = number;
       else if (key === 'vvol' && number <= 200) options.videoVolume = number;
       else if (key === 'mvol' && number <= 200) options.musicVolume = number;
-      else throw new UserInputError(`${key} di luar rentang: q=1-100, vvol/mvol=0-200%.`);
-    } else throw new UserInputError(`Opsi tidak dikenal: ${token}. Gunakan duration=3s, speed=2, slow=2, format=gif, q=80, mute, sync, vvol=50%, atau mvol=50%.`);
+      else throw new UserInputError(`${key} di luar rentang: -q 1-100, -vvol/-mvol 0-200%.`);
+    } else throw new UserInputError(`Opsi tidak dikenal: ${token}. Gunakan -duration 3s, -speed 2, -slow 2, -format gif, -q 80, -mute, -sync, -vvol 50%, atau -mvol 50%.`);
   }
   return options;
 }
@@ -181,7 +201,7 @@ export async function resolveToVideoDuration(session, tools, sourceInfo = null) 
   const mode = session.options.durationMode || (session.options.sync ? 'sync' : 'explicit');
   if (mode === 'explicit') return session.options.durationMs / 1000;
   if (mode === 'sync') {
-    if (!session.music) throw new UserInputError('Perintah sync memerlukan musik di dalam sesi.');
+    if (!session.music) throw new UserInputError('Opsi -sync memerlukan musik di dalam sesi.');
     const musicInfo = await probe(tools, session.music.path);
     const duration = Number(musicInfo.format?.duration) || Number(musicInfo.streams?.find((item) => item.codec_type === 'audio')?.duration);
     if (!(duration > 0)) throw new UserInputError('Durasi musik tidak dapat dibaca.');
@@ -190,11 +210,16 @@ export async function resolveToVideoDuration(session, tools, sourceInfo = null) 
   if (videoMediaKind(session.source) !== 'video') return 5;
   const info = sourceInfo || await probe(tools, session.source.path);
   const duration = Number(info.format?.duration) || Number(info.streams?.find((item) => item.codec_type === 'video')?.duration);
-  if (!(duration > 0)) throw new UserInputError('Durasi video tidak dapat dibaca. Gunakan duration=... untuk mengaturnya.');
-  return duration / (session.options.speed || 1);
+  if (!(duration > 0)) throw new UserInputError('Durasi video tidak dapat dibaca. Gunakan -duration ... untuk mengaturnya.');
+  return mediaRangeLength(session.options.range, duration) / (session.options.speed || 1);
 }
 
 async function renderToVideo(session, tools, onProgress, attempt) {
+  if (session.options.range) {
+    if (videoMediaKind(session.source) !== 'video') throw new UserInputError('Pakai template video untuk -start atau -end.');
+    return withTrimmedMedia(tools, session.source, session.options.range, (source) =>
+      renderToVideo({ ...session, source, options: { ...session.options, range: null } }, tools, onProgress, attempt));
+  }
   if (!tools.ffmpeg || !tools.ffprobe) throw new UserInputError('FFmpeg dan FFprobe diperlukan untuk ,tovideo.');
   const sourceKind = videoMediaKind(session.source);
   if (!['image', 'video'].includes(sourceKind)) throw new UserInputError('Kirim gambar atau video template sebelum ,end.');
