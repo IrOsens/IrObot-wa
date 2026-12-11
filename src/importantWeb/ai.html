@@ -41,6 +41,16 @@
   </section>
 
   <section class="ai-card">
+    <h2>Balasan di grup</h2>
+    <p class="muted">Hati-hati: mode "aktif" bisa membalas di banyak grup. Disarankan "hanya saat di-tag".</p>
+    <select id="group-mode" class="ai-select">
+      <option value="off">Nonaktif (tidak balas di grup)</option>
+      <option value="mention">Hanya saat di-tag (@mention)</option>
+      <option value="active">Aktif: saat di-tag atau tiap 5–10 pesan</option>
+    </select>
+  </section>
+
+  <section class="ai-card">
     <h2>Jadwal aktif otomatis</h2>
     <p class="muted">Jika ada jadwal, mode AI mengikuti jadwal (sakelar manual diabaikan). Jam format 24. Rentang boleh melewati tengah malam (mis. 22:00–06:00).</p>
     <div id="schedules" class="sched-list"></div>

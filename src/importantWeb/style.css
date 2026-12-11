@@ -394,3 +394,9 @@ dialog.settings.wide { width: min(650px, calc(100% - 24px)); }
 .config-ro { color: var(--muted); font-size: 13px; }
 .danger-btn { background: var(--danger) !important; }
 .danger-btn:hover { filter: brightness(0.9); }
+
+/* AI page: group mode select */
+.ai-select {
+  font: inherit; width: 100%; box-sizing: border-box; padding: 9px 10px;
+  border: 1px solid var(--line); border-radius: 8px; background: var(--bg); color: var(--text);
+}

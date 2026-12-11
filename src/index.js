@@ -4089,12 +4089,12 @@ async function aiStyleSamples(jid) {
   }
 }
 
-function aiShouldAutoReply(jid, context) {
+// Syarat dasar auto-reply (lepas dari jenis chat).
+function aiBasicEligible(context) {
   if (!aiChatEnabled() || !aiChat.isEnabled()) return false;
   if (context.isOwner) return false;
   if (workerScope.getStore()) return false;           // hanya akun utama, bukan worker
-  if (!isDirectChatJid(jid)) return false;            // DM saja (Fase 1); grup/komunitas diabaikan
-  if (isBotActor(context.actorJid, { skipOwner: true })) return false;
+  if (isBotActor(context.actorJid, { skipOwner: true })) return false; // jangan balas akun bot/worker sendiri
   return true;
 }
 
@@ -4105,20 +4105,53 @@ function isDirectChatJid(jid) {
     || jid === 'status@broadcast');
 }
 
-async function maybeAutoReplyAi(message, context) {
-  const jid = message.key.remoteJid;
-  if (!aiShouldAutoReply(jid, context)) return;
-  if (!getMessageText(message).trim()) return; // media tanpa teks: AI text-only, abaikan isinya
-  // Toggle rekam+AI per-chat: chat yang di-pause di web UI tidak dibalas (req #8).
-  try { if (await state.important?.store?.isPaused?.('me', jid)) return; } catch { /* store belum siap */ }
-  await state.sock.presenceSubscribe(jid).catch(() => {});
-  scheduleAiReply(jid, message);
+// Apakah pesan nge-tag akun utama (mention di grup)?
+function isBotMentioned(message) {
+  const content = unwrapMessage(message.message) || message.message || {};
+  for (const node of Object.values(content)) {
+    const mentioned = node?.contextInfo?.mentionedJid;
+    if (Array.isArray(mentioned) && mentioned.some((jid) => isOwnerAccountJid(jid))) return true;
+  }
+  return false;
 }
 
-function scheduleAiReply(jid, message) {
+const aiGroupCadence = new Map(); // groupJid -> { count, threshold }
+function nextGroupThreshold() { return 5 + Math.floor(Math.random() * 6); } // 5..10
+
+// Kembalikan true jika AI harus membalas pesan grup ini sekarang (dan perbarui penghitung).
+function groupShouldReply(jid, mentioned) {
+  if (aiChat.groupMode === 'off') return false;
+  if (mentioned) { aiGroupCadence.set(jid, { count: 0, threshold: nextGroupThreshold() }); return true; }
+  if (aiChat.groupMode !== 'active') return false; // mode 'mention' hanya balas saat di-tag
+  const entry = aiGroupCadence.get(jid) || { count: 0, threshold: nextGroupThreshold() };
+  entry.count += 1;
+  if (entry.count >= entry.threshold) { aiGroupCadence.set(jid, { count: 0, threshold: nextGroupThreshold() }); return true; }
+  aiGroupCadence.set(jid, entry);
+  return false;
+}
+
+async function maybeAutoReplyAi(message, context) {
+  const jid = message.key.remoteJid;
+  if (!aiBasicEligible(context)) return;
+  if (!getMessageText(message).trim()) return; // media tanpa teks: AI text-only, abaikan isinya
+  if (jid.endsWith('@g.us')) {
+    // Grup: hanya saat di-tag, atau (mode active) tiap 5-10 pesan. Balas nge-quote saat di-tag.
+    const mentioned = isBotMentioned(message);
+    if (!groupShouldReply(jid, mentioned)) return;
+    scheduleAiReply(jid, message, { quoted: mentioned ? message : null, cooldownMs: 1500 });
+    return;
+  }
+  if (!isDirectChatJid(jid)) return; // broadcast/newsletter/status diabaikan
+  // DM: chat yang di-pause di web UI tidak dibalas (req #8).
+  try { if (await state.important?.store?.isPaused?.('me', jid)) return; } catch { /* store belum siap */ }
+  await state.sock.presenceSubscribe(jid).catch(() => {});
+  scheduleAiReply(jid, message, { quoted: null, cooldownMs: AI_COOLDOWN_MS });
+}
+
+function scheduleAiReply(jid, message, { quoted = null, cooldownMs = AI_COOLDOWN_MS } = {}) {
   const existing = aiReplyTimers.get(jid);
   if (existing) clearTimeout(existing.timer); // pesan baru dari lawan: reset cooldown, biar dia selesai dulu
-  const entry = { message };
+  const entry = { message, quoted };
   const fire = () => {
     if (aiPeerIsComposing(jid)) { // jangan potong saat lawan masih mengetik
       entry.timer = setTimeout(fire, 1500);
@@ -4126,13 +4159,13 @@ function scheduleAiReply(jid, message) {
       return;
     }
     aiReplyTimers.delete(jid);
-    void runAiReply(jid, entry.message);
+    void runAiReply(jid, entry.message, entry.quoted);
   };
-  entry.timer = setTimeout(fire, AI_COOLDOWN_MS);
+  entry.timer = setTimeout(fire, cooldownMs);
   aiReplyTimers.set(jid, entry);
 }
 
-async function runAiReply(jid, message) {
+async function runAiReply(jid, message, quoted = null) {
   try {
     if (!isBotEnabled() || !aiChatEnabled() || !aiChat.isEnabled()) return;
     const text = getMessageText(message).trim();
@@ -4140,10 +4173,12 @@ async function runAiReply(jid, message) {
     const style = await aiStyleSamples(jid);
     const answer = await aiChat.autoReply({ chat: jid, text, style });
     if (!answer) return;
-    if (aiPeerIsComposing(jid)) { scheduleAiReply(jid, message); return; }
+    if (aiPeerIsComposing(jid)) { scheduleAiReply(jid, message, { quoted }); return; }
     const min = Math.min(4000, 500 + answer.length * 25);
     await showWorkerTyping(jid, { min, max: min + 1500 });
-    if (isBotEnabled() && aiChat.isEnabled()) await sendBotMessage(jid, { text: answer }, { plain: true });
+    if (isBotEnabled() && aiChat.isEnabled()) {
+      await sendBotMessage(jid, { text: answer }, { plain: true, ...(quoted ? { quoted } : {}) });
+    }
   } catch (error) {
     await logger.error('AI auto-reply failed', { jid, error: error?.message, cause: error?.cause?.message }).catch(() => {});
   }
@@ -5830,12 +5865,14 @@ async function setupImportant() {
         enabled: aiChat.isEnabled(),
         manual: aiChat.enabled,
         persona: aiChat.persona || '',
+        groupMode: aiChat.groupMode || 'off',
         schedules: aiChat.schedules || [],
         scheduleActive: aiChat.scheduleActive,
         hasSchedule: (aiChat.schedules || []).length > 0
       }),
-      update: async ({ enabled, persona, schedules } = {}) => {
+      update: async ({ enabled, persona, groupMode, schedules } = {}) => {
         if (typeof persona === 'string') await aiChat.setPersona(persona);
+        if (typeof groupMode === 'string') await aiChat.setGroupMode(groupMode);
         if (Array.isArray(schedules)) await aiChat.setSchedules(schedules);
         if (typeof enabled === 'boolean') await aiChat.setEnabled(enabled);
       }

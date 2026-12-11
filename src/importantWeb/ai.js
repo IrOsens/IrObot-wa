@@ -71,6 +71,7 @@ async function load() {
     $('enabled').checked = Boolean(d.manual);
     $('enabled').disabled = Boolean(d.hasSchedule);
     $('persona').value = d.persona || '';
+    $('group-mode').value = d.groupMode || 'off';
     schedules = (d.schedules || []).map((s) => ({ start: s.start, end: s.end }));
     renderSchedules();
     const now = d.enabled ? 'AKTIF' : 'nonaktif';
@@ -105,6 +106,11 @@ $('login-form').addEventListener('submit', async (event) => {
 
 $('enabled').addEventListener('change', async (event) => {
   try { await api('/api/ai', 'PUT', { enabled: event.target.checked }); toast(); await load(); }
+  catch (error) { if (error.message !== 'unauth') toast(error.message); }
+});
+
+$('group-mode').addEventListener('change', async (event) => {
+  try { await api('/api/ai', 'PUT', { groupMode: event.target.value }); toast('Mode grup disimpan.'); }
   catch (error) { if (error.message !== 'unauth') toast(error.message); }
 });
 
