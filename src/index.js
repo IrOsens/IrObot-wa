@@ -4033,7 +4033,7 @@ function aiPeerIsComposing(jid) {
 }
 
 function noteAiPresence(id, presences) {
-  if (!id || !id.endsWith('@s.whatsapp.net')) return;
+  if (!isDirectChatJid(id)) return;
   const composing = Object.values(presences || {})
     .some((p) => p?.lastKnownPresence === 'composing' || p?.lastKnownPresence === 'recording');
   if (composing) aiPeerComposing.set(id, Date.now());
@@ -4049,9 +4049,16 @@ function aiShouldAutoReply(jid, context) {
   if (!aiChatEnabled() || !aiChat.isEnabled()) return false;
   if (context.isOwner) return false;
   if (workerScope.getStore()) return false;           // hanya akun utama, bukan worker
-  if (!jid.endsWith('@s.whatsapp.net')) return false; // DM saja (Fase 1)
+  if (!isDirectChatJid(jid)) return false;            // DM saja (Fase 1); grup/komunitas diabaikan
   if (isBotActor(context.actorJid, { skipOwner: true })) return false;
   return true;
+}
+
+// DM = bukan grup/komunitas/broadcast/newsletter/status. Mencakup @s.whatsapp.net dan @lid.
+function isDirectChatJid(jid) {
+  if (!jid) return false;
+  return !(jid.endsWith('@g.us') || jid.endsWith('@broadcast') || jid.endsWith('@newsletter')
+    || jid === 'status@broadcast');
 }
 
 async function maybeAutoReplyAi(message, context) {
