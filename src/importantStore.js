@@ -82,6 +82,9 @@ const workerKey = (workerId) => {
   return String(id);
 };
 
+// Id untuk payload event/purge: id reserved ('me') tetap string, selain itu angka.
+const publicWorkerId = (workerId) => (RESERVED_WORKER_IDS.has(workerId) ? String(workerId) : Number(workerId));
+
 export const avatarIdFor = (jid) => crypto.createHash('sha1').update(String(jid)).digest('hex');
 
 // Per worker folder:
@@ -198,7 +201,7 @@ export class ImportantStore extends EventEmitter {
       if (value.days.has(day)) value.days.get(day).push(event);
       this.touchChat(value, event);
       this.scheduleIndexSave(workerId, value);
-      this.emit('event', { workerId: Number(workerId), event, chat: value.chats[event.chat] || null });
+      this.emit('event', { workerId: publicWorkerId(workerId), event, chat: value.chats[event.chat] || null });
       return event;
     });
   }
@@ -406,7 +409,7 @@ export class ImportantStore extends EventEmitter {
       clearTimeout(value.secretTimer);
       this.workers.delete(workerKey(workerId));
       await fs.rm(this.dir(workerId), { recursive: true, force: true, maxRetries: 3 });
-      this.emit('purge', { workerId: Number(workerId) });
+      this.emit('purge', { workerId: publicWorkerId(workerId) });
     });
   }
 
@@ -436,7 +439,7 @@ export class ImportantStore extends EventEmitter {
         await fs.rm(this.dir(workerId, 'avatars', `${avatarIdFor(jid)}.bin`), { force: true });
       }
       await this.saveIndex(workerId);
-      if (removed) this.emit('purge', { workerId: Number(workerId) });
+      if (removed) this.emit('purge', { workerId: publicWorkerId(workerId) });
       return removed;
     });
   }

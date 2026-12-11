@@ -400,3 +400,7 @@ dialog.settings.wide { width: min(650px, calc(100% - 24px)); }
   font: inherit; width: 100%; box-sizing: border-box; padding: 9px 10px;
   border: 1px solid var(--line); border-radius: 8px; background: var(--bg); color: var(--text);
 }
+
+/* 'me' tab: gated/encrypted bubbles */
+.bubble.locked { opacity: 0.75; font-style: italic; }
+.bubble.locked .text { color: var(--muted); }

@@ -111,6 +111,7 @@ function formatText(text) {
 }
 
 function previewText(chat) {
+  if (chat.redacted) return '🔒 Terenkripsi';
   const prefix = chat.lastFromMe ? '✓ ' : '';
   return prefix + (chat.lastPreview || '');
 }
@@ -642,6 +643,12 @@ function renderMessage(message, { first, group }) {
   const row = el('div', `msg ${message.fromMe ? 'out' : 'in'}${first ? ' first' : ''}${flags.length ? ` changed ${flags.join(' ')}` : ''}`);
   row.dataset.id = message.id;
   const bubble = el('div', 'bubble');
+  if (message.redacted) {
+    bubble.classList.add('locked');
+    bubble.append(el('div', 'text', '🔒 Terenkripsi — nyalakan Mode AI untuk melihat'));
+    row.append(bubble);
+    return row;
+  }
   if (flags.length) {
     const badges = el('div', 'badges');
     if (message.deleted) badges.append(badge('deleted', '🚫 deleted', `Dihapus ${message.fromMe ? 'oleh kamu' : 'oleh pengirim'} · ${fmtTime.format(new Date(message.deleted))}`));

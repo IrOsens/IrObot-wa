@@ -5926,20 +5926,31 @@ async function setupImportant() {
     },
     control: { restart: () => restartBotProcess('web') },
     workers: {
-      isImportant: isImportantWorker,
-      list: async () => importantWorkers().map((worker) => ({
-        id: worker.id,
-        name: worker.name || '',
-        phone: worker.phone,
-        status: worker.status,
-        hasAvatar: Boolean(worker.hasProfilePicture)
-      })),
+      isImportant: (id) => id === 'me' || isImportantWorker(id),
+      list: async () => [
+        {
+          id: 'me',
+          name: 'Saya (akun utama)',
+          phone: (ownUserJid() || '').split('@')[0] || '',
+          status: state.connected ? 'online' : 'offline',
+          hasAvatar: false,
+          self: true
+        },
+        ...importantWorkers().map((worker) => ({
+          id: worker.id,
+          name: worker.name || '',
+          phone: worker.phone,
+          status: worker.status,
+          hasAvatar: Boolean(worker.hasProfilePicture)
+        }))
+      ],
       avatar: async (id) => {
+        if (id === 'me') return null;
         const worker = state.workerStore.get(id);
         return worker ? fs.readFile(state.workerStore.profilePath(worker)).catch(() => null) : null;
       },
-      retention: (id) => Boolean(state.workerStore.get(id)?.serviceConfig?.important?.retention7d),
-      setRetention: (id, enabled) => setImportantRetention(id, enabled)
+      retention: (id) => (id === 'me' ? false : Boolean(state.workerStore.get(id)?.serviceConfig?.important?.retention7d)),
+      setRetention: (id, enabled) => (id === 'me' ? undefined : setImportantRetention(id, enabled))
     }
   });
   state.important = { store, auth, recorder, web };

@@ -257,6 +257,15 @@ export class ImportantWeb {
 
   broadcast(type, payload) {
     if (!this.workers.isImportant(payload.workerId)) return;
+    // Jangan bocorkan isi 'me' lewat SSE saat Mode AI mati.
+    if (payload.workerId === 'me' && !this.ai?.get?.()?.enabled && payload.event) {
+      const m = payload.event;
+      payload = {
+        ...payload,
+        event: { id: m.id, ts: m.ts, chat: m.chat, fromMe: m.fromMe, sender: m.sender, t: m.t, kind: m.kind, redacted: true },
+        chat: payload.chat ? { ...payload.chat, lastPreview: undefined, redacted: true } : payload.chat
+      };
+    }
     const data = `event: ${type}\ndata: ${JSON.stringify(payload)}\n\n`;
     for (const client of this.clients) {
       if (!this.auth.check(client.token)) { client.end(); this.clients.delete(client); continue; }
@@ -353,11 +362,21 @@ export class ImportantWeb {
       return;
     }
 
-    const match = pathname.match(/^\/api\/w\/(\d+)\/(.+)$/);
+    const match = pathname.match(/^\/api\/w\/(\d+|me)\/(.+)$/);
     if (!match) { json(res, 404, { error: 'Not found' }); return; }
-    const workerId = Number(match[1]);
+    const workerId = match[1] === 'me' ? 'me' : Number(match[1]);
     const rest = match[2];
     if (!this.workers.isImportant(workerId)) { json(res, 404, { error: 'Worker tidak memakai service important.' }); return; }
+    // Gating akun utama (req #6): saat Mode AI mati, isi 'me' disembunyikan ("terenkripsi").
+    const gated = workerId === 'me' && !this.ai?.get?.()?.enabled;
+    const redactMessage = (m) => (gated
+      ? { id: m.id, ts: m.ts, chat: m.chat, fromMe: m.fromMe, sender: m.sender, pushName: m.pushName, t: m.t, kind: m.kind, redacted: true }
+      : m);
+    const redactMessages = (list) => (gated ? list.map(redactMessage) : list);
+    const redactChats = (chats) => (gated
+      ? chats.map((c) => ({ ...c, lastPreview: undefined, redacted: true }))
+      : chats);
+    if (gated && /^chats\/[^/]+\/(media|export)$/.test(rest)) { json(res, 403, { error: 'Mode AI mati: isi terkunci.' }); return; }
 
     if (rest === 'avatar' && req.method === 'GET') {
       const buffer = await this.workers.avatar(workerId);
@@ -367,7 +386,7 @@ export class ImportantWeb {
     }
     if (rest === 'chats' && req.method === 'GET') {
       const [chats, contacts] = await Promise.all([this.store.chats(workerId), this.store.contacts(workerId)]);
-      json(res, 200, { chats, contacts });
+      json(res, 200, { chats: redactChats(chats), contacts });
       return;
     }
     const discovery = rest.match(/^chats(?:\/([^/]+))?\/(search|media)$/);
@@ -414,7 +433,7 @@ export class ImportantWeb {
         ...range, before: cursor || range.before, beforeId: url.searchParams.get('beforeId'),
         beforeChat: url.searchParams.get('beforeChat'), limit: 41, matches
       });
-      json(res, 200, { messages: list.slice(-40).reverse(), hasMore: list.length > 40 });
+      json(res, 200, { messages: redactMessages(list.slice(-40).reverse()), hasMore: list.length > 40 });
       return;
     }
     const messages = rest.match(/^chats\/([^/]+)\/messages$/);
@@ -433,11 +452,11 @@ export class ImportantWeb {
         const afterId = url.searchParams.get('afterId') || '';
         const newer = (await this.store.messages(workerId, jid, { since: after, limit: Infinity }))
           .filter((message) => message.ts > after || (message.ts === after && message.id > afterId));
-        json(res, 200, { messages: newer.slice(0, limit), hasNewer: newer.length > limit });
+        json(res, 200, { messages: redactMessages(newer.slice(0, limit)), hasNewer: newer.length > limit });
         return;
       }
       const [list, chat] = await Promise.all([this.store.messages(workerId, jid, { since: range.since, before: anchor ? before + 1 : before, beforeId, anchor, limit: limit + 1 }), this.store.chat(workerId, jid)]);
-      json(res, 200, { messages: list.slice(-limit), chat, hasMore: list.length > limit });
+      json(res, 200, { messages: redactMessages(list.slice(-limit)), chat: gated && chat ? { ...chat, lastPreview: undefined, redacted: true } : chat, hasMore: list.length > limit });
       return;
     }
     // Download one chat with an optional WIB date range.
@@ -481,6 +500,7 @@ export class ImportantWeb {
     }
     const media = rest.match(/^media\/([A-Za-z0-9_-]+)$/);
     if (media && req.method === 'GET') {
+      if (gated) { json(res, 403, { error: 'Mode AI mati: isi terkunci.' }); return; }
       const buffer = await this.store.readMedia(workerId, media[1]);
       if (!buffer) { json(res, 404, { error: 'Media tidak ada' }); return; }
       await sendBinary(req, res, buffer, { fileName: url.searchParams.get('name') || '', download: url.searchParams.get('download') === '1' });
@@ -489,6 +509,7 @@ export class ImportantWeb {
     // /sticker/<stickerMediaId>[?audio=<audioMediaId>] -> mp4 (with sound), gif (animated) or png.
     const sticker = rest.match(/^sticker\/([A-Za-z0-9_-]+)$/);
     if (sticker && req.method === 'GET') {
+      if (gated) { json(res, 403, { error: 'Mode AI mati: isi terkunci.' }); return; }
       if (!this.exportSticker) { json(res, 501, { error: 'Konversi stiker tidak tersedia' }); return; }
       const image = await this.store.readMedia(workerId, sticker[1]);
       if (!image) { json(res, 404, { error: 'Stiker tidak ada' }); return; }
