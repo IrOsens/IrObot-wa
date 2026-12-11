@@ -38,7 +38,9 @@ test('private sticker links match a configured Important endpoint and require a 
   assert.equal(canUseImportantMediaLink({ jid, isOwner: true, isSelfChat: true }), true);
   assert.equal(canUseImportantMediaLink({ jid: '123@lid', isAdmin: true }), true);
   assert.equal(canUseImportantMediaLink({ jid, isOwner: true, isSelfChat: false }), false);
-  assert.equal(canUseImportantMediaLink({ jid, isAdmin: true, isWorker: true }), false);
+  assert.equal(canUseImportantMediaLink({ jid, isAdmin: true, isWorker: true }), true);
+  assert.equal(canUseImportantMediaLink({ jid, isWorker: true }), false);
+  assert.equal(canUseImportantMediaLink({ jid: '123@g.us', isAdmin: true, isWorker: true }), false);
   assert.equal(canUseImportantMediaLink({ jid: '123@g.us', isAdmin: true }), false);
   assert.equal(canUseImportantMediaLink({ jid }), false);
 });

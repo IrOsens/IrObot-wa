@@ -10,7 +10,7 @@ import {
 import { detectTools, runTool } from '../src/tools.js';
 import { TEMP_DIR } from '../src/config.js';
 import { animatedStickerSeconds, decodeStickerFrames, makeSticker } from '../src/sticker.js';
-import { fullStickerSpeed, parseStickerEffects, probeStickerStream } from '../src/stickerEffects.js';
+import { fullStickerSpeed, MAX_EFFECT_LEVEL, parseEffectLevel, parseStickerEffects, probeStickerStream, stickerAudioFilters } from '../src/stickerEffects.js';
 
 const tmp = (name) => path.join(os.tmpdir(), `sound-sticker-${process.pid}-${Math.random().toString(36).slice(2)}-${name}`);
 async function tempWritable() {
@@ -91,6 +91,28 @@ test('sticker effect flags leave URL, metadata and quality intact', () => {
     assert.throws(() => parseStickerEffects(value, { allowFull: true }));
   }
   assert.throws(() => parseStickerEffects('--full'));
+});
+
+test('fx levels scale the effect and normalise level 1 to the plain name', () => {
+  // Level 1 (plain name or explicit "1") keeps the old token, higher levels keep their number.
+  assert.equal(parseStickerEffects('fx=chipmunk').settings.effect, 'chipmunk');
+  assert.equal(parseStickerEffects('fx=chipmunk1').settings.effect, 'chipmunk');
+  assert.equal(parseStickerEffects('fx=chipmunk3').settings.effect, 'chipmunk3');
+  assert.equal(parseStickerEffects('fx=DEEP4').settings.effect, 'deep4');
+  assert.equal(parseStickerEffects('fx=off2').settings.effect, 'off');
+  assert.deepEqual(parseEffectLevel('earrape5'), { name: 'earrape', level: 5 });
+  assert.deepEqual(parseEffectLevel('bogus2'), { name: null, level: 1 });
+  for (const value of [`fx=chipmunk${MAX_EFFECT_LEVEL + 1}`, 'fx=chipmunk0', 'fx=deep99']) {
+    assert.throws(() => parseStickerEffects(value));
+  }
+
+  // A higher chipmunk level pitches higher; a higher earrape level is louder.
+  const rateOf = (fx) => Number(stickerAudioFilters({ effect: fx }).find((f) => f.startsWith('asetrate=')).split('=')[1]);
+  assert.ok(rateOf('chipmunk3') > rateOf('chipmunk'));
+  assert.ok(Number(stickerAudioFilters({ effect: 'deep4' }).find((f) => f.startsWith('asetrate=')).split('=')[1]) < 48000);
+  const volOf = (fx) => stickerAudioFilters({ effect: fx }).find((f) => f.startsWith('volume='));
+  assert.equal(volOf('earrape'), 'volume=8');
+  assert.equal(volOf('earrape3'), 'volume=16');
 });
 
 test('full coverage retimes video and audio together, and audio filters alter pitch independently', async (t) => {
@@ -174,6 +196,47 @@ test('sound sticker cache restores audio on a quoted sticker without sound', () 
   const other = { type: 'stickerMessage', node: {}, sourceMessage: { key: { remoteJid: 'g@g.us', id: 'NOPE' } } };
   assert.equal(cache.attach(other), false);
   assert.equal(stickerAudioOf(other), null);
+});
+
+test('sound sticker cache finds audio by the sticker image when the message key misses', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'sound-cache-'));
+  const file = path.join(dir, 'cache.json');
+  try {
+    const audio = { url: 'https://x', directPath: '/a', mediaKey: Buffer.alloc(32, 1), mimetype: STICKER_AUDIO_MIMETYPE };
+    const sha = Buffer.alloc(32, 7);
+    const cache = new SoundStickerAudioCache({ file });
+    // Someone sends the sound sticker; remembered under its own message key.
+    cache.remember({ key: { remoteJid: '628@lid', id: 'ABC' } }, { soundAudio: audio, fileSha256: sha });
+    // A later reply quotes it in a chat whose jid/stanza id do not match, but the
+    // quoted sticker keeps its fileSha256, so the audio is still found.
+    const quoted = { type: 'stickerMessage', node: { fileSha256: sha }, sourceMessage: { key: { remoteJid: '628@s.whatsapp.net', id: 'ZZZ' } } };
+    assert.equal(cache.attach(quoted), true);
+    assert.equal(stickerAudioOf(quoted), audio);
+
+    // A different sticker image is not matched.
+    const unrelated = { type: 'stickerMessage', node: { fileSha256: Buffer.alloc(32, 9) }, sourceMessage: { key: { remoteJid: 'x', id: 'y' } } };
+    assert.equal(cache.attach(unrelated), false);
+
+    // The content index survives a restart too.
+    await cache.save();
+    const restarted = new SoundStickerAudioCache({ file });
+    await restarted.load();
+    const afterRestart = { type: 'stickerMessage', node: { fileSha256: sha }, sourceMessage: { key: { remoteJid: 'anything', id: 'else' } } };
+    assert.equal(restarted.attach(afterRestart), true);
+    assert.equal(stickerAudioOf(afterRestart).directPath, '/a');
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('sound sticker cache content index does not resurrect evicted audio', () => {
+  const cache = new SoundStickerAudioCache({ max: 1 });
+  const sha = Buffer.alloc(32, 3);
+  cache.remember({ key: { remoteJid: 'j', id: 'A' } }, { soundAudio: { directPath: '/a', mediaKey: Buffer.alloc(32, 1) }, fileSha256: sha });
+  cache.remember({ key: { remoteJid: 'j', id: 'B' } }, { soundAudio: { directPath: '/b', mediaKey: Buffer.alloc(32, 2) }, fileSha256: Buffer.alloc(32, 4) });
+  // 'A' was evicted past the limit, so its sticker image no longer resolves.
+  const quoted = { type: 'stickerMessage', node: { fileSha256: sha }, sourceMessage: { key: { remoteJid: 'j', id: 'A' } } };
+  assert.equal(cache.attach(quoted), false);
 });
 
 test('sound sticker cache drops the oldest entries past its limit', () => {

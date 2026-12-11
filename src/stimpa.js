@@ -10,7 +10,6 @@ import { applyStickerMetadata, decodeStickerFrames, isAnimatedMedia } from './st
 const SESSION_MS = 30 * 60 * 1000;
 const CANVAS = 512;
 const MAX_BYTES = 950 * 1024;
-const MAX_DURATION_MS = 10_000;
 const PRESETS = [
   { canvas: 512, quality: 90, stride: 1 },
   { canvas: 512, quality: 75, stride: 1 },
@@ -32,8 +31,6 @@ export class StimpaSessions {
     if (media?.type !== 'stickerMessage') throw new UserInputError('Reply stiker WhatsApp untuk memakai ,stimpa.');
     const decoded = await decodeStickerFrames(media.path);
     const animated = decoded.frames.length > 1 && await isAnimatedMedia(media);
-    const duration = decoded.frames.reduce((sum, frame) => sum + frame.delay, 0);
-    if (animated && duration > MAX_DURATION_MS) throw new UserInputError('Durasi stiker melebihi 10 detik.');
     const reference = await previewFrame(decoded.frames[0].data, decoded.width, decoded.height);
     const preview = await sharp(reference, { raw: { width: CANVAS, height: CANVAS, channels: 4 } }).png().toBuffer();
     const session = { jid, actorJid, media, animated, reference, edit: null, edits: [], audio: null, audioReplaced: false, effects: {}, files: [media.path], busy: false };

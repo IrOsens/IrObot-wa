@@ -4,8 +4,24 @@ import { runTool } from './tools.js';
 
 export const STICKER_DURATION_SECONDS = 10;
 
-const PITCH = { chipmunk: 1.5, deep: 0.7 };
 const EFFECTS = new Set(['chipmunk', 'deep', 'earrape', 'off']);
+export const MAX_EFFECT_LEVEL = 5;
+
+// An fx value is a name plus an optional level 1–5 (1 = the plain name). A higher level makes
+// the effect stronger: chipmunk pitches higher, deep lower, earrape louder and more distorted.
+export function parseEffectLevel(effect) {
+  const match = String(effect || '').toLowerCase().match(/^([a-z]+)([1-9][0-9]*)?$/);
+  if (!match || !EFFECTS.has(match[1])) return { name: null, level: 1 };
+  return { name: match[1], level: match[2] ? Number(match[2]) : 1 };
+}
+
+// Pitch ratio for a pitched effect at a given level, or null for effects that don't pitch.
+function effectPitch(name, level) {
+  const step = Math.max(0, level - 1);
+  if (name === 'chipmunk') return 1.5 + step * 0.3;             // level 1..5 -> 1.5 .. 2.7
+  if (name === 'deep') return Math.max(0.3, 0.7 - step * 0.09); // level 1..5 -> 0.7 .. 0.34
+  return null;
+}
 
 export function parseStickerEffects(input, { allowFull = false } = {}) {
   const { flags, positional } = readCommandFlags(input, {
@@ -19,9 +35,11 @@ export function stickerEffectSettings(flags) {
   const settings = {};
   if (flags.full) settings.full = true;
   if (flags.fx !== undefined) {
-    const effect = flags.fx.toLowerCase();
-    if (!EFFECTS.has(effect)) throw new UserInputError('Pilih -fx chipmunk, deep, earrape, atau off.');
-    settings.effect = effect;
+    const { name, level } = parseEffectLevel(flags.fx);
+    if (!name || level > MAX_EFFECT_LEVEL) {
+      throw new UserInputError(`Pilih -fx chipmunk, deep, earrape, atau off. Level 2–${MAX_EFFECT_LEVEL} ditambahkan ke nama, misalnya -fx deep4.`);
+    }
+    settings.effect = name === 'off' || level <= 1 ? name : `${name}${level}`;
   }
   const value = flags.speed ?? flags.slow;
   if (value !== undefined) {
@@ -38,7 +56,8 @@ export function stickerEffectSettings(flags) {
 
 export function stickerAudioFilters({ effect, speed = 1 } = {}) {
   const filters = [];
-  const pitch = PITCH[effect];
+  const { name, level } = parseEffectLevel(effect);
+  const pitch = effectPitch(name, level);
   if (pitch) filters.push('aresample=48000', `asetrate=${Math.round(48_000 * pitch)}`, 'aresample=48000');
   let tempo = speed / (pitch || 1);
   while (tempo > 2) {
@@ -50,7 +69,7 @@ export function stickerAudioFilters({ effect, speed = 1 } = {}) {
     tempo *= 2;
   }
   if (Math.abs(tempo - 1) > 0.000001) filters.push(`atempo=${tempo.toFixed(7)}`);
-  if (effect === 'earrape') filters.push('volume=8', 'asoftclip=type=hard');
+  if (name === 'earrape') filters.push(`volume=${4 + 4 * level}`, 'asoftclip=type=hard');
   return filters;
 }
 

@@ -6,7 +6,7 @@ import { generateWAMessage, prepareWAMessageMedia, proto } from 'baileys';
 import { makeTempPath } from './config.js';
 import { UserInputError } from './errors.js';
 import { cleanupFiles, downloadMessageMedia } from './media.js';
-import { STICKER_DURATION_SECONDS, stickerAudioFilters } from './stickerEffects.js';
+import { parseEffectLevel, STICKER_DURATION_SECONDS, stickerAudioFilters } from './stickerEffects.js';
 import { runTool } from './tools.js';
 
 // WhatsApp "sound stickers" are not in WAProto yet (WhiskeySockets/Baileys#2932).
@@ -210,7 +210,7 @@ export async function prepareStickerAudio(tools, inputPath, { maxMs = AUDIO_MAX_
     ...stickerAudioFilters({ effect, speed }), profile.filter
   ].filter(Boolean);
   // Limit the level after q processing too, since bit crushing can introduce peaks.
-  if (effect === 'earrape') filters.push('alimiter=limit=0.8:level=false:latency=true');
+  if (parseEffectLevel(effect).name === 'earrape') filters.push('alimiter=limit=0.8:level=false:latency=true');
   for (const bitrate of profile.bitrates) {
     const output = makeTempPath('sticker-audio', '.ogg');
     try {
@@ -294,14 +294,27 @@ export function parseStickerAudioFlag(rawArgs) {
   return { audio: Boolean(flags.audio), rest: positional.map(({ raw }) => raw).join(' ') };
 }
 
+// A stable id for the sticker image itself, so the same sound sticker can be found again
+// whatever message quotes it. The quote keeps the sticker's media fields, so this matches
+// even when the reply's chat jid or stanza id does not (e.g. @lid drift, another account).
+export function stickerContentId(node) {
+  if (!node) return null;
+  if (node.fileSha256?.length) return `sha:${Buffer.from(node.fileSha256).toString('base64')}`;
+  if (node.directPath) return `dp:${node.directPath}`;
+  if (node.url) return `url:${node.url}`;
+  return null;
+}
+
 // A reply's quotedMessage carries the sticker but usually not its sound (field 134 is
-// dropped from the quote), so keep the audio of every sound sticker the bot sees and
-// look it up by the quoted stanza id.
+// dropped from the quote), so keep the audio of every sound sticker the bot sees. Look it
+// up by the quoted stanza id, and fall back to the sticker's own content hash when that
+// misses (forwarded sticker, restart, a different account's cache, jid format changes).
 export class SoundStickerAudioCache {
   constructor({ max = 500, ttlMs = 24 * 60 * 60 * 1000, file = null, onError } = {}) {
     this.max = max;
     this.ttlMs = ttlMs;
     this.entries = new Map();
+    this.byContent = new Map();
     this.file = file;
     this.onError = onError;
     this.pending = Promise.resolve();
@@ -311,9 +324,11 @@ export class SoundStickerAudioCache {
     if (!this.file) return;
     try {
       const entries = JSON.parse(await fs.readFile(this.file, 'utf8'));
-      for (const { id, audio, emoji, seenAt } of entries.slice(-this.max)) {
+      for (const { id, sticker, audio, emoji, seenAt } of entries.slice(-this.max)) {
         if (!id || !Number.isFinite(seenAt) || Date.now() - seenAt > this.ttlMs) continue;
-        this.entries.set(id, { audio: proto.Message.AudioMessage.decode(Buffer.from(audio, 'base64')), emoji, seenAt });
+        const entry = { audio: proto.Message.AudioMessage.decode(Buffer.from(audio, 'base64')), emoji, seenAt, sticker: sticker || null };
+        this.entries.set(id, entry);
+        if (entry.sticker) this.byContent.set(entry.sticker, entry);
       }
     } catch (error) {
       if (error.code !== 'ENOENT') await this.onError?.(error);
@@ -325,9 +340,9 @@ export class SoundStickerAudioCache {
     if (!this.file) return this.pending;
     this.pending = this.pending.catch(() => {}).then(async () => {
       const entries = [];
-      for (const [id, { audio, emoji, seenAt }] of this.entries) {
+      for (const [id, { audio, emoji, seenAt, sticker }] of this.entries) {
         if (Date.now() - seenAt > this.ttlMs) continue;
-        entries.push({ id, emoji, seenAt, audio: Buffer.from(proto.Message.AudioMessage.encode(audio).finish()).toString('base64') });
+        entries.push({ id, sticker: sticker || undefined, emoji, seenAt, audio: Buffer.from(proto.Message.AudioMessage.encode(audio).finish()).toString('base64') });
       }
       await fs.mkdir(path.dirname(this.file), { recursive: true });
       const temp = `${this.file}.${process.pid}.tmp`;
@@ -341,13 +356,24 @@ export class SoundStickerAudioCache {
     return key?.remoteJid && key?.id ? `${key.remoteJid}|${key.id}` : null;
   }
 
+  // Drops the entry stored under a message id from both indexes.
+  _drop(id) {
+    const entry = this.entries.get(id);
+    if (!entry) return;
+    this.entries.delete(id);
+    if (entry.sticker && this.byContent.get(entry.sticker) === entry) this.byContent.delete(entry.sticker);
+  }
+
   remember(message, stickerNode) {
     const audio = stickerAudioOf({ node: stickerNode });
     const id = SoundStickerAudioCache.keyOf(message?.key);
     if (!audio || !id) return false;
-    this.entries.delete(id);
-    this.entries.set(id, { audio, emoji: stickerNode.soundEmoji || null, seenAt: Date.now() });
-    while (this.entries.size > this.max) this.entries.delete(this.entries.keys().next().value);
+    this._drop(id);
+    const sticker = stickerContentId(stickerNode);
+    const entry = { audio, emoji: stickerNode.soundEmoji || null, seenAt: Date.now(), sticker };
+    this.entries.set(id, entry);
+    if (sticker) this.byContent.set(sticker, entry);
+    while (this.entries.size > this.max) this._drop(this.entries.keys().next().value);
     if (this.file) {
       clearTimeout(this.timer);
       this.timer = setTimeout(() => this.save().catch((error) => this.onError?.(error)), 500);
@@ -360,14 +386,23 @@ export class SoundStickerAudioCache {
     const id = SoundStickerAudioCache.keyOf(key);
     const entry = id ? this.entries.get(id) : null;
     if (!entry) return null;
-    if (Date.now() - entry.seenAt > this.ttlMs) { this.entries.delete(id); return null; }
+    if (Date.now() - entry.seenAt > this.ttlMs) { this._drop(id); return null; }
     return entry;
   }
 
-  // Gives a downloaded sticker without sound the cached sound of the same message.
+  findByContent(node) {
+    const sticker = stickerContentId(node);
+    const entry = sticker ? this.byContent.get(sticker) : null;
+    if (!entry) return null;
+    if (Date.now() - entry.seenAt > this.ttlMs) { this.byContent.delete(sticker); return null; }
+    return entry;
+  }
+
+  // Gives a downloaded sticker without sound the cached sound of the same message, or of
+  // the same sticker image when the message lookup misses.
   attach(media) {
     if (media?.type !== 'stickerMessage' || !media.node || stickerAudioOf(media)) return Boolean(stickerAudioOf(media));
-    const entry = this.find(media.sourceMessage?.key);
+    const entry = this.find(media.sourceMessage?.key) || this.findByContent(media.node);
     if (!entry) return false;
     media.node.soundAudio = entry.audio;
     if (entry.emoji && !media.node.soundEmoji) media.node.soundEmoji = entry.emoji;

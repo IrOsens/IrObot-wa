@@ -24,7 +24,10 @@ export function parseImportantMediaLink(value, { hosts, port }) {
 }
 
 export function canUseImportantMediaLink({ jid, isOwner, isAdmin, isSelfChat, isWorker }) {
-  if (isWorker || !/^\d+(?::\d+)?@(?:s\.whatsapp\.net|lid)$/.test(jid || '')) return false;
+  if (!/^\d+(?::\d+)?@(?:s\.whatsapp\.net|lid)$/.test(jid || '')) return false;
+  // On a worker account there is no owner self-chat, but a registered bot admin
+  // DMing the worker is still privileged, so archive links work for them too.
+  if (isWorker) return Boolean(isAdmin);
   return isOwner ? Boolean(isSelfChat) : Boolean(isAdmin);
 }
 

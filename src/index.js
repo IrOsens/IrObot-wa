@@ -9,6 +9,7 @@ import { StatusInbox } from './statusInbox.js';
 import { ErrorReporter } from './errorReporter.js';
 import { reviveValue, sendRecordedEntries, visibleRecordedEntries } from './recordedMessages.js';
 import { makeTextSticker, parseTextSticker } from './textSticker.js';
+import { AiChat, aiChatEnabled } from './aiChat.js';
 import os from 'node:os';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -36,6 +37,7 @@ import {
   DEFAULT_STICKER_AUTHOR,
   IMPORTANT_HOST,
   IMPORTANT_PORT,
+  WEBHOOK_PORT,
   IMPORTANT_ROOT,
   LINKS_FILE,
   LOG_DIR,
@@ -86,6 +88,7 @@ import { canUseImportantMediaLink, ImportantStore, ImportantVault, parseImportan
 import { IMPORTANT_MAX_MEDIA_BYTES, ImportantRecorder } from './importantRecorder.js';
 import { ImportantAuth } from './importantAuth.js';
 import { ImportantWeb } from './importantWeb.js';
+import { WebhookServer, WebhookConfigStore } from './webhook.js';
 import { TAILSCALE_HOSTNAME } from './services.js';
 import { ICON, botText, card, cmd, hint as replyHint, monoCommands, progress as progressText, userErrorText } from './reply.js';
 import { pdfToImages } from './pdfImages.js';
@@ -328,6 +331,7 @@ class ViewOnceCache {
 }
 
 const workerScope = new AsyncLocalStorage();
+const aiChat = new AiChat();
 
 const ownerState = {
   sock: null,
@@ -371,6 +375,8 @@ const ownerState = {
   promptKeysFile: path.join(ROOT_DIR, 'data', 'prompt-keys.json'),
   workerStore: null,
   important: null,
+  webhook: null,
+  webhookConfig: null,
   workerHelpGif: null
 };
 
@@ -569,6 +575,10 @@ const HELP_SECTIONS = [
     ]
   },
   {
+    title: 'AI',
+    items: [{ name: 'ai', text: ',ai Ngobrol dengan ChatGPT' }]
+  },
+  {
     title: 'Reminder',
     items: [
       { name: 'remindme', text: ',remindme Reminder cepat' },
@@ -598,6 +608,7 @@ const HELP_SECTIONS = [
       { name: 'admin', text: ',admin    Atur admin' },
       { name: 'setup', text: ',setup Tujuan grup/server' },
       { name: 'config', text: ',config   Atur config' },
+      { name: 'webhook', text: ',webhook  Link webhook ke grup' },
       { name: 'backup', text: ',backup   Backup data' },
       { name: 'restore', text: ',restore  Restore data' },
       { name: 'update', text: ',update   Update bot' },
@@ -639,6 +650,7 @@ const HELP_ALIASES = {
 };
 
 const HELP_DETAILS = {
+  ai: ['Ketik ,ai <pesan>. Pakai ,ai lagi untuk bertanya lanjut.', 'Ketik ,ai reset untuk menghapus konteks obrolanmu di chat ini.', 'Teks pertanyaan dan konteks terakhir dikirim ke OpenAI.'],
   setup: ['Format: ,setup [statussave|backup|logs|changedmsg|errors]', ',setup root <path-server>', ',setup <fitur> group <nama-grup|jid>', ',setup <fitur> local [path]', 'Satu tujuan aktif per fitur. Error teknis selalu memakai grup.'],
   stext: ['Format: ,stext [-align justify|left|right|center] [-q 1-99] <teks>', 'Default rata kiri dengan jarak huruf normal; alias: kiri, kanan, tengah, kiri-kanan.', 'Stiker 512×512, Arial hitam, panel putih membulat, low quality sedikit buram. Ukuran font otomatis menyesuaikan isi.', '-q 1-99 menurunkan bitrate stiker (99 bagus, 1 hancur).', 'Contoh: ,stext -align center Halo dunia'],
   help: ['Format: ,help <command>', 'Opsi memakai -nama nilai atau -nama untuk sakelar. Kutip nilai berspasi.', 'Contoh: ,help s, ,help dl.'],
@@ -646,7 +658,7 @@ const HELP_DETAILS = {
     'Kirim/reply gambar, video, atau stiker dengan ,s [-title "judul"] [-author "nama"] [-q 1-99]. Stiker beraudio membawa audio sumbernya.',
     'Pakai ,s -audio untuk suara video. Sambil reply media, ,s -audio <link audio> [-start 1:05] [-end 1:12] mengganti audionya.',
     'Pakai ,s <link> untuk media langsung atau sosmed. Postingan carousel Instagram mengirim satu stiker per item, hingga 10.',
-    'Efek audio: -fx chipmunk, -fx deep, atau -fx earrape. Contoh: ,s -audio -fx chipmunk -q 80.',
+    'Efek audio: -fx chipmunk, -fx deep, -fx earrape, atau -fx off. Level 2–5 membuat efek lebih kuat, misalnya -fx deep4. Contoh: ,s -audio -fx chipmunk -q 80.',
     '-speed 2 mempercepat animasi dan audionya, -slow 2 memperlambat. Faktor 1–4.',
     'Potong media dengan -start 1:05 dan/atau -end 1:12. Keduanya posisi pada sumber.',
     'Owner/admin bot: ,s -full -audio mempercepat sumber dari awal hingga akhir agar muat dalam 10 detik.',
@@ -662,7 +674,7 @@ const HELP_DETAILS = {
   stimpa: [
     'Reply stiker dengan ,stimpa. Edit gambar kanvas yang dikirim bot dan kirim kembali tanpa crop.',
     'Ganti audio dengan audio/VN/video/stiker beraudio, atau link mp3/sosmed. Potong audio link dengan ,stimpa <link> -start 1:05 -end 1:12.',
-    'Di awal atau selama sesi, pakai -fx chipmunk, -fx deep, -fx earrape, atau -fx off. -speed 2 dan -slow 2 mengubah tempo animasi dan audio.',
+    'Di awal atau selama sesi, pakai -fx chipmunk, -fx deep, -fx earrape (level 2–5, misalnya -fx deep3), atau -fx off. -speed 2 dan -slow 2 mengubah tempo animasi dan audio.',
     'Pakai -q 1-99 saat membuka sesi untuk mengatur kualitas gambar dan audio.',
     'Selesaikan dengan ,end atau reaksi ✅/👍/❤️. Batalkan dengan ,cancel.'
   ],
@@ -737,6 +749,7 @@ const HELP_DETAILS = {
 };
 
 const HELP_ICONS = {
+  AI: '💬',
   Media: '🎨',
   Catatan: '📝',
   Reminder: '⏰',
@@ -887,6 +900,7 @@ async function handleHelpDetail(jid, query, context) {
 }
 
 function canShowHelpItem(commandName, jid, context) {
+  if (commandName === 'ai' && !aiChatEnabled()) return false;
   if (context?.workerPublic) return workerPublicCommandAllowed(currentWorker(), commandName);
   if (['cinta', 'test'].includes(commandName) && !workerScope.getStore()) return false;
   return Boolean(state.commandAccess?.canUseAs(commandName, jid, context?.actorJid, { owner: context?.isOwner }));
@@ -1456,12 +1470,17 @@ async function handleSticker(message, command, context) {
       await withStickerProgress(jid, 'Ambil media Instagram', () =>
         withInstagramStickerMedia(state.tools, instagram, {}, async (files) => {
           let sent = 0;
+          let hadVideo = false;
           const skipped = [];
           for (const [index, item] of files.entries()) {
             try {
               const source = { ...item, type: item.kind === 'video' ? 'videoMessage' : 'imageMessage' };
-              if (item.kind === 'video') source.crop = await detectBlackBars(state.tools, source.path);
-              await makeStickerFromSource(jid, source, options, { withAudio, range, optionalAudio: true });
+              if (item.kind === 'video') { hadVideo = true; source.crop = await detectBlackBars(state.tools, source.path); }
+              // When the sticker should have sound, a video item must really carry audio;
+              // photos never do, so they stay optional and just become silent stickers.
+              await makeStickerFromSource(jid, source, options, {
+                withAudio, range, optionalAudio: !(withAudio && item.kind === 'video')
+              });
               sent++;
             } catch (error) {
               if (!(error instanceof UserInputError) || files.length === 1) throw error;
@@ -1469,7 +1488,13 @@ async function handleSticker(message, command, context) {
             }
           }
           if (!sent) throw new UserInputError(skipped[0] || 'Media Instagram gagal dijadikan stiker.');
-          if (skipped.length) await sendText(jid, userErrorText(skipped.join('\n')));
+          const notes = [...skipped];
+          // The user asked for sound but the post only yielded photos (no video, or a
+          // Reel/video that needs login) — say so instead of quietly sending a mute sticker.
+          if (withAudio && !hadVideo) {
+            notes.push('Postingan Instagram ini tidak punya video beraudio yang bisa diambil (hanya foto, atau videonya butuh login). Isi INSTAGRAM_COOKIES_FILE di server untuk postingan yang butuh login.');
+          }
+          if (notes.length) await sendText(jid, userErrorText(notes.join('\n')));
           return sent;
         }));
       return;
@@ -2701,7 +2726,7 @@ function formatStimpaSession(session) {
     ...(effect && effect !== 'off' ? [`• Efek audio: ${effect}`] : []),
     ...(speed !== 1 ? [`• Kecepatan: ${speed < 1 ? `-slow ${1 / speed}` : `-speed ${speed}`}`] : []),
     replyHint('Ganti audio: kirim audio/VN/video, stiker beraudio, link mp3, atau link TikTok/IG/YouTube (mis. -start 1:05 -end 1:12). Boleh audio saja tanpa edit gambar.'),
-    replyHint('Ketik -fx chipmunk, -fx deep, -fx earrape, -fx off, -speed 2, atau -slow 2.'),
+    replyHint('Ketik -fx chipmunk, -fx deep, -fx earrape (level 2–5, misalnya -fx deep3), -fx off, -speed 2, atau -slow 2.'),
     '',
     `✅ Buat ${session.animated ? 'stiker bergerak' : 'stiker'}: ${cmd(',end')} atau ✅/👍/❤️`,
     `✖️ Batal: ${cmd(',cancel')} atau ❌/👎/❎`
@@ -3606,7 +3631,7 @@ async function handleButton(message, command) {
 async function handleAllow(message, command) {
   const jid = message.key.remoteJid;
   const { scope, enabled } = parseAllowArgs(command.args);
-  const commands = ['help', 's', 'smeme', 'resend', 'qr', 'tovideo', 'stimpa']
+  const commands = ['help', 's', 'smeme', 'resend', 'qr', 'tovideo', 'stimpa', ...(aiChatEnabled() ? ['ai'] : [])]
     .filter((name) => PUBLIC_COMMANDS.has(name))
     .map((name) => `${COMMAND_PREFIX}${name}`)
     .join(', ');
@@ -3962,6 +3987,30 @@ function isNamedMutation(command) {
   return command.args.length > 1;
 }
 
+async function handleAiChat(message, command, context) {
+  const jid = message.key.remoteJid;
+  if (Date.now() - timestampMs(message) > 5 * 60_000) return;
+  const workerId = workerScope.getStore()?.workerId ?? null;
+  let text;
+  try {
+    if (!aiChatEnabled()) throw new UserInputError('Fitur AI belum diaktifkan.');
+    text = await aiChat.reply({
+      bot: workerId,
+      chat: jid,
+      actor: context.actorJid,
+      question: command.rawArgs,
+      prefix: COMMAND_PREFIX
+    });
+  } catch (error) {
+    if (error instanceof UserInputError) text = userErrorText(error.message);
+    else {
+      await logger.warn('AI Codex request failed', { workerId, code: error.cause?.code }).catch(() => {});
+      text = userErrorText('AI sedang tidak tersedia. Coba lagi nanti.');
+    }
+  }
+  if (isBotEnabled()) await sendBotMessage(jid, { text }, { quoted: message });
+}
+
 async function handleCommand(message, command, context = commandContext(message)) {
   const jid = message.key.remoteJid;
   switch (command.name) {
@@ -3975,6 +4024,12 @@ async function handleCommand(message, command, context = commandContext(message)
     }
     case 'help':
       await handleHelp(jid, command, context);
+      break;
+    case 'ai':
+      // Run inference outside the input queue so other WhatsApp commands can continue.
+      void handleAiChat(message, command, context)
+        .catch((error) => handleFailure(error, { jid, text: `${COMMAND_PREFIX}ai`, messageId: message.key?.id }))
+        .catch(() => {});
       break;
     case 'status':
       if ((command.args[0] || '').toLowerCase() === 'bot') await handleStatusBot(jid);
@@ -4131,6 +4186,9 @@ async function handleCommand(message, command, context = commandContext(message)
     case 'config':
       await handleConfigCommand(message, command, context);
       break;
+    case 'webhook':
+      await handleWebhookCommand(message, command);
+      break;
     case 'changedmsg':
       await handleChangedMsgCommand(message, command, context);
       break;
@@ -4224,6 +4282,7 @@ async function onMessageUpsert(event) {
       state.viewOnceCache.remember(message);
       rememberSoundSticker(message);
       if (!message.message?.protocolMessage) await maybeMirrorChangedMessage(message);
+      if (command?.name === 'ai' && event.type !== 'notify') continue;
       const archiveDm = command?.name === 's' && canUseArchivedSticker(message, context)
         && importantStickerLink(parseStickerCommand(command.rawArgs).url);
       if (context.isOwner && adminWorkerSession && !archiveDm && await handleAdminSessionMessage(message, text, command)) continue;
@@ -5259,6 +5318,7 @@ async function handleWorkerAllow(worker, jid, command) {
   const updated = await state.workerStore.setPublicChat(worker.id, jid, enabled);
   const commands = [...WORKER_PUBLIC_COMMANDS]
     .filter((name) => workerPublicCommandAllowed(updated, name))
+    .filter((name) => name !== 'ai' || aiChatEnabled())
     .map((name) => `${COMMAND_PREFIX}${name}`)
     .join(', ');
   await sendText(jid, [
@@ -5639,6 +5699,115 @@ async function setImportantRetention(id, enabled) {
   });
 }
 
+// A Discord-style webhook: another service POSTs text to a private link and the bot relays it to
+// the chat where ,webhook on was run (any group or DM). The link appears right there. The server
+// listens on loopback + VPN only; admins manage it with ,webhook.
+async function setupWebhook() {
+  state.webhookConfig = new WebhookConfigStore();
+  await state.webhookConfig.load();
+  state.webhook = new WebhookServer({
+    port: WEBHOOK_PORT,
+    logger,
+    deliver: deliverWebhookMessage,
+    targetName: () => state.webhookConfig?.snapshot().targetName || ''
+  });
+  if (state.webhookConfig.enabled) {
+    state.webhook.setToken(state.webhookConfig.snapshot().token);
+    await state.webhook.start().catch((error) => logger.warn('Webhook start failed', { error: error.message }));
+  }
+}
+
+// Relays one webhook payload to the bound chat. Throws with a .status so the HTTP side can answer.
+async function deliverWebhookMessage({ content, username }) {
+  const config = state.webhookConfig?.snapshot();
+  if (!config?.targetJid) throw Object.assign(new Error('Tujuan webhook belum diset. Ketik ,webhook on di chat tujuan.'), { status: 503 });
+  if (!state.connected || !state.sock) throw Object.assign(new Error('WhatsApp sedang tidak terhubung.'), { status: 503 });
+  const text = username ? `*${username}*\n${content}` : content;
+  await sendBotMessage(config.targetJid, { text });
+}
+
+function webhookChatName(jid) {
+  if (jid.endsWith('@g.us')) return state.groups.get(jid)?.subject || state.chatDirectory.nameFor(jid) || 'grup ini';
+  return state.chatDirectory.nameFor(jid) || 'chat ini';
+}
+
+function webhookUrlLines() {
+  const hosts = state.webhook?.hosts || [];
+  const token = state.webhookConfig?.snapshot().token;
+  if (!token || !hosts.length) return ['(belum ada alamat aktif — server atau VPN belum siap)'];
+  const label = { local: 'Lokal', tailscale: 'Tailscale', netbird: 'NetBird' };
+  return hosts.map((host) => `• ${label[host.kind] || host.kind}: http://${host.name || host.ip}:${WEBHOOK_PORT}/hook/${token}`);
+}
+
+function webhookStatusText() {
+  const config = state.webhookConfig?.snapshot();
+  if (!config?.enabled || !config.token) {
+    return 'Webhook: nonaktif.\nKetik ,webhook on di chat yang mau jadi tujuan. Link-nya muncul di sini, lalu service lain bisa kirim pesan lewat link itu.';
+  }
+  return [
+    `Webhook: aktif → ${config.targetName || 'chat tujuan'}.`,
+    '',
+    ...webhookUrlLines(),
+    '',
+    'Kirim POST {"content":"pesan"} atau teks biasa ke link di atas. Rahasiakan link ini — siapa pun yang punya link bisa kirim ke chat tujuan.',
+    'Ganti token: ,webhook reset · matikan: ,webhook off · uji: ,webhook test.'
+  ].join('\n');
+}
+
+async function handleWebhookCommand(message, command) {
+  const jid = message.key.remoteJid;
+  const config = state.webhookConfig;
+  const server = state.webhook;
+  if (!config || !server) { await sendText(jid, 'Webhook belum siap, coba lagi sebentar.'); return; }
+  const action = (command.args[0] || '').toLowerCase();
+
+  if (!action || action === 'status' || action === 'info') {
+    await sendText(jid, webhookStatusText());
+    return;
+  }
+  if (['on', 'create', 'enable'].includes(action)) {
+    const name = webhookChatName(jid);
+    await config.enable({ targetJid: jid, targetName: name });
+    server.setToken(config.snapshot().token);
+    await server.start();
+    await sendText(jid, [
+      `Webhook aktif → pesan dari link akan dikirim ke ${name}.`,
+      '',
+      ...webhookUrlLines(),
+      '',
+      'Pakai seperti webhook Discord: POST {"content":"pesan"} atau teks biasa. Rahasiakan link ini.',
+      'Ganti token: ,webhook reset · matikan: ,webhook off · uji: ,webhook test.'
+    ].join('\n'));
+    return;
+  }
+  if (['reset', 'rotate'].includes(action)) {
+    if (!config.snapshot().token) { await sendText(jid, 'Webhook belum aktif. Ketik ,webhook on dulu di chat tujuan.'); return; }
+    await config.reset();
+    server.setToken(config.snapshot().token);
+    if (!server.running) await server.start();
+    await sendText(jid, `Token baru dibuat, link lama sudah mati.\n\n${webhookUrlLines().join('\n')}`);
+    return;
+  }
+  if (['off', 'delete', 'disable'].includes(action)) {
+    await config.disable();
+    server.setToken(null);
+    await server.stop();
+    await sendText(jid, 'Webhook dimatikan. Semua link lama berhenti berfungsi.');
+    return;
+  }
+  if (action === 'test') {
+    if (!config.enabled) { await sendText(jid, 'Webhook belum aktif. Ketik ,webhook on dulu di chat tujuan.'); return; }
+    try {
+      await deliverWebhookMessage({ username: 'IrObot', content: `Tes webhook (${new Date().toLocaleString('id-ID')}).` });
+      await sendText(jid, `Pesan tes dikirim ke ${config.snapshot().targetName || 'chat tujuan'}.`);
+    } catch (error) {
+      await sendText(jid, `Gagal kirim tes: ${error.message}`);
+    }
+    return;
+  }
+  await sendText(jid, 'Pakai: ,webhook (status) · ,webhook on · ,webhook reset · ,webhook off · ,webhook test.');
+}
+
 // The Web UI only runs while at least one worker uses the service.
 async function syncImportantWeb() {
   const web = state.important?.web;
@@ -5963,6 +6132,7 @@ async function main() {
   await state.soundStickerCache.load();
   state.workerStore = await new WorkerStore().load();
   await setupImportant();
+  await setupWebhook();
   state.pdfSessions = new PdfSessions(state.tools);
   state.toVideoSessions = new ToVideoSessions(state.tools);
   state.stimpaSessions = new StimpaSessions();

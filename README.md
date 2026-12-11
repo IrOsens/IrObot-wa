@@ -137,7 +137,8 @@ systemctl --user disable --now irobot-wa
 - Reminder/task: `,task list|add|loop|repeat|record|pause|stop|resume|del`, `,remindme <teks> -duration <durasi>`
 - Save: `,save`, `,save update`, `,load`, `,load <id|judul>`, `,load del <id|judul>`, `,load rename <id|judul> <judul-baru>`
 - Note/link: `,note list|add|get|del|rename`, `,link list|add|get|del|rename`
-- Utility: `,info`, `,typing`, `,status`, `,status bot`, `,health`, `,wol`, `,backup`, `,restore`, `,clear`, `,update`, `,pull`, `,restartbot`, `,allow`, `,admin`, `,pause`, `,resume`, `,anticall`, `,changedmsg`, `,statussave`, `,config`, `,log`, `,net`, `,button`
+- AI: `,ai <pesan>`, `,ai reset`
+- Utility: `,info`, `,typing`, `,status`, `,status bot`, `,health`, `,wol`, `,backup`, `,restore`, `,clear`, `,update`, `,pull`, `,restartbot`, `,allow`, `,admin`, `,pause`, `,resume`, `,anticall`, `,changedmsg`, `,statussave`, `,config`, `,webhook`, `,log`, `,net`, `,button`
 - Worker: `,jadibot`, `,jadibot -kode`, `,worker list|info|session|exit|service|default|key`, `,cinta`
 - Session: `,end`, `,cancel`, `,confirm`
 
@@ -241,7 +242,7 @@ Stiker bergerak dengan gambar edit:
 - `,s <link Instagram>` membuat satu stiker per foto atau video sesuai urutan carousel, hingga 10 item. `,s -audio <link>` menyertakan suara video jika tersedia. Untuk Reel atau video sosmed lain, tambahkan waktu mulai jika perlu, misalnya `,s -audio <link> -start 1:05`.
 - `,s http://minipc:8790/api/w/<worker>/media/<id>` membuat stiker dari arsip Important. Owner memakainya di chat sendiri, admin bot lewat DM. URL harus memakai alamat dan port Important milik bot.
 - `,s -audio <link mp3 / TikTok / IG / YouTube> [-start 1:05] [-end 1:12]` sambil kirim/reply gambar, stiker, atau video memakai link sebagai sumber suara.
-- Pakai `-fx chipmunk` untuk pitch tinggi, `-fx deep` untuk pitch rendah, atau `-fx earrape` untuk distorsi dengan pembatas puncak. Contoh `,s -audio -fx deep -q 80` sambil reply video, atau `,stimpa -fx chipmunk` sambil reply stiker beraudio. Di sesi `,stimpa`, kirim opsi efek sebagai teks. `-fx off` menghapus efek yang dipilih.
+- Pakai `-fx chipmunk` untuk pitch tinggi, `-fx deep` untuk pitch rendah, atau `-fx earrape` untuk distorsi dengan pembatas puncak. Tambahkan level 2–5 jika perlu, misalnya `-fx chipmunk3` atau `-fx deep4`. Contoh `,s -audio -fx deep2 -q 80` sambil reply video, atau `,stimpa -fx chipmunk` sambil reply stiker beraudio. Di sesi `,stimpa`, kirim opsi efek sebagai teks. `-fx off` menghapus efek yang dipilih.
 - `-speed 2` mempercepat animasi dan audionya, `-slow 2` memperlambat keduanya. Rentang faktor 1–4. Pada stiker diam beraudio, opsi ini mengubah tempo audionya.
 - Khusus owner dan admin bot, reply video dengan `,s -full -audio` atau sertakan URL. Bot mempercepat sumber dari awal hingga akhir supaya muat dalam 10 detik. Hapus waktu mulai, `-speed`, atau `-slow` saat memakai `-full`.
 - `,dl <link>` mengunduh video (maks 720p, 64 MB) atau semua foto carousel (maks 10) dari TikTok, Instagram, YouTube, dll. lalu mengirimnya ke chat. `,dl -mp3 <link>` hanya audio. Bisa juga reply pesan berisi link. Folder unduhan langsung dihapus setelah terkirim.
@@ -398,6 +399,26 @@ workers/pending/      sesi QR sementara, dibersihkan saat startup
 ```
 
 Folder `workers/` tidak ikut `,backup` (backup hanya mencakup `data/`).
+
+## Webhook (kirim pesan dari service lain)
+
+Mirip webhook Discord: service lain melakukan `POST` ke sebuah link rahasia, lalu bot meneruskan isinya sebagai pesan WhatsApp ke chat tujuan. Dikelola dengan `,webhook` (hanya owner).
+
+- `,webhook on` di chat/grup tujuan → link muncul di situ dan jadi tujuan relay. Jalankan lagi di chat lain untuk memindah tujuan (token tetap).
+- `,webhook` menampilkan status dan link. `,webhook reset` membuat token baru (link lama mati). `,webhook off` mematikan dan menghapus token. `,webhook test` mengirim pesan uji.
+- Server hanya listen di `127.0.0.1` (localhost, service di mesin yang sama) serta IP Tailscale dan NetBird — tidak pernah ke LAN atau interface publik. Port `webhook.port` (default `8791`). VPN yang baru nyala dicek ulang tiap menit.
+- Format body: JSON `{"content":"pesan"}` (alias `text`/`message`), opsional `{"username":"sumber"}` sebagai label tebal; atau `Content-Type: text/plain` dengan teks mentah; atau form `content=...`. `GET` ke link mengembalikan identitas webhook tanpa mengirim apa pun. Pesan dibatasi 4096 karakter dan maksimal 20 pesan per 10 detik.
+- Contoh: `curl -X POST http://minipc.netbird.cloud:8791/hook/<token> -H 'Content-Type: application/json' --data '{"content":"deploy sukses","username":"CI"}'`. Token adalah satu-satunya pengaman, jadi rahasiakan link. Config disimpan di `data/webhook.json` (tidak ikut repo).
+
+## Obrolan AI di WhatsApp
+
+- Kirim `,ai jelaskan cara kerja DNS`. Untuk bertanya lanjut, kirim `,ai` diikuti pertanyaan berikutnya. `,ai reset` menghapus konteks pengirim di chat itu.
+- Owner bisa membuka akses bagi pengguna lain dengan `,allow here on` di chat atau grup tujuan. Chat yang sudah dibuka lewat `,allow all on` juga mendapat akses saat fitur AI aktif. Worker yang mengizinkan command default memakai aturan akses publik worker.
+- Bot memakai GPT-6 Luna dengan reasoning rendah lewat Codex CLI yang sudah login ke ChatGPT. Semua permintaan memakai kuota akun ChatGPT yang menjalankan Codex.
+- Bot mengirim teks pertanyaan dan maksimal satu pasang pertanyaan-jawaban sebelumnya ke OpenAI. Konteks disimpan di memori per akun bot, chat, dan pengirim, lalu kedaluwarsa setelah 30 menit.
+- Pertanyaan dibatasi 1.000 karakter dan balasan WhatsApp 900 karakter. Batas pemakaian adalah 5 pertanyaan per pengirim dalam 10 menit dan 20 pertanyaan per jam untuk seluruh bot dan worker.
+
+Untuk mengaktifkan fitur, pastikan `codex login status` menunjukkan login ChatGPT pada akun Linux yang akan menjalankan Codex, lalu tambahkan `AI_CODEX_ENABLED=1` ke `.env` dan restart bot. Jika service berjalan sebagai root, set juga `AI_CODEX_USER` ke akun Linux tersebut dan `AI_CODEX_BIN` ke path absolut executable Codex, misalnya `/home/iro/.local/bin/codex`. Service memanggil Codex lewat `runuser` agar memakai login akun tersebut.
 
 ## Fitur yang Bergantung Tool Sistem
 

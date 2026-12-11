@@ -15,6 +15,7 @@ export const TEMP_DIR = path.join(ROOT_DIR, 'temp');
 export const TASKS_FILE = path.join(DATA_DIR, 'tasks.json');
 export const CONFIG_FILE = path.join(DATA_DIR, 'config.json');
 export const COMMAND_ACCESS_FILE = path.join(DATA_DIR, 'command-access.json');
+export const WEBHOOK_FILE = path.join(DATA_DIR, 'webhook.json');
 export const BOT_STATE_FILE = path.join(DATA_DIR, 'bot-state.json');
 export const TYPING_STATE_FILE = path.join(DATA_DIR, 'typing-state.json');
 export const CHANGED_MESSAGES_FILE = path.join(DATA_DIR, 'changed-messages.json');
@@ -79,6 +80,9 @@ export const DEFAULT_APP_CONFIG = {
     host: '',
     port: 8790
   },
+  webhook: {
+    port: 8791
+  },
   update: {
     restartMode: 'systemctl',
     systemdService: 'irobot-wa.service',
@@ -104,6 +108,7 @@ export const TASK_TARGET_NAMES = asStringArray(APP_CONFIG.targets?.taskChats, ['
 export const IMPORTANT_ROOT = APP_CONFIG.important?.root || path.join(DATA_DIR, 'important');
 export const IMPORTANT_HOST = APP_CONFIG.important?.host || '';
 export const IMPORTANT_PORT = Number(APP_CONFIG.important?.port) || 8790;
+export const WEBHOOK_PORT = Number(APP_CONFIG.webhook?.port) || 8791;
 export const DEFAULT_STICKER_AUTHOR = APP_CONFIG.sticker?.defaultAuthor || 'IrO';
 export const DEFAULT_STICKER_TITLE = APP_CONFIG.sticker?.defaultTitle || ':3';
 export const PDF_DEFAULT_FILE_NAME = APP_CONFIG.pdf?.defaultFileName || BOT_NAME;
