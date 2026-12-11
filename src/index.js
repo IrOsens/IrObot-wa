@@ -4066,8 +4066,9 @@ async function maybeAutoReplyAi(message, context) {
   const jid = message.key.remoteJid;
   if (!aiShouldAutoReply(jid, context)) return;
   if (!getMessageText(message).trim()) return; // media tanpa teks: AI text-only, abaikan isinya
-  // Toggle rekam+AI per-chat (Fase 2). isPaused async — harus di-await.
-  if (await state.important?.store?.isPaused?.('me', jid)) return;
+  // Toggle rekam+AI per-chat (Fase 2). 'me' belum jadi worker valid di store sampai Fase 2,
+  // jadi isPaused bisa throw — bungkus agar tidak memblokir balasan.
+  try { if (await state.important?.store?.isPaused?.('me', jid)) return; } catch { /* no 'me' store yet */ }
   await state.sock.presenceSubscribe(jid).catch(() => {});
   scheduleAiReply(jid, message);
 }
