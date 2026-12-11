@@ -73,7 +73,10 @@ export class ImportantVault {
   decryptJson(buffer) { return JSON.parse(this.decrypt(buffer).toString('utf8')); }
 }
 
+// Reserved non-numeric worker ids. 'me' is the bot's own main account (AI auto-reply + monitoring).
+const RESERVED_WORKER_IDS = new Set(['me']);
 const workerKey = (workerId) => {
+  if (RESERVED_WORKER_IDS.has(workerId)) return String(workerId);
   const id = Number(workerId);
   if (!Number.isInteger(id) || id <= 0) throw new Error('Worker id tidak valid.');
   return String(id);

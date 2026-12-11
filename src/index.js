@@ -4041,9 +4041,20 @@ function noteAiPresence(id, presences) {
   else aiPeerComposing.delete(id);
 }
 
-async function aiStyleSamples(/* jid */) {
-  // Fase 2: baca pesan yang ditulis sendiri oleh owner di chat ini dari Important store.
-  return [];
+// Contoh gaya menulis owner di chat ini: pesan yang dikirim sendiri (fromMe), diambil dari
+// rekaman akun utama ('me') di Important store, untuk ditiru nadanya.
+async function aiStyleSamples(jid) {
+  try {
+    const store = state.important?.store;
+    if (!store) return [];
+    const msgs = await store.messages('me', jid, { limit: 80 });
+    return msgs
+      .filter((m) => m.fromMe && m.t === 'msg' && typeof m.text === 'string' && m.text.trim())
+      .map((m) => m.text.trim())
+      .slice(-12);
+  } catch {
+    return [];
+  }
 }
 
 function aiShouldAutoReply(jid, context) {
@@ -4066,9 +4077,8 @@ async function maybeAutoReplyAi(message, context) {
   const jid = message.key.remoteJid;
   if (!aiShouldAutoReply(jid, context)) return;
   if (!getMessageText(message).trim()) return; // media tanpa teks: AI text-only, abaikan isinya
-  // Toggle rekam+AI per-chat (Fase 2). 'me' belum jadi worker valid di store sampai Fase 2,
-  // jadi isPaused bisa throw — bungkus agar tidak memblokir balasan.
-  try { if (await state.important?.store?.isPaused?.('me', jid)) return; } catch { /* no 'me' store yet */ }
+  // Toggle rekam+AI per-chat: chat yang di-pause di web UI tidak dibalas (req #8).
+  try { if (await state.important?.store?.isPaused?.('me', jid)) return; } catch { /* store belum siap */ }
   await state.sock.presenceSubscribe(jid).catch(() => {});
   scheduleAiReply(jid, message);
 }
@@ -4341,7 +4351,21 @@ async function handleCommand(message, command, context = commandContext(message)
   }
 }
 
+// Record the main account's own DMs into the 'me' Important store (for AI style mimicry and
+// the upcoming 'me' tab). DM-only to avoid the group firehose; group recording is a later step.
+function recordMainAccountDm(event) {
+  if (!isBotEnabled() || !state.important?.recorder) return;
+  const messages = (event.messages || []).filter((m) => {
+    const jid = m.key?.remoteJid;
+    return jid && jid !== 'status@broadcast' && isDirectChatJid(jid);
+  });
+  if (!messages.length) return;
+  state.important.recorder.record('me', state.sock, { ...event, messages })
+    .catch((error) => logger.warn('Main-account record failed', { error: error?.message }).catch(() => {}));
+}
+
 async function onMessageUpsert(event) {
+  recordMainAccountDm(event);
   for (const message of event.messages || []) {
     if (!message.message && message.key?.isViewOnce && message.key.remoteJid && isBotEnabled()) {
       // WhatsApp kept the view-once media on the phone; remember the placeholder for reply/react hints.
