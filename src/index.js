@@ -4044,9 +4044,8 @@ async function handleAiChat(message, command, context) {
     const op = (command.args[1] || '').toLowerCase();
     if (op === 'on' || op === 'off') {
       await store?.updateChat?.('me', jid, { aiReply: op === 'on' ? true : undefined, isGroup: true, lastTs: Date.now() });
-      if (op === 'on' && aiChat.groupMode === 'off') await aiChat.setGroupMode('active'); // supaya langsung jalan
-      const extra = op === 'on' && aiChat.groupMode === 'mention' ? ' (mode: hanya saat di-tag)' : '';
-      await sendBotMessage(jid, { text: op === 'on' ? `🤖 AI diaktifkan di grup ini${extra}.` : '🤖 AI dimatikan di grup ini.' }, { quoted: message });
+      const extra = op === 'on' && aiChat.groupMode === 'mention' ? ' (hanya saat di-tag)' : '';
+      await sendBotMessage(jid, { text: op === 'on' ? `🤖 AI diaktifkan di grup ini${extra}. Aktif selama Mode AI nyala.` : '🤖 AI dimatikan di grup ini.' }, { quoted: message });
       return;
     }
     const on = Boolean((await store?.chat?.('me', jid))?.aiReply);
@@ -4155,21 +4154,22 @@ function isBotMentioned(message) {
 }
 
 const aiGroupCadence = new Map(); // groupJid -> { count, threshold }
-function nextGroupThreshold() {
-  const lo = aiChat.groupMin || 5;
-  const hi = Math.max(lo, aiChat.groupMax || 10);
-  return lo + Math.floor(Math.random() * (hi - lo + 1)); // acak lo..hi
+function randRange(lo, hi) {
+  const a = Math.max(1, lo || 5);
+  const b = Math.max(a, hi || 10);
+  return a + Math.floor(Math.random() * (b - a + 1));
 }
 const AI_DM_QUOTE_CHANCE = 0.35; // DM sesekali nge-quote pesan terakhir
 
 // Kembalikan true jika AI harus membalas pesan grup ini sekarang (dan perbarui penghitung).
-function groupShouldReply(jid, mentioned) {
-  if (aiChat.groupMode === 'off') return false;
-  if (mentioned) { aiGroupCadence.set(jid, { count: 0, threshold: nextGroupThreshold() }); return true; }
-  if (aiChat.groupMode !== 'active') return false; // mode 'mention' hanya balas saat di-tag
-  const entry = aiGroupCadence.get(jid) || { count: 0, threshold: nextGroupThreshold() };
+// Grup yang diaktifkan (per-grup): selalu balas saat di-tag; selain itu tiap N pesan (acak lo..hi).
+// groupMode 'mention' = hanya saat di-tag. Interval per-grup (lo/hi) default dari setelan global.
+function groupShouldReply(jid, mentioned, lo, hi) {
+  if (mentioned) { aiGroupCadence.set(jid, { count: 0, threshold: randRange(lo, hi) }); return true; }
+  if (aiChat.groupMode === 'mention') return false; // hanya saat di-tag
+  const entry = aiGroupCadence.get(jid) || { count: 0, threshold: randRange(lo, hi) };
   entry.count += 1;
-  if (entry.count >= entry.threshold) { aiGroupCadence.set(jid, { count: 0, threshold: nextGroupThreshold() }); return true; }
+  if (entry.count >= entry.threshold) { aiGroupCadence.set(jid, { count: 0, threshold: randRange(lo, hi) }); return true; }
   aiGroupCadence.set(jid, entry);
   return false;
 }
@@ -4184,9 +4184,11 @@ async function maybeAutoReplyAi(message, context) {
     let chat = null;
     try { chat = await state.important?.store?.chat?.('me', jid); } catch { /* store belum siap */ }
     if (!chat?.aiReply) return;
-    // Grup aktif: selalu balas saat di-tag; selain itu ikut mode/cadence. Balas nge-quote saat di-tag.
+    // Interval per-grup kalau diset, selain itu pakai default global.
+    const lo = chat.aiMin || aiChat.groupMin || 5;
+    const hi = chat.aiMax || aiChat.groupMax || 10;
     const mentioned = isBotMentioned(message);
-    if (!groupShouldReply(jid, mentioned)) return;
+    if (!groupShouldReply(jid, mentioned, lo, hi)) return;
     scheduleAiReply(jid, message, { quoted: mentioned ? message : null, cooldownMs: 1500 });
     return;
   }

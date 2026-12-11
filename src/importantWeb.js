@@ -525,6 +525,28 @@ export class ImportantWeb {
       json(res, 200, { ok: true, logging: !chat.paused });
       return;
     }
+    // Toggle balasan AI per-grup (hanya worker 'me', jid grup). Opsional interval min/max.
+    const aireply = rest.match(/^chats\/([^/]+)\/aireply$/);
+    if (aireply && req.method === 'PUT') {
+      const jid = decodeURIComponent(aireply[1]);
+      if (workerId !== 'me' || !jid.endsWith('@g.us')) { json(res, 400, { error: 'Hanya untuk grup di tab Saya.' }); return; }
+      const body = await readJson(req);
+      const clamp = (v) => { const n = Math.trunc(Number(v)); return Number.isFinite(n) ? Math.min(100, Math.max(1, n)) : null; };
+      const patch = { aiReply: body.enabled ? true : undefined, isGroup: true };
+      if (body.enabled) patch.lastTs = Date.now();
+      let min = clamp(body.min);
+      let max = clamp(body.max);
+      if (min !== null || max !== null) {
+        if (min === null) min = max;
+        if (max === null) max = min;
+        if (max < min) max = min;
+        patch.aiMin = min;
+        patch.aiMax = max;
+      }
+      const chat = await this.store.updateChat(workerId, jid, patch);
+      json(res, 200, { ok: true, aiReply: Boolean(chat.aiReply), aiMin: chat.aiMin || null, aiMax: chat.aiMax || null });
+      return;
+    }
     const media = rest.match(/^media\/([A-Za-z0-9_-]+)$/);
     if (media && req.method === 'GET') {
       if (gated) { json(res, 403, { error: 'Mode AI mati: isi terkunci.' }); return; }

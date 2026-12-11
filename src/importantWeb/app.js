@@ -390,6 +390,18 @@ function renderChatHeader() {
   $('chat-sub').textContent = parts.join(' · ');
   $('chat-logging').disabled = false;
   renderLogging(!chat.paused);
+  renderGroupAi(chat);
+}
+
+// Toggle balas AI per-grup (hanya tab 'me', chat grup).
+function renderGroupAi(chat) {
+  const isMeGroup = state.workerId === 'me' && chat.isGroup;
+  $('chat-ai-wrap').hidden = !isMeGroup;
+  $('chat-ai-range').hidden = !(isMeGroup && chat.aiReply);
+  if (!isMeGroup) return;
+  $('chat-ai').checked = Boolean(chat.aiReply);
+  $('chat-ai-min').value = chat.aiMin || '';
+  $('chat-ai-max').value = chat.aiMax || '';
 }
 
 function renderLogging(on) {
@@ -399,6 +411,37 @@ function renderLogging(on) {
   footer.textContent = on ? 'Hanya baca · log dari worker' : '⏸ Log chat ini dimatikan · pesan baru tidak dicatat';
   footer.classList.toggle('paused', !on);
 }
+
+$('chat-ai').addEventListener('change', async (event) => {
+  const enabled = event.target.checked;
+  const jid = state.chatJid;
+  event.target.disabled = true;
+  try {
+    const d = await api(`${chatPath(jid)}/aireply`, { method: 'PUT', body: JSON.stringify({ enabled }) });
+    const chat = state.chats.find((item) => item.jid === jid);
+    if (chat) { chat.aiReply = d.aiReply || undefined; chat.aiMin = d.aiMin || undefined; chat.aiMax = d.aiMax || undefined; }
+    $('chat-ai-range').hidden = !enabled;
+  } catch (error) {
+    event.target.checked = !enabled;
+    $('chat-footer').textContent += ` · Gagal: ${error.message}`;
+  } finally {
+    event.target.disabled = false;
+  }
+});
+
+$('chat-ai-range-save').addEventListener('click', async () => {
+  const jid = state.chatJid;
+  const min = Number($('chat-ai-min').value) || undefined;
+  const max = Number($('chat-ai-max').value) || undefined;
+  try {
+    const d = await api(`${chatPath(jid)}/aireply`, { method: 'PUT', body: JSON.stringify({ enabled: true, min, max }) });
+    const chat = state.chats.find((item) => item.jid === jid);
+    if (chat) { chat.aiMin = d.aiMin || undefined; chat.aiMax = d.aiMax || undefined; }
+    if (d.aiMin) { $('chat-ai-min').value = d.aiMin; $('chat-ai-max').value = d.aiMax; }
+  } catch (error) {
+    $('chat-footer').textContent += ` · Gagal: ${error.message}`;
+  }
+});
 
 $('chat-logging').addEventListener('change', async (event) => {
   const enabled = event.target.checked;

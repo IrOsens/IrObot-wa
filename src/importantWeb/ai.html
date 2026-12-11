@@ -44,14 +44,13 @@
 
   <section class="ai-card">
     <h2>Balasan di grup</h2>
-    <p class="muted">AI hanya membalas di grup yang kamu aktifkan manual: ketik <code>,ai group on</code> di dalam grup itu (<code>,ai group off</code> untuk mematikan). Pilihan di bawah ini mengatur <em>perilaku</em> untuk grup yang sudah diaktifkan.</p>
+    <p class="muted">Aktifkan AI per-grup lewat toggle <strong>AI</strong> di sebelah toggle Log pada grup itu (di tab Saya), atau ketik <code>,ai group on</code> di grup. Grup aktif akan dibalas selama Mode AI nyala.</p>
     <select id="group-mode" class="ai-select">
-      <option value="off">Nonaktif (tidak balas di grup)</option>
+      <option value="active">Balas saat di-tag ATAU tiap N pesan</option>
       <option value="mention">Hanya saat di-tag (@mention)</option>
-      <option value="active">Aktif: saat di-tag atau tiap N pesan</option>
     </select>
     <div id="group-range" class="config-row" style="margin-top:12px">
-      <span class="config-label">Balas tiap (acak) antara</span>
+      <span class="config-label">Default interval (acak) antara</span>
       <div class="config-edit">
         <input id="group-min" type="number" min="1" max="100" step="1">
         <span class="config-ro">s/d</span>
@@ -60,7 +59,7 @@
         <button id="save-group-range" type="button">Simpan</button>
       </div>
     </div>
-    <p class="muted">Tag (@mention) selalu diprioritaskan — langsung dibalas. Rentang ini hanya untuk pesan biasa di mode "Aktif".</p>
+    <p class="muted">Tag (@mention) selalu diprioritaskan. Interval di sini jadi default; tiap grup bisa punya interval sendiri di tab Saya.</p>
   </section>
 
   <section class="ai-card">

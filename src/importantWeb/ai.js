@@ -73,10 +73,10 @@ async function load() {
     $('dm-enabled').checked = d.dmEnabled !== false;
     $('sticker-replies').checked = Boolean(d.stickerReplies);
     $('persona').value = d.persona || '';
-    $('group-mode').value = d.groupMode || 'off';
+    $('group-mode').value = (d.groupMode === 'mention') ? 'mention' : 'active';
     $('group-min').value = d.groupMin || 5;
     $('group-max').value = d.groupMax || 10;
-    $('group-range').style.display = (d.groupMode === 'active') ? '' : 'none';
+    $('group-range').style.display = ($('group-mode').value === 'active') ? '' : 'none';
     schedules = (d.schedules || []).map((s) => ({ start: s.start, end: s.end }));
     renderSchedules();
     const now = d.enabled ? 'AKTIF' : 'nonaktif';

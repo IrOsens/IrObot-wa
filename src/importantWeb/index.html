@@ -79,8 +79,21 @@
               <span class="slider" aria-hidden="true"></span>
               <span class="switch-label" id="chat-logging-label">Log</span>
             </label>
+            <label class="switch" id="chat-ai-wrap" title="Balas AI di grup ini (saat Mode AI nyala)" hidden>
+              <input id="chat-ai" type="checkbox">
+              <span class="slider" aria-hidden="true"></span>
+              <span class="switch-label">AI</span>
+            </label>
           </div>
         </header>
+        <div id="chat-ai-range" class="history-tools" hidden>
+          <span class="btn-plain" style="cursor:default">Balas grup tiap</span>
+          <input id="chat-ai-min" type="number" min="1" max="100" step="1" aria-label="minimal pesan">
+          <span>–</span>
+          <input id="chat-ai-max" type="number" min="1" max="100" step="1" aria-label="maksimal pesan">
+          <span>pesan</span>
+          <button id="chat-ai-range-save" class="btn-plain">Simpan</button>
+        </div>
         <div class="history-tools">
           <button id="open-gallery" class="btn-plain">Media</button>
           <form id="history-form">
