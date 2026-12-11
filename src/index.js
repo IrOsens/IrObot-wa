@@ -332,6 +332,8 @@ class ViewOnceCache {
 
 const workerScope = new AsyncLocalStorage();
 const aiChat = new AiChat();
+// Tipe config yang aman diubah dari web UI (scalar). Tujuan/path diatur lewat ,setup.
+const AI_WEB_EDITABLE_CONFIG = new Set(['boolean', 'time', 'positiveInteger', 'positiveNumber']);
 
 const ownerState = {
   sock: null,
@@ -3888,14 +3890,18 @@ async function handleRestoreStart(message, command, actorJid) {
   registerSessionPrompt(sent.key, jid, actorJid);
 }
 
-async function handleRestartBot(jid) {
-  await sendText(jid, botText('Restart bot dimulai. Proses akan keluar dengan aman; pastikan supervisor menjalankan ulang bot.'));
-  await logger.info('restartbot requested', { jid });
+function restartBotProcess(reason = 'restart') {
   state.scheduler?.stop();
   state.reminderScheduler?.stop();
   state.backupScheduler?.stop();
   state.sock?.end?.(new Error('restartbot'));
+  logger.info('restartbot requested', { reason }).catch(() => {});
   setTimeout(() => process.exit(0), 700).unref?.();
+}
+
+async function handleRestartBot(jid) {
+  await sendText(jid, botText('Restart bot dimulai. Proses akan keluar dengan aman; pastikan supervisor menjalankan ulang bot.'));
+  restartBotProcess(`wa:${jid}`);
 }
 
 async function handleServices(jid) {
@@ -5834,6 +5840,24 @@ async function setupImportant() {
         if (typeof enabled === 'boolean') await aiChat.setEnabled(enabled);
       }
     },
+    config: {
+      list: () => configKeyList().map((def) => ({
+        key: def.key,
+        label: def.label,
+        type: def.type,
+        value: formatConfigValue(state.runtimeConfig.get(def.key)),
+        editable: AI_WEB_EDITABLE_CONFIG.has(def.type)
+      })),
+      set: async (key, value) => {
+        const def = configKeyList().find((item) => item.key === key);
+        if (!def) throw new UserInputError('Config tidak dikenal.');
+        if (!AI_WEB_EDITABLE_CONFIG.has(def.type)) throw new UserInputError('Config tujuan/penyimpanan diatur lewat ,setup di WhatsApp.');
+        const saved = await state.runtimeConfig.set(key, value);
+        applyBotRuntimeState();
+        return formatConfigValue(saved);
+      }
+    },
+    control: { restart: () => restartBotProcess('web') },
     workers: {
       isImportant: isImportantWorker,
       list: async () => importantWorkers().map((worker) => ({

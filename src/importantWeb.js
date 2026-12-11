@@ -145,12 +145,14 @@ async function sendBinary(req, res, buffer, { fileName = '', download = false } 
 // The Web UI for workers with the "important" service. Listens only on the private VPN
 // addresses (Tailscale and NetBird), never on the LAN or public interfaces.
 export class ImportantWeb {
-  constructor({ auth, store, workers, ai = null, port = 8790, host = '', logger = null, resolveHost = vpnHosts, exportSticker = null }) {
+  constructor({ auth, store, workers, ai = null, config = null, control = null, port = 8790, host = '', logger = null, resolveHost = vpnHosts, exportSticker = null }) {
     this.exportSticker = exportSticker;
     this.auth = auth;
     this.store = store;
     this.workers = workers;
     this.ai = ai;
+    this.config = config;
+    this.control = control;
     this.port = port;
     this.fixedHost = host;
     this.logger = logger;
@@ -313,6 +315,28 @@ export class ImportantWeb {
         return;
       }
       json(res, 405, { error: 'Method tidak didukung' });
+      return;
+    }
+    if (pathname === '/api/config') {
+      if (!this.config) { json(res, 404, { error: 'Config tidak tersedia.' }); return; }
+      if (req.method === 'GET') { json(res, 200, { items: this.config.list() }); return; }
+      if (req.method === 'PUT') {
+        const body = await readJson(req);
+        try {
+          const value = await this.config.set(String(body?.key || ''), body?.value);
+          json(res, 200, { ok: true, key: body.key, value });
+        } catch (error) {
+          json(res, 400, { error: error.message || 'Gagal menyimpan config.' });
+        }
+        return;
+      }
+      json(res, 405, { error: 'Method tidak didukung' });
+      return;
+    }
+    if (pathname === '/api/control/restart' && req.method === 'POST') {
+      if (!this.control) { json(res, 404, { error: 'Kontrol tidak tersedia.' }); return; }
+      json(res, 200, { ok: true });
+      setTimeout(() => this.control.restart(), 300);
       return;
     }
     if (pathname === '/api/events' && req.method === 'GET') {

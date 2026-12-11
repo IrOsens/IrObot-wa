@@ -76,6 +76,7 @@ async function load() {
     const now = d.enabled ? 'AKTIF' : 'nonaktif';
     $('status-note').textContent = (d.hasSchedule ? 'Dikendalikan jadwal. ' : '')
       + 'Status sekarang: ' + now + '.';
+    await loadConfig();
   } catch (error) {
     if (error.message !== 'unauth') toast(error.message);
   }
@@ -109,6 +110,65 @@ $('enabled').addEventListener('change', async (event) => {
 
 $('save-persona').addEventListener('click', async () => {
   try { await api('/api/ai', 'PUT', { persona: $('persona').value }); toast('Persona disimpan.'); }
+  catch (error) { if (error.message !== 'unauth') toast(error.message); }
+});
+
+async function loadConfig() {
+  const box = $('config-list');
+  box.textContent = '';
+  let items = [];
+  try { ({ items } = await api('/api/config')); }
+  catch (error) { if (error.message !== 'unauth') toast(error.message); return; }
+  items.forEach((item) => {
+    const row = document.createElement('div');
+    row.className = 'config-row';
+    const label = document.createElement('label');
+    label.className = 'config-label';
+    label.textContent = item.label || item.key;
+    row.append(label);
+    if (!item.editable) {
+      const ro = document.createElement('span');
+      ro.className = 'config-ro';
+      ro.textContent = `${item.value} · via ,setup`;
+      row.append(ro);
+      box.append(row);
+      return;
+    }
+    const wrap = document.createElement('div');
+    wrap.className = 'config-edit';
+    let input;
+    if (item.type === 'boolean') {
+      input = document.createElement('input');
+      input.type = 'checkbox';
+      input.checked = item.value === 'true';
+    } else if (item.type === 'time') {
+      input = document.createElement('input');
+      input.type = 'time';
+      input.value = item.value;
+    } else {
+      input = document.createElement('input');
+      input.type = 'number';
+      input.step = 'any';
+      input.min = '0';
+      input.value = item.value;
+    }
+    const save = document.createElement('button');
+    save.type = 'button';
+    save.textContent = 'Simpan';
+    save.addEventListener('click', async () => {
+      const value = item.type === 'boolean' ? (input.checked ? 'true' : 'false') : input.value;
+      try { await api('/api/config', 'PUT', { key: item.key, value }); toast(`${item.key} disimpan.`); }
+      catch (error) { if (error.message !== 'unauth') toast(error.message); }
+    });
+    wrap.append(input, save);
+    row.append(wrap);
+    box.append(row);
+  });
+}
+
+$('restart-bot').addEventListener('click', async () => {
+  if (!window.confirm('Restart bot sekarang? Bot akan terputus beberapa detik.')) return;
+  try { await api('/api/control/restart', 'POST', {}); toast('Restart dimulai…'); }
   catch (error) { if (error.message !== 'unauth') toast(error.message); }
 });
 

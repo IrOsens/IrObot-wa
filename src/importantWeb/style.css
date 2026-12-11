@@ -380,3 +380,17 @@ dialog.settings.wide { width: min(650px, calc(100% - 24px)); }
   font-size: 14px;
   box-shadow: var(--shadow);
 }
+
+/* AI page: config + control */
+.config-list { display: flex; flex-direction: column; gap: 10px; }
+.config-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.config-label { font-size: 14px; }
+.config-edit { display: flex; align-items: center; gap: 8px; }
+.config-edit input[type="number"], .config-edit input[type="time"] {
+  font: inherit; padding: 6px 8px; border: 1px solid var(--line);
+  border-radius: 8px; background: var(--bg); color: var(--text); width: 120px;
+}
+.config-edit button { margin-top: 0; padding: 6px 12px; }
+.config-ro { color: var(--muted); font-size: 13px; }
+.danger-btn { background: var(--danger) !important; }
+.danger-btn:hover { filter: brightness(0.9); }
