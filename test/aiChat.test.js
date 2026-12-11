@@ -1,100 +1,72 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import os from 'node:os';
+import path from 'node:path';
+import fs from 'node:fs/promises';
 import { AiChat } from '../src/aiChat.js';
-import { CommandAccessStore } from '../src/commandAccess.js';
-import { onMessageUpsert, state } from '../src/index.js';
-import { workerPublicCommandAllowed } from '../src/workerServices.js';
+import { CommandAccessStore, PUBLIC_COMMANDS } from '../src/commandAccess.js';
+import { WORKER_PUBLIC_COMMANDS, WORKER_DEFAULT_COMMANDS } from '../src/workerServices.js';
 
-const request = {
-  bot: null,
-  chat: 'group@g.us',
-  actor: 'sender@s.whatsapp.net',
-  prefix: ',',
-  question: 'Pertanyaan'
-};
+function tmpState() {
+  return path.join(os.tmpdir(), `ai-state-${Date.now()}-${Math.random().toString(36).slice(2)}.json`);
+}
 
-test('AI context is scoped to the sender, chat and bot account', async () => {
+test('autoReply forwards persona + style, keeps per-chat memory, and truncates to 900', async () => {
   const calls = [];
-  const chat = new AiChat(async (question, previous) => {
-    calls.push({ question, previous });
-    return 'Jawaban';
-  });
-  await chat.reply(request);
-  await chat.reply({ ...request, actor: 'other@s.whatsapp.net' });
-  await chat.reply({ ...request, chat: 'other@g.us' });
-  await chat.reply({ ...request, bot: 1 });
-  await chat.reply({ ...request, question: 'Lanjut' });
-  assert.deepEqual(calls.map(({ previous }) => previous), [
-    undefined, undefined, undefined, undefined,
-    { question: 'Pertanyaan', answer: 'Jawaban' }
-  ]);
-  await chat.reply({ ...request, question: 'reset' });
-  await chat.reply(request);
-  assert.equal(calls.at(-1).previous, undefined);
+  const ai = new AiChat(async (question, previous, opts) => {
+    calls.push({ question, previous, opts });
+    return 'Jawaban panjang '.repeat(100); // well over 900 characters
+  }, { stateFile: tmpState() });
+  ai.enabled = true;
+  ai.persona = 'santai, suka "wkwk"';
+  const chat = '628999@s.whatsapp.net';
+
+  const first = await ai.autoReply({ chat, text: 'halo', style: ['oy', 'wkwk iya'] });
+  assert.equal(Array.from(first).length, 900);
+  assert.equal(calls[0].previous, undefined);
+  assert.equal(calls[0].opts.persona, 'santai, suka "wkwk"');
+  assert.deepEqual(calls[0].opts.style, ['oy', 'wkwk iya']);
+
+  await ai.autoReply({ chat, text: 'apa kabar' });
+  assert.equal(calls[1].previous.length, 1);
+  assert.equal(calls[1].previous[0].question, 'halo');
+
+  // A different chat gets its own fresh thread.
+  await ai.autoReply({ chat: 'lain@s.whatsapp.net', text: 'hi' });
+  assert.equal(calls[2].previous, undefined);
 });
 
-test('AI limits are shared across bots and enforced before calling Codex', async () => {
+test('autoReply ignores empty/oversized text and enforces the per-chat limit', async () => {
   let calls = 0;
-  const chat = new AiChat(async () => {
-    calls++;
-    return 'x'.repeat(950);
-  });
-  await assert.rejects(chat.reply({ ...request, question: 'x'.repeat(1001) }), /1000 karakter/);
-  for (let bot = 1; bot <= 5; bot++) {
-    assert.equal((await chat.reply({ ...request, bot })).length, 900);
-  }
-  await assert.rejects(chat.reply(request), /5 pesan/);
-  for (let actor = 1; actor <= 15; actor++) {
-    await chat.reply({ ...request, actor: `${actor}@s.whatsapp.net` });
-  }
-  await assert.rejects(chat.reply({ ...request, actor: 'another@s.whatsapp.net' }), /Kuota/);
-  assert.equal(calls, 20);
+  const ai = new AiChat(async () => { calls++; return 'ok'; }, { stateFile: tmpState() });
+  ai.enabled = true;
+  const chat = 'c@s.whatsapp.net';
+
+  assert.equal(await ai.autoReply({ chat, text: '   ' }), null);
+  assert.equal(await ai.autoReply({ chat, text: 'x'.repeat(1001) }), null);
+  for (let i = 0; i < 8; i++) assert.equal(await ai.autoReply({ chat, text: `m${i}` }), 'ok');
+  assert.equal(await ai.autoReply({ chat, text: 'sekali lagi' }), null); // chat limit 8 / 10 min
+  assert.equal(calls, 8);
 });
 
-test('AI follows the existing command permissions', () => {
-  const access = new CommandAccessStore();
-  assert.equal(access.canUseAs('ai', request.chat, request.actor), false);
-  access.data.chats[request.chat] = true;
-  assert.equal(access.canUseAs('ai', request.chat, request.actor), true);
-  assert.equal(workerPublicCommandAllowed({ service: null }, 'ai'), true);
-  assert.equal(workerPublicCommandAllowed({ service: 'audit' }, 'ai'), false);
+test('enabled flag and persona persist across load', async () => {
+  const file = tmpState();
+  const ai = new AiChat(async () => 'x', { stateFile: file });
+  await ai.setEnabled(true);
+  await ai.setPersona('gaya saya');
+  const reloaded = await new AiChat(async () => 'x', { stateFile: file }).load();
+  assert.equal(reloaded.isEnabled(), true);
+  assert.equal(reloaded.persona, 'gaya saya');
+  await fs.rm(file, { force: true });
 });
 
-test('AI handles a live public command but ignores a closed chat and an offline replay', async () => {
-  const emptySessions = ['saveRecorder', 'taskRecorder', 'anticall', 'restoreSessions', 'qrSessions', 'toVideoSessions'];
-  const original = Object.fromEntries(
-    ['sock', 'commandAccess', ...emptySessions].map((key) => [key, state[key]])
-  );
-  const originalEnabled = process.env.AI_CODEX_ENABLED;
-  const sent = [];
+test('ai is owner/admin-only — not a public or worker command', () => {
+  assert.equal(PUBLIC_COMMANDS.has('ai'), false);
+  assert.equal(WORKER_PUBLIC_COMMANDS.has('ai'), false);
+  assert.equal(WORKER_DEFAULT_COMMANDS.has('ai'), false);
+
   const access = new CommandAccessStore();
-  const message = (id) => ({
-    key: { id, remoteJid: request.chat, participant: '628111111111@s.whatsapp.net' },
-    message: { conversation: ',ai reset' }
-  });
-  try {
-    process.env.AI_CODEX_ENABLED = '1';
-    state.commandAccess = access;
-    for (const key of emptySessions) state[key] = new Set();
-    state.sock = {
-      user: { id: '628222222222@s.whatsapp.net' },
-      sendMessage: async (jid, content, options) => {
-        sent.push({ jid, content, options });
-        return { key: { id: 'ai-reply' } };
-      }
-    };
-    await onMessageUpsert({ type: 'notify', messages: [message('ai-closed')] });
-    access.data.chats[request.chat] = true;
-    await onMessageUpsert({ type: 'append', messages: [message('ai-append')] });
-    assert.equal(sent.length, 0);
-    await onMessageUpsert({ type: 'notify', messages: [message('ai-live')] });
-    assert.equal(sent.length, 1);
-    assert.equal(sent[0].jid, request.chat);
-    assert.match(sent[0].content.text, /sudah direset/);
-    assert.equal(sent[0].options.quoted.key.id, 'ai-live');
-  } finally {
-    Object.assign(state, original);
-    if (originalEnabled === undefined) delete process.env.AI_CODEX_ENABLED;
-    else process.env.AI_CODEX_ENABLED = originalEnabled;
-  }
+  access.data.chats['g@g.us'] = true; // chat opened with ,allow here on
+  assert.equal(access.canUseAs('ai', 'g@g.us', 'someone@s.whatsapp.net'), false); // public denied
+  assert.equal(access.canUseAs('ai', 'g@g.us', 'someone@s.whatsapp.net', { owner: true }), true);
 });

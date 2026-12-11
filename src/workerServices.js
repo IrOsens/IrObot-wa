@@ -2,11 +2,11 @@ import { UserInputError } from './errors.js';
 
 export const WORKER_BASE_COMMANDS = new Set(['help', 'status', 'end', 'cancel', 'confirm', 'allow']);
 export const WORKER_DEFAULT_COMMANDS = new Set([
-  's', 'stext', 'smeme', 'rs', 'resend', 'qr', 'topdf', 'tovideo', 'stimpa', 'toimg', 'dl', 'yt', 'ig', 'tt', 'ai'
+  's', 'stext', 'smeme', 'rs', 'resend', 'qr', 'topdf', 'tovideo', 'stimpa', 'toimg', 'dl', 'yt', 'ig', 'tt'
 ]);
 
 // Commands other people may use in a chat the worker operator opened with ,allow here on.
-export const WORKER_PUBLIC_COMMANDS = new Set(['help', 's', 'stext', 'smeme', 'rs', 'resend', 'qr', 'tovideo', 'stimpa', 'dl', 'yt', 'ig', 'tt', 'ai']);
+export const WORKER_PUBLIC_COMMANDS = new Set(['help', 's', 'stext', 'smeme', 'rs', 'resend', 'qr', 'tovideo', 'stimpa', 'dl', 'yt', 'ig', 'tt']);
 
 export const WORKER_PUBLIC_CHAT_LIMIT = 2;
 

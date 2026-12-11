@@ -576,7 +576,7 @@ const HELP_SECTIONS = [
   },
   {
     title: 'AI',
-    items: [{ name: 'ai', text: ',ai Ngobrol dengan ChatGPT' }]
+    items: [{ name: 'ai', text: ',ai Balas DM otomatis saat AFK' }]
   },
   {
     title: 'Reminder',
@@ -650,7 +650,7 @@ const HELP_ALIASES = {
 };
 
 const HELP_DETAILS = {
-  ai: ['Ketik ,ai <pesan>. Pakai ,ai lagi untuk bertanya lanjut.', 'Ketik ,ai reset untuk menghapus konteks obrolanmu di chat ini.', 'Teks pertanyaan dan konteks terakhir dikirim ke OpenAI.'],
+  ai: ['Format: ,ai on | ,ai off | ,ai (status). Khusus admin/owner.', 'Saat on, AI membalas DM otomatis menggantikanmu saat AFK, meniru gaya chatmu.', 'Hanya membaca teks (media diabaikan), hanya DM. Instruksi/persona diatur lewat web UI.'],
   setup: ['Format: ,setup [statussave|backup|logs|changedmsg|errors]', ',setup root <path-server>', ',setup <fitur> group <nama-grup|jid>', ',setup <fitur> local [path]', 'Satu tujuan aktif per fitur. Error teknis selalu memakai grup.'],
   stext: ['Format: ,stext [-align justify|left|right|center] [-q 1-99] <teks>', 'Default rata kiri dengan jarak huruf normal; alias: kiri, kanan, tengah, kiri-kanan.', 'Stiker 512×512, Arial hitam, panel putih membulat, low quality sedikit buram. Ukuran font otomatis menyesuaikan isi.', '-q 1-99 menurunkan bitrate stiker (99 bagus, 1 hancur).', 'Contoh: ,stext -align center Halo dunia'],
   help: ['Format: ,help <command>', 'Opsi memakai -nama nilai atau -nama untuk sakelar. Kutip nilai berspasi.', 'Contoh: ,help s, ,help dl.'],
@@ -3631,7 +3631,7 @@ async function handleButton(message, command) {
 async function handleAllow(message, command) {
   const jid = message.key.remoteJid;
   const { scope, enabled } = parseAllowArgs(command.args);
-  const commands = ['help', 's', 'smeme', 'resend', 'qr', 'tovideo', 'stimpa', ...(aiChatEnabled() ? ['ai'] : [])]
+  const commands = ['help', 's', 'smeme', 'resend', 'qr', 'tovideo', 'stimpa']
     .filter((name) => PUBLIC_COMMANDS.has(name))
     .map((name) => `${COMMAND_PREFIX}${name}`)
     .join(', ');
@@ -3987,28 +3987,114 @@ function isNamedMutation(command) {
   return command.args.length > 1;
 }
 
+function aiStatusText() {
+  if (!aiChatEnabled()) {
+    return userErrorText('Fitur AI belum diaktifkan di server (AI_CODEX_ENABLED belum di-set).');
+  }
+  const mode = aiChat.isEnabled() ? 'AKTIF — membalas DM otomatis saat kamu AFK' : 'nonaktif';
+  const persona = aiChat.persona?.trim() ? 'tersimpan' : 'belum diatur';
+  return [
+    `Mode AI: ${mode}.`,
+    `Instruksi/persona: ${persona} (atur lewat web UI).`,
+    `Ketik ${COMMAND_PREFIX}ai on / ${COMMAND_PREFIX}ai off untuk menyalakan/mematikan.`
+  ].join('\n');
+}
+
+// ,ai on|off|status — admin/owner only. Auto-reply itself is triggered on incoming DMs,
+// not by this command (see maybeAutoReplyAi).
 async function handleAiChat(message, command, context) {
   const jid = message.key.remoteJid;
-  if (Date.now() - timestampMs(message) > 5 * 60_000) return;
-  const workerId = workerScope.getStore()?.workerId ?? null;
-  let text;
-  try {
-    if (!aiChatEnabled()) throw new UserInputError('Fitur AI belum diaktifkan.');
-    text = await aiChat.reply({
-      bot: workerId,
-      chat: jid,
-      actor: context.actorJid,
-      question: command.rawArgs,
-      prefix: COMMAND_PREFIX
-    });
-  } catch (error) {
-    if (error instanceof UserInputError) text = userErrorText(error.message);
-    else {
-      await logger.warn('AI Codex request failed', { workerId, code: error.cause?.code }).catch(() => {});
-      text = userErrorText('AI sedang tidak tersedia. Coba lagi nanti.');
-    }
+  const sub = (command.args[0] || '').toLowerCase();
+  if (!aiChatEnabled()) {
+    await sendBotMessage(jid, { text: aiStatusText() }, { quoted: message });
+    return;
   }
-  if (isBotEnabled()) await sendBotMessage(jid, { text }, { quoted: message });
+  if (sub === 'on' || sub === 'off') {
+    await aiChat.setEnabled(sub === 'on');
+    await logger.info('AI mode toggled', { enabled: sub === 'on', actor: context.actorJid }).catch(() => {});
+    const text = sub === 'on'
+      ? '🤖 Mode AI dinyalakan. Aku akan membalas DM menggantikanmu saat kamu AFK.'
+      : '🤖 Mode AI dimatikan.';
+    await sendBotMessage(jid, { text }, { quoted: message });
+    return;
+  }
+  await sendBotMessage(jid, { text: aiStatusText() }, { quoted: message });
+}
+
+// --- AI auto-reply ("balas menggantikan saya saat AFK"). Fase 1: DM teks saja. ---
+const aiPeerComposing = new Map(); // jid -> timestamp lawan terakhir terlihat mengetik
+const aiReplyTimers = new Map();   // jid -> { timer, message }
+const AI_COOLDOWN_MS = 5000;
+const AI_COMPOSING_TTL_MS = 12000;
+
+function aiPeerIsComposing(jid) {
+  const at = aiPeerComposing.get(jid);
+  return Boolean(at) && (Date.now() - at) < AI_COMPOSING_TTL_MS;
+}
+
+function noteAiPresence(id, presences) {
+  if (!id || !id.endsWith('@s.whatsapp.net')) return;
+  const composing = Object.values(presences || {})
+    .some((p) => p?.lastKnownPresence === 'composing' || p?.lastKnownPresence === 'recording');
+  if (composing) aiPeerComposing.set(id, Date.now());
+  else aiPeerComposing.delete(id);
+}
+
+async function aiStyleSamples(/* jid */) {
+  // Fase 2: baca pesan yang ditulis sendiri oleh owner di chat ini dari Important store.
+  return [];
+}
+
+function aiShouldAutoReply(jid, context) {
+  if (!aiChatEnabled() || !aiChat.isEnabled()) return false;
+  if (context.isOwner) return false;
+  if (workerScope.getStore()) return false;           // hanya akun utama, bukan worker
+  if (!jid.endsWith('@s.whatsapp.net')) return false; // DM saja (Fase 1)
+  if (isBotActor(context.actorJid, { skipOwner: true })) return false;
+  if (state.important?.store?.isPaused?.('me', jid)) return false; // toggle per-chat (Fase 2)
+  return true;
+}
+
+async function maybeAutoReplyAi(message, context) {
+  const jid = message.key.remoteJid;
+  if (!aiShouldAutoReply(jid, context)) return;
+  if (!getMessageText(message).trim()) return; // media tanpa teks: AI text-only, abaikan isinya
+  await state.sock.presenceSubscribe(jid).catch(() => {});
+  scheduleAiReply(jid, message);
+}
+
+function scheduleAiReply(jid, message) {
+  const existing = aiReplyTimers.get(jid);
+  if (existing) clearTimeout(existing.timer); // pesan baru dari lawan: reset cooldown, biar dia selesai
+  const entry = { message };
+  const fire = () => {
+    if (aiPeerIsComposing(jid)) { // jangan potong saat lawan masih mengetik
+      entry.timer = setTimeout(fire, 1500);
+      aiReplyTimers.set(jid, entry);
+      return;
+    }
+    aiReplyTimers.delete(jid);
+    void runAiReply(jid, entry.message);
+  };
+  entry.timer = setTimeout(fire, AI_COOLDOWN_MS);
+  aiReplyTimers.set(jid, entry);
+}
+
+async function runAiReply(jid, message) {
+  try {
+    if (!isBotEnabled() || !aiChatEnabled() || !aiChat.isEnabled()) return;
+    const text = getMessageText(message).trim();
+    if (!text) return;
+    const style = await aiStyleSamples(jid);
+    const answer = await aiChat.autoReply({ chat: jid, text, style });
+    if (!answer) return;
+    if (aiPeerIsComposing(jid)) { scheduleAiReply(jid, message); return; }
+    const min = Math.min(4000, 500 + answer.length * 25);
+    await showWorkerTyping(jid, { min, max: min + 1500 });
+    if (isBotEnabled() && aiChat.isEnabled()) await sendBotMessage(jid, { text: answer }, { plain: true });
+  } catch (error) {
+    await logger.warn('AI auto-reply failed', { jid, code: error?.cause?.code || error?.code }).catch(() => {});
+  }
 }
 
 async function handleCommand(message, command, context = commandContext(message)) {
@@ -4026,10 +4112,7 @@ async function handleCommand(message, command, context = commandContext(message)
       await handleHelp(jid, command, context);
       break;
     case 'ai':
-      // Run inference outside the input queue so other WhatsApp commands can continue.
-      void handleAiChat(message, command, context)
-        .catch((error) => handleFailure(error, { jid, text: `${COMMAND_PREFIX}ai`, messageId: message.key?.id }))
-        .catch(() => {});
+      await handleAiChat(message, command, context);
       break;
     case 'status':
       if ((command.args[0] || '').toLowerCase() === 'bot') await handleStatusBot(jid);
@@ -4350,6 +4433,7 @@ async function onMessageUpsert(event) {
         }
       } else {
         if (sessionActorMatches) await maybeCollectPdfItem(message, text);
+        else await maybeAutoReplyAi(message, context);
       }
     } catch (error) {
       await handleFailure(error, { jid, text, messageId: message.key?.id });
@@ -4616,6 +4700,7 @@ async function connect() {
     }
     enqueue(() => onMessageUpsert(event), `messages.upsert ${event.type} x${event.messages?.length || 0} ${commands.join(', ')}`.trim());
   });
+  sock.ev.on('presence.update', ({ id, presences }) => noteAiPresence(id, presences));
   sock.ev.on('messages.update', onMessagesUpdate);
   sock.ev.on('messages.delete', onMessagesDelete);
   sock.ev.on('messages.reaction', (updates) => enqueue(() => onMessagesReaction(updates), 'messages.reaction'));
@@ -6099,6 +6184,7 @@ async function main() {
   await maybeLogSystemdTip();
   state.commandAccess = new CommandAccessStore();
   await state.commandAccess.load();
+  await aiChat.load();
   state.botState = new BotStateStore();
   await state.botState.load();
   state.runtimeConfig = new RuntimeConfigStore();

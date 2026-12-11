@@ -3,7 +3,7 @@ import { existsSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
 import path from 'node:path';
-import { UserInputError } from './errors.js';
+import { DATA_DIR } from './config.js';
 import { ReplyLimiter } from './workerServices.js';
 
 // Cheapest/lightest Codex model ("fast and affordable model for easier tasks").
@@ -11,18 +11,48 @@ import { ReplyLimiter } from './workerServices.js';
 const MODEL = process.env.AI_CODEX_MODEL?.trim() || 'gpt-6-luna';
 const MAX_QUESTION_LENGTH = 1000;
 const MAX_ANSWER_LENGTH = 900;
-const USER_WINDOW_MS = 10 * 60_000;
+const CHAT_WINDOW_MS = 10 * 60_000;
+const CHAT_LIMIT = 8;
 const TOTAL_WINDOW_MS = 60 * 60_000;
-const MEMORY_MS = 30 * 60_000;
-const INSTRUCTIONS = 'You are IrOBot, a text-only WhatsApp assistant. The input is JSON. Answer question in the user’s language. If provided, use previous only as conversation context. Keep replies concise and under 900 characters.';
+const TOTAL_LIMIT = 60;
+const MEMORY_MS = 60 * 60_000;
+const MAX_EXCHANGES = 5;
+const AI_STATE_FILE = path.join(DATA_DIR, 'ai-persona.json');
+
+// Base system prompt: the AI stands in for the account owner while they are away.
+const BASE_INSTRUCTIONS = [
+  'You are replying on WhatsApp AS the account owner while they are away (AFK).',
+  'Write in the first person as the owner, matching their voice exactly.',
+  'The input is JSON: `question` is the incoming message to answer, `previous` is recent conversation for context.',
+  'Reply in the same language the other person used.',
+  'Output ONLY the message text to send — no quotes, no preamble, no explanations.',
+  'Keep it natural, human and concise, under 900 characters. You are text-only.'
+].join(' ');
+
 const DISABLED_FEATURES = [
   'shell_tool', 'unified_exec', 'apps', 'plugins', 'browser_use', 'in_app_browser',
   'computer_use', 'image_generation', 'view_image', 'multi_agent', 'multi_agent_v2',
   'goals', 'sleep_tool', 'fast_mode'
 ];
 
+// Codex CLI availability (binary + login). The runtime on/off toggle is separate (AiChat.enabled).
 export function aiChatEnabled() {
   return process.env.AI_CODEX_ENABLED === '1';
+}
+
+function buildInstructions({ persona, style } = {}) {
+  const parts = [BASE_INSTRUCTIONS];
+  if (persona && persona.trim()) {
+    parts.push(`\n# Guideline & persona (ikuti ketat)\n${persona.trim()}`);
+  }
+  if (Array.isArray(style) && style.length) {
+    parts.push(
+      '\n# Contoh pesan yang DITULIS SENDIRI oleh owner di chat ini'
+      + ' (tiru nada, panjang, ejaan, tanda baca, dan emoji; jangan menyalin isinya):\n'
+      + style.slice(0, 12).map((line) => `- ${String(line).replace(/\s+/g, ' ').trim()}`).join('\n')
+    );
+  }
+  return parts.join('\n');
 }
 
 function codexCommand(args) {
@@ -39,13 +69,13 @@ function codexCommand(args) {
   return [configBin || (existsSync(localBin) ? localBin : 'codex'), args];
 }
 
-export async function askCodex(question, previous) {
+export async function askCodex(question, previous, options = {}) {
   const cwd = await fs.mkdtemp(path.join(tmpdir(), 'irobot-ai-'));
   try {
     // The system service may run as root while Codex uses the login of a normal user.
     await fs.chmod(cwd, 0o755);
     const instructions = path.join(cwd, 'instructions.md');
-    await fs.writeFile(instructions, INSTRUCTIONS, { mode: 0o644 });
+    await fs.writeFile(instructions, buildInstructions(options), { mode: 0o644 });
     const args = [
       'exec', '--ignore-user-config', '--ignore-rules', '--ephemeral',
       '--skip-git-repo-check', '--strict-config', '--cd', cwd, '--model', MODEL,
@@ -96,51 +126,101 @@ export async function askCodex(question, previous) {
   }
 }
 
+function truncate(text) {
+  const characters = Array.from(String(text || ''));
+  if (characters.length <= MAX_ANSWER_LENGTH) return characters.join('').trim();
+  return `${characters.slice(0, MAX_ANSWER_LENGTH - 1).join('').trimEnd()}…`;
+}
+
+// Stateful "auto-reply as me when AFK" service. One instance shared process-wide.
 export class AiChat {
-  constructor(ask = askCodex) {
+  constructor(ask = askCodex, { stateFile = AI_STATE_FILE } = {}) {
     this.ask = ask;
-    this.history = new Map();
+    this.stateFile = stateFile;
+    this.enabled = false;
+    this.persona = '';
+    this.history = new Map(); // chat jid -> { at, exchanges: [{ question, answer }] }
     this.pending = new Set();
     this.limiter = new ReplyLimiter();
   }
 
-  async reply({ bot, chat, actor, question, prefix }) {
-    if (!actor) throw new UserInputError('Pengirim pesan AI tidak dikenali.');
-    const key = JSON.stringify([bot, chat, actor]);
-    const input = question.trim();
-    const usage = `Ketik ${prefix}ai <pesan> untuk ngobrol atau ${prefix}ai reset untuk memulai ulang.`;
-    if (!input) return usage;
-    if (this.pending.has(key)) throw new UserInputError('Tunggu jawaban AI sebelumnya.');
-    if (input.toLowerCase() === 'reset') {
-      this.history.delete(key);
-      return 'Percakapan AI di chat ini sudah direset.';
+  async load() {
+    try {
+      const data = JSON.parse(await fs.readFile(this.stateFile, 'utf8'));
+      this.enabled = Boolean(data.enabled);
+      this.persona = typeof data.persona === 'string' ? data.persona : '';
+    } catch {
+      this.enabled = false;
+      this.persona = '';
     }
-    if (Array.from(input).length > MAX_QUESTION_LENGTH) {
-      throw new UserInputError(`Pesan AI maksimal ${MAX_QUESTION_LENGTH} karakter.`);
-    }
-    if (this.pending.size >= 2) throw new UserInputError('AI sedang sibuk. Coba lagi sebentar.');
-    const now = Date.now();
-    this.limiter.cleanup(TOTAL_WINDOW_MS, now);
-    if (!this.limiter.hasRoom('total', 20, TOTAL_WINDOW_MS, now)) {
-      throw new UserInputError('Kuota AI bot untuk satu jam sudah tercapai. Coba lagi nanti.');
-    }
-    if (!this.limiter.allow(`user:${actor}`, 5, USER_WINDOW_MS, now)) {
-      throw new UserInputError('Batas AI adalah 5 pesan per 10 menit per pengirim. Coba lagi nanti.');
-    }
-    this.limiter.allow('total', 20, TOTAL_WINDOW_MS, now);
+    return this;
+  }
+
+  async save() {
+    await fs.mkdir(path.dirname(this.stateFile), { recursive: true });
+    await fs.writeFile(this.stateFile,
+      `${JSON.stringify({ enabled: this.enabled, persona: this.persona }, null, 2)}\n`);
+  }
+
+  isEnabled() {
+    return this.enabled;
+  }
+
+  async setEnabled(value) {
+    this.enabled = Boolean(value);
+    await this.save();
+    return this.enabled;
+  }
+
+  async setPersona(text) {
+    this.persona = String(text || '');
+    await this.save();
+    return this.persona;
+  }
+
+  resetChat(chat) {
+    this.history.delete(chat);
+  }
+
+  expireHistory(now = Date.now()) {
     for (const [id, entry] of this.history) {
       if (now - entry.at >= MEMORY_MS) this.history.delete(id);
     }
-    this.pending.add(key);
+  }
+
+  remember(chat, question, answer, at = Date.now()) {
+    const entry = this.history.get(chat) || { at, exchanges: [] };
+    entry.at = at;
+    entry.exchanges.push({ question, answer });
+    if (entry.exchanges.length > MAX_EXCHANGES) entry.exchanges = entry.exchanges.slice(-MAX_EXCHANGES);
+    this.history.set(chat, entry);
+  }
+
+  // Produce an auto-reply for an incoming message, or null if the bot should stay silent
+  // (empty/too-long input, rate limited, too many in flight, or the model returned nothing).
+  // `style` is a list of the owner's own past messages in this chat, used as voice examples.
+  async autoReply({ chat, text, style = [] }) {
+    if (!chat) return null;
+    const input = String(text || '').trim();
+    if (!input || Array.from(input).length > MAX_QUESTION_LENGTH) return null;
+    if (this.pending.has(chat) || this.pending.size >= 2) return null;
+    const now = Date.now();
+    this.limiter.cleanup(TOTAL_WINDOW_MS, now);
+    if (!this.limiter.hasRoom('total', TOTAL_LIMIT, TOTAL_WINDOW_MS, now)) return null;
+    if (!this.limiter.allow(`chat:${chat}`, CHAT_LIMIT, CHAT_WINDOW_MS, now)) return null;
+    this.limiter.allow('total', TOTAL_LIMIT, TOTAL_WINDOW_MS, now);
+    this.expireHistory(now);
+    this.pending.add(chat);
     try {
-      const characters = Array.from(await this.ask(input, this.history.get(key)?.exchange));
-      const answer = characters.length > MAX_ANSWER_LENGTH
-        ? `${characters.slice(0, MAX_ANSWER_LENGTH - 1).join('').trimEnd()}…`
-        : characters.join('');
-      this.history.set(key, { at: Date.now(), exchange: { question: input, answer } });
+      const prior = this.history.get(chat)?.exchanges;
+      const previous = prior && prior.length ? prior.slice() : undefined;
+      const raw = await this.ask(input, previous, { persona: this.persona, style });
+      const answer = truncate(raw);
+      if (!answer) return null;
+      this.remember(chat, input, answer, Date.now());
       return answer;
     } finally {
-      this.pending.delete(key);
+      this.pending.delete(chat);
     }
   }
 }
