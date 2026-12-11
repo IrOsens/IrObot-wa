@@ -145,7 +145,7 @@ async function sendBinary(req, res, buffer, { fileName = '', download = false } 
 // The Web UI for workers with the "important" service. Listens only on the private VPN
 // addresses (Tailscale and NetBird), never on the LAN or public interfaces.
 export class ImportantWeb {
-  constructor({ auth, store, workers, ai = null, config = null, control = null, port = 8790, host = '', logger = null, resolveHost = vpnHosts, exportSticker = null }) {
+  constructor({ auth, store, workers, ai = null, config = null, control = null, saved = null, port = 8790, host = '', logger = null, resolveHost = vpnHosts, exportSticker = null }) {
     this.exportSticker = exportSticker;
     this.auth = auth;
     this.store = store;
@@ -153,6 +153,7 @@ export class ImportantWeb {
     this.ai = ai;
     this.config = config;
     this.control = control;
+    this.saved = saved;
     this.port = port;
     this.fixedHost = host;
     this.logger = logger;
@@ -346,6 +347,32 @@ export class ImportantWeb {
       if (!this.control) { json(res, 404, { error: 'Kontrol tidak tersedia.' }); return; }
       json(res, 200, { ok: true });
       setTimeout(() => this.control.restart(), 300);
+      return;
+    }
+    if (pathname === '/api/saved' && req.method === 'GET') {
+      if (!this.saved) { json(res, 404, { error: 'Media tersimpan tidak tersedia.' }); return; }
+      json(res, 200, { items: await this.saved.list() });
+      return;
+    }
+    const savedAction = pathname.match(/^\/api\/saved\/([^/]+)(?:\/(send))?$/);
+    if (savedAction && this.saved) {
+      const id = decodeURIComponent(savedAction[1]);
+      try {
+        if (savedAction[2] === 'send' && req.method === 'POST') {
+          const title = await this.saved.send(id);
+          json(res, 200, { ok: true, title });
+          return;
+        }
+        if (!savedAction[2] && req.method === 'DELETE') {
+          const title = await this.saved.remove(id);
+          json(res, 200, { ok: true, title });
+          return;
+        }
+      } catch (error) {
+        json(res, 400, { error: error.message || 'Gagal.' });
+        return;
+      }
+      json(res, 405, { error: 'Method tidak didukung' });
       return;
     }
     if (pathname === '/api/events' && req.method === 'GET') {

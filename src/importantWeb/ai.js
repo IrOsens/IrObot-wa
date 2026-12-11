@@ -80,6 +80,7 @@ async function load() {
     $('status-note').textContent = (d.hasSchedule ? 'Dikendalikan jadwal. ' : '')
       + 'Status sekarang: ' + now + '.';
     await loadConfig();
+    await loadSaved();
   } catch (error) {
     if (error.message !== 'unauth') toast(error.message);
   }
@@ -180,6 +181,49 @@ async function loadConfig() {
     });
     wrap.append(input, save);
     row.append(wrap);
+    box.append(row);
+  });
+}
+
+async function loadSaved() {
+  const box = $('saved-list');
+  box.textContent = '';
+  let items = [];
+  try { ({ items } = await api('/api/saved')); }
+  catch (error) { if (error.message !== 'unauth') toast(error.message); return; }
+  if (!items.length) {
+    const empty = document.createElement('p');
+    empty.className = 'config-ro';
+    empty.textContent = 'Belum ada media tersimpan.';
+    box.append(empty);
+    return;
+  }
+  items.forEach((item) => {
+    const row = document.createElement('div');
+    row.className = 'config-row';
+    const label = document.createElement('span');
+    label.className = 'config-label';
+    label.textContent = `#${item.id} · ${item.title} (${item.count} item)`;
+    const wrap = document.createElement('div');
+    wrap.className = 'config-edit';
+    const send = document.createElement('button');
+    send.type = 'button';
+    send.textContent = 'Kirim ke saya';
+    send.addEventListener('click', async () => {
+      try { await api(`/api/saved/${encodeURIComponent(item.id)}/send`, 'POST', {}); toast(`"${item.title}" dikirim.`); }
+      catch (error) { if (error.message !== 'unauth') toast(error.message); }
+    });
+    const del = document.createElement('button');
+    del.type = 'button';
+    del.className = 'danger-btn';
+    del.textContent = 'Hapus';
+    del.addEventListener('click', async () => {
+      if (!window.confirm(`Hapus save "${item.title}"?`)) return;
+      try { await api(`/api/saved/${encodeURIComponent(item.id)}`, 'DELETE'); toast('Dihapus.'); loadSaved(); }
+      catch (error) { if (error.message !== 'unauth') toast(error.message); }
+    });
+    wrap.append(send, del);
+    row.append(label, wrap);
     box.append(row);
   });
 }

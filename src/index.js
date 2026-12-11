@@ -5925,6 +5925,24 @@ async function setupImportant() {
       }
     },
     control: { restart: () => restartBotProcess('web') },
+    saved: {
+      list: async () => (await listSaved()).map((item) => ({
+        id: item.id,
+        title: item.title,
+        count: visibleRecordedEntries(item.entries || []).length,
+        updatedAt: item.updatedAt || null
+      })),
+      send: async (id) => {
+        const item = await getSaved(String(id));
+        if (!item) throw new UserInputError('Save tidak ditemukan.');
+        await runAsOwner(() => sendSaved(state.sock, ownUserJid(), item));
+        return item.title;
+      },
+      remove: async (id) => {
+        const item = await deleteSaved(String(id));
+        return item.title;
+      }
+    },
     workers: {
       isImportant: (id) => id === 'me' || isImportantWorker(id),
       list: async () => [
