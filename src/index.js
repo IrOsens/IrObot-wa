@@ -4142,6 +4142,7 @@ async function maybeAutoReplyAi(message, context) {
     return;
   }
   if (!isDirectChatJid(jid)) return; // broadcast/newsletter/status diabaikan
+  if (!aiChat.dmEnabled) return;     // balasan DM dimatikan terpisah
   // DM: chat yang di-pause di web UI tidak dibalas (req #8).
   try { if (await state.important?.store?.isPaused?.('me', jid)) return; } catch { /* store belum siap */ }
   await state.sock.presenceSubscribe(jid).catch(() => {});
@@ -5864,15 +5865,17 @@ async function setupImportant() {
         available: aiChatEnabled(),
         enabled: aiChat.isEnabled(),
         manual: aiChat.enabled,
+        dmEnabled: aiChat.dmEnabled,
         persona: aiChat.persona || '',
         groupMode: aiChat.groupMode || 'off',
         schedules: aiChat.schedules || [],
         scheduleActive: aiChat.scheduleActive,
         hasSchedule: (aiChat.schedules || []).length > 0
       }),
-      update: async ({ enabled, persona, groupMode, schedules } = {}) => {
+      update: async ({ enabled, dmEnabled, persona, groupMode, schedules } = {}) => {
         if (typeof persona === 'string') await aiChat.setPersona(persona);
         if (typeof groupMode === 'string') await aiChat.setGroupMode(groupMode);
+        if (typeof dmEnabled === 'boolean') await aiChat.setDmEnabled(dmEnabled);
         if (Array.isArray(schedules)) await aiChat.setSchedules(schedules);
         if (typeof enabled === 'boolean') await aiChat.setEnabled(enabled);
       }

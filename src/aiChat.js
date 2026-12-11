@@ -173,7 +173,8 @@ export class AiChat {
   constructor(ask = askCodex, { stateFile = AI_STATE_FILE } = {}) {
     this.ask = ask;
     this.stateFile = stateFile;
-    this.enabled = false;     // sakelar manual (dipakai saat tidak ada jadwal)
+    this.enabled = false;     // sakelar manual utama (dipakai saat tidak ada jadwal)
+    this.dmEnabled = true;    // balas DM (bisa dimatikan terpisah dari grup)
     this.persona = '';
     this.groupMode = 'off';   // 'off' | 'mention' (balas saat di-tag) | 'active' (tag + tiap 5-10 pesan)
     this.schedules = [];      // rentang jam aktif otomatis
@@ -187,11 +188,13 @@ export class AiChat {
     try {
       const data = JSON.parse(await fs.readFile(this.stateFile, 'utf8'));
       this.enabled = Boolean(data.enabled);
+      this.dmEnabled = data.dmEnabled !== false;
       this.persona = typeof data.persona === 'string' ? data.persona : '';
       this.groupMode = ['off', 'mention', 'active'].includes(data.groupMode) ? data.groupMode : 'off';
       this.schedules = sanitizeSchedules(data.schedules);
     } catch {
       this.enabled = false;
+      this.dmEnabled = true;
       this.persona = '';
       this.groupMode = 'off';
       this.schedules = [];
@@ -203,7 +206,13 @@ export class AiChat {
   async save() {
     await fs.mkdir(path.dirname(this.stateFile), { recursive: true });
     await fs.writeFile(this.stateFile,
-      `${JSON.stringify({ enabled: this.enabled, persona: this.persona, groupMode: this.groupMode, schedules: this.schedules }, null, 2)}\n`);
+      `${JSON.stringify({ enabled: this.enabled, dmEnabled: this.dmEnabled, persona: this.persona, groupMode: this.groupMode, schedules: this.schedules }, null, 2)}\n`);
+  }
+
+  async setDmEnabled(value) {
+    this.dmEnabled = Boolean(value);
+    await this.save();
+    return this.dmEnabled;
   }
 
   async setGroupMode(mode) {

@@ -70,6 +70,7 @@ async function load() {
     $('unavailable').hidden = Boolean(d.available);
     $('enabled').checked = Boolean(d.manual);
     $('enabled').disabled = Boolean(d.hasSchedule);
+    $('dm-enabled').checked = d.dmEnabled !== false;
     $('persona').value = d.persona || '';
     $('group-mode').value = d.groupMode || 'off';
     schedules = (d.schedules || []).map((s) => ({ start: s.start, end: s.end }));
@@ -106,6 +107,11 @@ $('login-form').addEventListener('submit', async (event) => {
 
 $('enabled').addEventListener('change', async (event) => {
   try { await api('/api/ai', 'PUT', { enabled: event.target.checked }); toast(); await load(); }
+  catch (error) { if (error.message !== 'unauth') toast(error.message); }
+});
+
+$('dm-enabled').addEventListener('change', async (event) => {
+  try { await api('/api/ai', 'PUT', { dmEnabled: event.target.checked }); toast(); }
   catch (error) { if (error.message !== 'unauth') toast(error.message); }
 });
 
