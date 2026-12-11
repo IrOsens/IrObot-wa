@@ -4171,7 +4171,11 @@ async function maybeAutoReplyAi(message, context) {
 function scheduleAiReply(jid, message, { quoted = null, cooldownMs = AI_COOLDOWN_MS } = {}) {
   const existing = aiReplyTimers.get(jid);
   if (existing) clearTimeout(existing.timer); // pesan baru dari lawan: reset cooldown, biar dia selesai dulu
-  const entry = { message, quoted };
+  // Kumpulkan semua pesan beruntun dalam jendela cooldown, lalu balas sekali untuk semuanya.
+  const texts = existing?.texts ? existing.texts.slice() : [];
+  const text = getMessageText(message).trim();
+  if (text) texts.push(text);
+  const entry = { message, quoted, texts };
   const fire = () => {
     if (aiPeerIsComposing(jid)) { // jangan potong saat lawan masih mengetik
       entry.timer = setTimeout(fire, 1500);
@@ -4179,16 +4183,17 @@ function scheduleAiReply(jid, message, { quoted = null, cooldownMs = AI_COOLDOWN
       return;
     }
     aiReplyTimers.delete(jid);
-    void runAiReply(jid, entry.message, entry.quoted);
+    void runAiReply(jid, entry.message, entry.quoted, entry.texts);
   };
   entry.timer = setTimeout(fire, cooldownMs);
   aiReplyTimers.set(jid, entry);
 }
 
-async function runAiReply(jid, message, quoted = null) {
+async function runAiReply(jid, message, quoted = null, texts = null) {
   try {
     if (!isBotEnabled() || !aiChatEnabled() || !aiChat.isEnabled()) return;
-    const text = getMessageText(message).trim();
+    // Gabungkan semua pesan beruntun jadi satu konteks (jangan balas per pesan).
+    const text = (texts && texts.length ? texts.join('\n') : getMessageText(message).trim());
     if (!text) return;
     const style = await aiStyleSamples(jid);
     const answer = await aiChat.autoReply({ chat: jid, text, style });
@@ -4446,17 +4451,45 @@ async function handleCommand(message, command, context = commandContext(message)
   }
 }
 
-// Record the main account's own DMs into the 'me' Important store (for AI style mimicry and
-// the upcoming 'me' tab). DM-only to avoid the group firehose; group recording is a later step.
+// Record the main account into the 'me' Important store (for AI style mimicry and the 'me' tab).
+// DMs: logging on by default (content stored). Groups: appear in the list but logging OFF by
+// default, so only metadata shows until the user turns the log on per-group in the Web UI.
 function recordMainAccountDm(event) {
   if (!isBotEnabled() || !state.important?.recorder) return;
-  const messages = (event.messages || []).filter((m) => {
+  const dms = [];
+  const groups = [];
+  for (const m of event.messages || []) {
     const jid = m.key?.remoteJid;
-    return jid && jid !== 'status@broadcast' && isDirectChatJid(jid);
-  });
-  if (!messages.length) return;
-  state.important.recorder.record('me', state.sock, { ...event, messages })
-    .catch((error) => logger.warn('Main-account record failed', { error: error?.message }).catch(() => {}));
+    if (!jid || jid === 'status@broadcast') continue;
+    if (isDirectChatJid(jid)) dms.push(m);
+    else if (jid.endsWith('@g.us')) groups.push(m);
+  }
+  if (dms.length) {
+    state.important.recorder.record('me', state.sock, { ...event, messages: dms })
+      .catch((error) => logger.warn('Main-account record failed', { error: error?.message }).catch(() => {}));
+  }
+  for (const m of groups) void registerMainAccountGroup(event, m);
+}
+
+// Make a group visible in the 'me' tab (metadata only) with logging OFF by default; record its
+// content only once the user has turned logging on for that group.
+async function registerMainAccountGroup(event, message) {
+  const store = state.important?.store;
+  const recorder = state.important?.recorder;
+  if (!store || !recorder) return;
+  const jid = message.key.remoteJid;
+  try {
+    const existing = await store.chat('me', jid);
+    if (!existing) await store.updateChat('me', jid, { paused: true }); // default log off for new groups
+    const ts = Number(message.messageTimestamp) * 1000 || Date.now();
+    await store.updateChat('me', jid, { lastTs: ts, isGroup: true }); // appear + sort in the list
+    recorder.refreshProfile('me', state.sock, jid).catch(() => {}); // fetch subject/avatar (rate-limited)
+    if (!(await store.isPaused('me', jid))) {
+      await recorder.record('me', state.sock, { ...event, messages: [message] });
+    }
+  } catch (error) {
+    logger.warn('Main-account group register failed', { error: error?.message }).catch(() => {});
+  }
 }
 
 async function onMessageUpsert(event) {
