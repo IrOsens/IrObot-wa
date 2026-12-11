@@ -4440,8 +4440,10 @@ async function onMessageUpsert(event) {
           await handleCommand(message, command, context);
         }
       } else {
-        if (sessionActorMatches) await maybeCollectPdfItem(message, text);
-        else await maybeAutoReplyAi(message, context);
+        // activeSessionActorMatches() defaults to true when there is NO session, so gate the
+        // PDF collector on an actually-active session and auto-reply only when none is active.
+        if (sessionActive && sessionActorMatches) await maybeCollectPdfItem(message, text);
+        else if (!sessionActive) await maybeAutoReplyAi(message, context);
       }
     } catch (error) {
       await handleFailure(error, { jid, text, messageId: message.key?.id });
