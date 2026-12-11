@@ -717,7 +717,8 @@ const HELP_DETAILS = {
     'Format: ,worker service <id|nomor> <nama|off>',
     'Format: ,worker default <id|nomor> on|off (izinkan command default untuk worker yang memakai service)',
     'Format: ,worker key: key login Web UI service important (ditampilkan sekali)',
-    'Format: ,worker key reset: buat key baru dan keluarkan semua login lama'
+    'Format: ,worker key reset: buat key baru dan keluarkan semua login lama',
+    'Format: ,worker delete <id|nomor>: hapus worker dari daftar (sesi & folder dihapus permanen)'
   ],
   jadibot: [
     'Format: ,jadibot atau ,jadibot -kode',
@@ -5266,6 +5267,18 @@ async function handleWorkerLoggedOut(runtime) {
   if (worker) await notifyOwner(`Worker #${worker.id} (${worker.name || worker.phone}, ${waLink(worker)}) logout dari WhatsApp. Folder diarsipkan.`);
 }
 
+// Fully delete a worker: stop its live connection, drop it from the list, remove its folders.
+// After this the number is no longer treated as a bot account (isBotActor).
+async function removeWorkerCompletely(id) {
+  const workerId = Number(id);
+  const runtime = workerRuntimes.get(workerId);
+  if (runtime) { runtime.connection?.stop?.(); workerRuntimes.delete(workerId); }
+  if (adminWorkerSession?.workerId === workerId) adminWorkerSession = null;
+  const worker = await state.workerStore.remove(workerId);
+  await syncImportantWeb().catch(() => {});
+  return worker;
+}
+
 async function runWorkerHousekeeping() {
   await cleanupJadibotState();
   for (const runtime of workerRuntimes.values()) {
@@ -5624,6 +5637,17 @@ async function handleWorkerAdminCommand(message, command, context) {
     await handleWorkerDefaultCommand(jid, command.args.slice(1));
   } else if (action === 'key') {
     await handleWorkerKeyCommand(jid, command.args.slice(1));
+  } else if (['delete', 'hapus', 'remove', 'del'].includes(action)) {
+    const worker = state.workerStore.find(command.args[1]);
+    const removed = await removeWorkerCompletely(worker.id);
+    await sendText(jid, card({
+      icon: ICON.ok,
+      title: `Worker #${removed.id} dihapus dari daftar`,
+      lines: [
+        `${removed.name || `+${removed.phone}`} (${waLink(removed)})`,
+        'Sesi & folder dihapus. Nomor ini tidak lagi dianggap akun bot, jadi AI bisa membalasnya.'
+      ]
+    }));
   } else {
     throw new UserInputError(HELP_DETAILS.worker.join('\n'));
   }

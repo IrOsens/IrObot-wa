@@ -165,6 +165,17 @@ export class WorkerStore {
     });
     return this.update(id, { status: 'offline', loggedOutAt: null });
   }
+
+  // Permanently drop a worker from the list and delete its folders (active and archive).
+  async remove(id) {
+    const worker = this.get(id);
+    if (!worker) throw new UserInputError(`Worker #${id} tidak ditemukan.`);
+    this.data.workers = this.data.workers.filter((item) => item.id !== worker.id);
+    await this.save();
+    await fs.rm(path.join(this.rootDir, String(worker.id)), { recursive: true, force: true }).catch(() => {});
+    await fs.rm(path.join(this.archiveDir, String(worker.id)), { recursive: true, force: true }).catch(() => {});
+    return worker;
+  }
 }
 
 const STATUS_ICONS = { online: '🟢', offline: '🔴', logged_out: '⚫', connecting: '🟡', pending: '🟡' };
