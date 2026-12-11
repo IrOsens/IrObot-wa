@@ -4031,6 +4031,28 @@ async function handleAiChat(message, command, context) {
     await sendBotMessage(jid, { text }, { quoted: message });
     return;
   }
+  if (sub === 'group' || sub === 'grup') {
+    if (!jid.endsWith('@g.us')) {
+      await sendBotMessage(jid, { text: `Jalankan ${COMMAND_PREFIX}ai group on di dalam grup yang ingin diaktifkan.` }, { quoted: message });
+      return;
+    }
+    if (isSystemGroupJid(jid)) {
+      await sendBotMessage(jid, { text: 'Grup ini terkonfigurasi sebagai tujuan sistem, tidak bisa diikutkan AI.' }, { quoted: message });
+      return;
+    }
+    const store = state.important?.store;
+    const op = (command.args[1] || '').toLowerCase();
+    if (op === 'on' || op === 'off') {
+      await store?.updateChat?.('me', jid, { aiReply: op === 'on' ? true : undefined, isGroup: true, lastTs: Date.now() });
+      if (op === 'on' && aiChat.groupMode === 'off') await aiChat.setGroupMode('active'); // supaya langsung jalan
+      const extra = op === 'on' && aiChat.groupMode === 'mention' ? ' (mode: hanya saat di-tag)' : '';
+      await sendBotMessage(jid, { text: op === 'on' ? `🤖 AI diaktifkan di grup ini${extra}.` : '🤖 AI dimatikan di grup ini.' }, { quoted: message });
+      return;
+    }
+    const on = Boolean((await store?.chat?.('me', jid))?.aiReply);
+    await sendBotMessage(jid, { text: `AI di grup ini: ${on ? 'AKTIF' : 'nonaktif'}.\nUbah: ${COMMAND_PREFIX}ai group on / ${COMMAND_PREFIX}ai group off` }, { quoted: message });
+    return;
+  }
   if (sub === 'persona' || sub === 'instruksi') {
     const op = (command.args[1] || '').toLowerCase();
     const rest = command.rawArgs.replace(/^\s*\S+\s*/, ''); // buang kata 'persona'/'instruksi'
@@ -4157,9 +4179,12 @@ async function maybeAutoReplyAi(message, context) {
   if (!aiBasicEligible(context)) return;
   if (!getMessageText(message).trim()) return; // media tanpa teks: AI text-only, abaikan isinya
   if (jid.endsWith('@g.us')) {
-    // Chat yang di-"log off" (pause) tidak dibalas (req #8).
-    try { if (await state.important?.store?.isPaused?.('me', jid)) return; } catch { /* store belum siap */ }
-    // Grup: hanya saat di-tag, atau (mode active) tiap 5-10 pesan. Balas nge-quote saat di-tag.
+    if (isSystemGroupJid(jid)) return; // grup sistem/terkonfigurasi tidak dibalas
+    // Hanya grup yang diaktifkan manual (,ai group on) yang dibalas.
+    let chat = null;
+    try { chat = await state.important?.store?.chat?.('me', jid); } catch { /* store belum siap */ }
+    if (!chat?.aiReply) return;
+    // Grup aktif: selalu balas saat di-tag; selain itu ikut mode/cadence. Balas nge-quote saat di-tag.
     const mentioned = isBotMentioned(message);
     if (!groupShouldReply(jid, mentioned)) return;
     scheduleAiReply(jid, message, { quoted: mentioned ? message : null, cooldownMs: 1500 });
@@ -4479,6 +4504,19 @@ function recordMainAccountDm(event) {
   for (const m of groups) void registerMainAccountGroup(event, m);
 }
 
+// Grup sistem/terkonfigurasi (tujuan logs/errors/changedmsg/saved/backup) — jangan masukkan ke
+// tab 'me' dan jangan dibalas AI.
+function isSystemGroupJid(jid) {
+  if (!jid || !jid.endsWith('@g.us')) return false;
+  for (const key of ['dest.errors', 'dest.logs', 'dest.changedmsg', 'dest.saved', 'dest.backup']) {
+    let dest;
+    try { dest = state.runtimeConfig?.get?.(key); } catch { dest = null; }
+    const dj = typeof dest === 'string' ? dest : dest?.jid;
+    if (dj && (sameJid(dj, jid) || dj === jid)) return true;
+  }
+  return false;
+}
+
 // Make a group visible in the 'me' tab (metadata only) with logging OFF by default; record its
 // content only once the user has turned logging on for that group.
 async function registerMainAccountGroup(event, message) {
@@ -4486,6 +4524,7 @@ async function registerMainAccountGroup(event, message) {
   const recorder = state.important?.recorder;
   if (!store || !recorder) return;
   const jid = message.key.remoteJid;
+  if (isSystemGroupJid(jid)) return; // grup logs/IrObot/terkonfigurasi tidak ikut
   try {
     const existing = await store.chat('me', jid);
     if (!existing) await store.updateChat('me', jid, { paused: true }); // default log off for new groups
