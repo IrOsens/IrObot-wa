@@ -4073,7 +4073,7 @@ async function maybeAutoReplyAi(message, context) {
 
 function scheduleAiReply(jid, message) {
   const existing = aiReplyTimers.get(jid);
-  if (existing) clearTimeout(existing.timer); // pesan baru dari lawan: reset cooldown, biar dia selesai
+  if (existing) clearTimeout(existing.timer); // pesan baru dari lawan: reset cooldown, biar dia selesai dulu
   const entry = { message };
   const fire = () => {
     if (aiPeerIsComposing(jid)) { // jangan potong saat lawan masih mengetik
@@ -4101,7 +4101,7 @@ async function runAiReply(jid, message) {
     await showWorkerTyping(jid, { min, max: min + 1500 });
     if (isBotEnabled() && aiChat.isEnabled()) await sendBotMessage(jid, { text: answer }, { plain: true });
   } catch (error) {
-    await logger.warn('AI auto-reply failed', { jid, code: error?.cause?.code || error?.code }).catch(() => {});
+    await logger.error('AI auto-reply failed', { jid, error: error?.message, cause: error?.cause?.message }).catch(() => {});
   }
 }
 
