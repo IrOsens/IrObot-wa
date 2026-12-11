@@ -74,6 +74,9 @@ async function load() {
     $('sticker-replies').checked = Boolean(d.stickerReplies);
     $('persona').value = d.persona || '';
     $('group-mode').value = d.groupMode || 'off';
+    $('group-min').value = d.groupMin || 5;
+    $('group-max').value = d.groupMax || 10;
+    $('group-range').style.display = (d.groupMode === 'active') ? '' : 'none';
     schedules = (d.schedules || []).map((s) => ({ start: s.start, end: s.end }));
     renderSchedules();
     const now = d.enabled ? 'AKTIF' : 'nonaktif';
@@ -123,8 +126,19 @@ $('sticker-replies').addEventListener('change', async (event) => {
 });
 
 $('group-mode').addEventListener('change', async (event) => {
+  $('group-range').style.display = (event.target.value === 'active') ? '' : 'none';
   try { await api('/api/ai', 'PUT', { groupMode: event.target.value }); toast('Mode grup disimpan.'); }
   catch (error) { if (error.message !== 'unauth') toast(error.message); }
+});
+
+$('save-group-range').addEventListener('click', async () => {
+  const groupMin = Number($('group-min').value);
+  const groupMax = Number($('group-max').value);
+  try {
+    const d = await api('/api/ai', 'PUT', { groupMin, groupMax });
+    if (d && d.groupMin) { $('group-min').value = d.groupMin; $('group-max').value = d.groupMax; }
+    toast('Rentang grup disimpan.');
+  } catch (error) { if (error.message !== 'unauth') toast(error.message); }
 });
 
 $('save-persona').addEventListener('click', async () => {

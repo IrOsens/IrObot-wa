@@ -48,8 +48,19 @@
     <select id="group-mode" class="ai-select">
       <option value="off">Nonaktif (tidak balas di grup)</option>
       <option value="mention">Hanya saat di-tag (@mention)</option>
-      <option value="active">Aktif: saat di-tag atau tiap 5–10 pesan</option>
+      <option value="active">Aktif: saat di-tag atau tiap N pesan</option>
     </select>
+    <div id="group-range" class="config-row" style="margin-top:12px">
+      <span class="config-label">Balas tiap (acak) antara</span>
+      <div class="config-edit">
+        <input id="group-min" type="number" min="1" max="100" step="1">
+        <span class="config-ro">s/d</span>
+        <input id="group-max" type="number" min="1" max="100" step="1">
+        <span class="config-ro">pesan</span>
+        <button id="save-group-range" type="button">Simpan</button>
+      </div>
+    </div>
+    <p class="muted">Tag (@mention) selalu diprioritaskan — langsung dibalas. Rentang ini hanya untuk pesan biasa di mode "Aktif".</p>
   </section>
 
   <section class="ai-card">

@@ -4133,7 +4133,12 @@ function isBotMentioned(message) {
 }
 
 const aiGroupCadence = new Map(); // groupJid -> { count, threshold }
-function nextGroupThreshold() { return 5 + Math.floor(Math.random() * 6); } // 5..10
+function nextGroupThreshold() {
+  const lo = aiChat.groupMin || 5;
+  const hi = Math.max(lo, aiChat.groupMax || 10);
+  return lo + Math.floor(Math.random() * (hi - lo + 1)); // acak lo..hi
+}
+const AI_DM_QUOTE_CHANCE = 0.35; // DM sesekali nge-quote pesan terakhir
 
 // Kembalikan true jika AI harus membalas pesan grup ini sekarang (dan perbarui penghitung).
 function groupShouldReply(jid, mentioned) {
@@ -4200,8 +4205,11 @@ async function runAiReply(jid, message, quoted = null, texts = null) {
     if (!answer) return;
     if (aiPeerIsComposing(jid)) { scheduleAiReply(jid, message, { quoted }); return; }
     if (!(isBotEnabled() && aiChat.isEnabled())) return;
+    // DM: sesekali nge-quote pesan terakhir (grup sudah nge-quote saat di-tag lewat `quoted`).
+    let quoteTarget = quoted;
+    if (!quoteTarget && isDirectChatJid(jid) && Math.random() < AI_DM_QUOTE_CHANCE) quoteTarget = message;
     // Sesekali balas pakai stiker lama dari chat ini (DM saja), seperti manusia.
-    if (aiChat.stickerReplies && !quoted && isDirectChatJid(jid) && Math.random() < 0.18) {
+    if (aiChat.stickerReplies && !quoteTarget && isDirectChatJid(jid) && Math.random() < 0.18) {
       const sticker = await aiPickChatSticker(jid);
       if (sticker) {
         await showWorkerTyping(jid, { min: 500, max: 1200 });
@@ -4211,7 +4219,7 @@ async function runAiReply(jid, message, quoted = null, texts = null) {
     }
     const min = Math.min(4000, 500 + answer.length * 25);
     await showWorkerTyping(jid, { min, max: min + 1500 });
-    await sendBotMessage(jid, { text: answer }, { plain: true, ...(quoted ? { quoted } : {}) });
+    await sendBotMessage(jid, { text: answer }, { plain: true, ...(quoteTarget ? { quoted: quoteTarget } : {}) });
   } catch (error) {
     await logger.error('AI auto-reply failed', { jid, error: error?.message, cause: error?.cause?.message }).catch(() => {});
   }
@@ -5929,13 +5937,18 @@ async function setupImportant() {
         stickerReplies: aiChat.stickerReplies,
         persona: aiChat.persona || '',
         groupMode: aiChat.groupMode || 'off',
+        groupMin: aiChat.groupMin || 5,
+        groupMax: aiChat.groupMax || 10,
         schedules: aiChat.schedules || [],
         scheduleActive: aiChat.scheduleActive,
         hasSchedule: (aiChat.schedules || []).length > 0
       }),
-      update: async ({ enabled, dmEnabled, persona, groupMode, schedules } = {}) => {
+      update: async ({ enabled, dmEnabled, persona, groupMode, groupMin, groupMax, schedules } = {}) => {
         if (typeof persona === 'string') await aiChat.setPersona(persona);
         if (typeof groupMode === 'string') await aiChat.setGroupMode(groupMode);
+        if (groupMin !== undefined || groupMax !== undefined) {
+          await aiChat.setGroupRange(groupMin ?? aiChat.groupMin, groupMax ?? aiChat.groupMax);
+        }
         if (typeof dmEnabled === 'boolean') await aiChat.setDmEnabled(dmEnabled);
         if (typeof stickerReplies === 'boolean') await aiChat.setStickerReplies(stickerReplies);
         if (Array.isArray(schedules)) await aiChat.setSchedules(schedules);

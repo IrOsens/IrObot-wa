@@ -127,6 +127,18 @@ export async function askCodex(question, previous, options = {}) {
 }
 
 // A schedule is { start:"HH:MM", end:"HH:MM", days?:[0-6] } (0=Minggu). end<=start = lewat tengah malam.
+// Ambang cadence grup: integer 1..100, max >= min.
+export function sanitizeGroupRange(min, max) {
+  const clamp = (v, d) => {
+    const n = Math.trunc(Number(v));
+    return Number.isFinite(n) ? Math.min(100, Math.max(1, n)) : d;
+  };
+  let lo = clamp(min, 5);
+  let hi = clamp(max, 10);
+  if (hi < lo) hi = lo;
+  return { min: lo, max: hi };
+}
+
 export function sanitizeSchedules(list) {
   if (!Array.isArray(list)) return [];
   const time = (v) => (/^\d{1,2}:\d{2}$/.test(String(v || '')) ? String(v).padStart(5, '0') : null);
@@ -177,7 +189,9 @@ export class AiChat {
     this.dmEnabled = true;    // balas DM (bisa dimatikan terpisah dari grup)
     this.stickerReplies = false; // sesekali balas pakai stiker yang pernah dipakai di chat itu
     this.persona = '';
-    this.groupMode = 'off';   // 'off' | 'mention' (balas saat di-tag) | 'active' (tag + tiap 5-10 pesan)
+    this.groupMode = 'off';   // 'off' | 'mention' (balas saat di-tag) | 'active' (tag + tiap N pesan)
+    this.groupMin = 5;        // ambang bawah cadence grup (mode active)
+    this.groupMax = 10;       // ambang atas cadence grup (mode active)
     this.schedules = [];      // rentang jam aktif otomatis
     this.scheduleActive = false; // status terkini dari jadwal (runtime, tidak dipersist)
     this.history = new Map(); // chat jid -> { at, exchanges: [{ question, answer }] }
@@ -193,6 +207,7 @@ export class AiChat {
       this.stickerReplies = Boolean(data.stickerReplies);
       this.persona = typeof data.persona === 'string' ? data.persona : '';
       this.groupMode = ['off', 'mention', 'active'].includes(data.groupMode) ? data.groupMode : 'off';
+      ({ min: this.groupMin, max: this.groupMax } = sanitizeGroupRange(data.groupMin, data.groupMax));
       this.schedules = sanitizeSchedules(data.schedules);
     } catch {
       this.enabled = false;
@@ -200,6 +215,8 @@ export class AiChat {
       this.stickerReplies = false;
       this.persona = '';
       this.groupMode = 'off';
+      this.groupMin = 5;
+      this.groupMax = 10;
       this.schedules = [];
     }
     this.applySchedule();
@@ -209,7 +226,13 @@ export class AiChat {
   async save() {
     await fs.mkdir(path.dirname(this.stateFile), { recursive: true });
     await fs.writeFile(this.stateFile,
-      `${JSON.stringify({ enabled: this.enabled, dmEnabled: this.dmEnabled, stickerReplies: this.stickerReplies, persona: this.persona, groupMode: this.groupMode, schedules: this.schedules }, null, 2)}\n`);
+      `${JSON.stringify({ enabled: this.enabled, dmEnabled: this.dmEnabled, stickerReplies: this.stickerReplies, persona: this.persona, groupMode: this.groupMode, groupMin: this.groupMin, groupMax: this.groupMax, schedules: this.schedules }, null, 2)}\n`);
+  }
+
+  async setGroupRange(min, max) {
+    ({ min: this.groupMin, max: this.groupMax } = sanitizeGroupRange(min, max));
+    await this.save();
+    return { min: this.groupMin, max: this.groupMax };
   }
 
   async setDmEnabled(value) {
