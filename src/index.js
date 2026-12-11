@@ -3994,11 +3994,17 @@ function aiStatusText() {
   }
   const mode = aiChat.isEnabled() ? 'AKTIF — membalas DM otomatis saat kamu AFK' : 'nonaktif';
   const persona = aiChat.persona?.trim() ? 'tersimpan' : 'belum diatur';
-  return [
+  const lines = [
     `Mode AI: ${mode}.`,
-    `Instruksi/persona: ${persona} (atur lewat web UI).`,
-    `Ketik ${COMMAND_PREFIX}ai on / ${COMMAND_PREFIX}ai off untuk menyalakan/mematikan.`
-  ].join('\n');
+    `Instruksi/persona: ${persona}.`
+  ];
+  if (aiChat.schedules?.length) {
+    lines.push(`Jadwal otomatis: ${aiChat.schedules.map((s) => `${s.start}-${s.end}`).join(', ')} (jadwal yang menentukan on/off).`);
+  } else {
+    lines.push(`Ketik ${COMMAND_PREFIX}ai on / ${COMMAND_PREFIX}ai off untuk menyalakan/mematikan.`);
+  }
+  lines.push(`Persona: ${COMMAND_PREFIX}ai persona <teks>. Jadwal diatur di web UI.`);
+  return lines.join('\n');
 }
 
 // ,ai on|off|status — admin/owner only. Auto-reply itself is triggered on incoming DMs,
@@ -6264,6 +6270,8 @@ async function main() {
   state.commandAccess = new CommandAccessStore();
   await state.commandAccess.load();
   await aiChat.load();
+  // Jadwal jam aktif otomatis: cek tiap menit, flip mode AI sesuai rentang.
+  setInterval(() => aiChat.applySchedule(), 60_000).unref();
   state.botState = new BotStateStore();
   await state.botState.load();
   state.runtimeConfig = new RuntimeConfigStore();

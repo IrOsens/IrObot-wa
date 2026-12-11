@@ -126,6 +126,42 @@ export async function askCodex(question, previous, options = {}) {
   }
 }
 
+// A schedule is { start:"HH:MM", end:"HH:MM", days?:[0-6] } (0=Minggu). end<=start = lewat tengah malam.
+export function sanitizeSchedules(list) {
+  if (!Array.isArray(list)) return [];
+  const time = (v) => (/^\d{1,2}:\d{2}$/.test(String(v || '')) ? String(v).padStart(5, '0') : null);
+  const out = [];
+  for (const item of list) {
+    const start = time(item?.start);
+    const end = time(item?.end);
+    if (!start || !end) continue;
+    const [sh, sm] = start.split(':').map(Number);
+    const [eh, em] = end.split(':').map(Number);
+    if (sh > 23 || eh > 23 || sm > 59 || em > 59) continue;
+    const days = Array.isArray(item?.days)
+      ? [...new Set(item.days.map(Number).filter((d) => Number.isInteger(d) && d >= 0 && d <= 6))].sort()
+      : [];
+    out.push({ start, end, days });
+    if (out.length >= 20) break;
+  }
+  return out;
+}
+
+function scheduleActiveAt(schedules, date = new Date()) {
+  if (!schedules?.length) return false;
+  const cur = date.getHours() * 60 + date.getMinutes();
+  const day = date.getDay();
+  return schedules.some(({ start, end, days }) => {
+    if (days?.length && !days.includes(day)) return false;
+    const [sh, sm] = start.split(':').map(Number);
+    const [eh, em] = end.split(':').map(Number);
+    const s = sh * 60 + sm;
+    const e = eh * 60 + em;
+    if (s === e) return true;                 // rentang penuh 24 jam
+    return s < e ? (cur >= s && cur < e) : (cur >= s || cur < e); // e<s = lewat tengah malam
+  });
+}
+
 function truncate(text) {
   const characters = Array.from(String(text || ''));
   if (characters.length <= MAX_ANSWER_LENGTH) return characters.join('').trim();
@@ -137,8 +173,10 @@ export class AiChat {
   constructor(ask = askCodex, { stateFile = AI_STATE_FILE } = {}) {
     this.ask = ask;
     this.stateFile = stateFile;
-    this.enabled = false;
+    this.enabled = false;     // sakelar manual (dipakai saat tidak ada jadwal)
     this.persona = '';
+    this.schedules = [];      // rentang jam aktif otomatis
+    this.scheduleActive = false; // status terkini dari jadwal (runtime, tidak dipersist)
     this.history = new Map(); // chat jid -> { at, exchanges: [{ question, answer }] }
     this.pending = new Set();
     this.limiter = new ReplyLimiter();
@@ -149,27 +187,46 @@ export class AiChat {
       const data = JSON.parse(await fs.readFile(this.stateFile, 'utf8'));
       this.enabled = Boolean(data.enabled);
       this.persona = typeof data.persona === 'string' ? data.persona : '';
+      this.schedules = sanitizeSchedules(data.schedules);
     } catch {
       this.enabled = false;
       this.persona = '';
+      this.schedules = [];
     }
+    this.applySchedule();
     return this;
   }
 
   async save() {
     await fs.mkdir(path.dirname(this.stateFile), { recursive: true });
     await fs.writeFile(this.stateFile,
-      `${JSON.stringify({ enabled: this.enabled, persona: this.persona }, null, 2)}\n`);
+      `${JSON.stringify({ enabled: this.enabled, persona: this.persona, schedules: this.schedules }, null, 2)}\n`);
   }
 
+  // Recompute whether the schedule says the AI should be on right now. Returns true if it changed.
+  applySchedule(now = new Date()) {
+    const active = scheduleActiveAt(this.schedules, now);
+    const changed = active !== this.scheduleActive;
+    this.scheduleActive = active;
+    return changed;
+  }
+
+  // Effective state: schedule governs when any schedule exists, otherwise the manual flag.
   isEnabled() {
-    return this.enabled;
+    return this.schedules.length ? this.scheduleActive : this.enabled;
   }
 
   async setEnabled(value) {
     this.enabled = Boolean(value);
     await this.save();
     return this.enabled;
+  }
+
+  async setSchedules(list) {
+    this.schedules = sanitizeSchedules(list);
+    this.applySchedule();
+    await this.save();
+    return this.schedules;
   }
 
   async setPersona(text) {
