@@ -4152,6 +4152,8 @@ async function maybeAutoReplyAi(message, context) {
   if (!aiBasicEligible(context)) return;
   if (!getMessageText(message).trim()) return; // media tanpa teks: AI text-only, abaikan isinya
   if (jid.endsWith('@g.us')) {
+    // Chat yang di-"log off" (pause) tidak dibalas (req #8).
+    try { if (await state.important?.store?.isPaused?.('me', jid)) return; } catch { /* store belum siap */ }
     // Grup: hanya saat di-tag, atau (mode active) tiap 5-10 pesan. Balas nge-quote saat di-tag.
     const mentioned = isBotMentioned(message);
     if (!groupShouldReply(jid, mentioned)) return;
