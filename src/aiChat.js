@@ -175,6 +175,7 @@ export class AiChat {
     this.stateFile = stateFile;
     this.enabled = false;     // sakelar manual utama (dipakai saat tidak ada jadwal)
     this.dmEnabled = true;    // balas DM (bisa dimatikan terpisah dari grup)
+    this.stickerReplies = false; // sesekali balas pakai stiker yang pernah dipakai di chat itu
     this.persona = '';
     this.groupMode = 'off';   // 'off' | 'mention' (balas saat di-tag) | 'active' (tag + tiap 5-10 pesan)
     this.schedules = [];      // rentang jam aktif otomatis
@@ -189,12 +190,14 @@ export class AiChat {
       const data = JSON.parse(await fs.readFile(this.stateFile, 'utf8'));
       this.enabled = Boolean(data.enabled);
       this.dmEnabled = data.dmEnabled !== false;
+      this.stickerReplies = Boolean(data.stickerReplies);
       this.persona = typeof data.persona === 'string' ? data.persona : '';
       this.groupMode = ['off', 'mention', 'active'].includes(data.groupMode) ? data.groupMode : 'off';
       this.schedules = sanitizeSchedules(data.schedules);
     } catch {
       this.enabled = false;
       this.dmEnabled = true;
+      this.stickerReplies = false;
       this.persona = '';
       this.groupMode = 'off';
       this.schedules = [];
@@ -206,13 +209,19 @@ export class AiChat {
   async save() {
     await fs.mkdir(path.dirname(this.stateFile), { recursive: true });
     await fs.writeFile(this.stateFile,
-      `${JSON.stringify({ enabled: this.enabled, dmEnabled: this.dmEnabled, persona: this.persona, groupMode: this.groupMode, schedules: this.schedules }, null, 2)}\n`);
+      `${JSON.stringify({ enabled: this.enabled, dmEnabled: this.dmEnabled, stickerReplies: this.stickerReplies, persona: this.persona, groupMode: this.groupMode, schedules: this.schedules }, null, 2)}\n`);
   }
 
   async setDmEnabled(value) {
     this.dmEnabled = Boolean(value);
     await this.save();
     return this.dmEnabled;
+  }
+
+  async setStickerReplies(value) {
+    this.stickerReplies = Boolean(value);
+    await this.save();
+    return this.stickerReplies;
   }
 
   async setGroupMode(mode) {

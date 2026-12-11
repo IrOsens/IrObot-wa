@@ -71,6 +71,7 @@ async function load() {
     $('enabled').checked = Boolean(d.manual);
     $('enabled').disabled = Boolean(d.hasSchedule);
     $('dm-enabled').checked = d.dmEnabled !== false;
+    $('sticker-replies').checked = Boolean(d.stickerReplies);
     $('persona').value = d.persona || '';
     $('group-mode').value = d.groupMode || 'off';
     schedules = (d.schedules || []).map((s) => ({ start: s.start, end: s.end }));
@@ -112,6 +113,11 @@ $('enabled').addEventListener('change', async (event) => {
 
 $('dm-enabled').addEventListener('change', async (event) => {
   try { await api('/api/ai', 'PUT', { dmEnabled: event.target.checked }); toast(); }
+  catch (error) { if (error.message !== 'unauth') toast(error.message); }
+});
+
+$('sticker-replies').addEventListener('change', async (event) => {
+  try { await api('/api/ai', 'PUT', { stickerReplies: event.target.checked }); toast(); }
   catch (error) { if (error.message !== 'unauth') toast(error.message); }
 });
 

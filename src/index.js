@@ -4090,6 +4090,23 @@ async function aiStyleSamples(jid) {
 }
 
 // Syarat dasar auto-reply (lepas dari jenis chat).
+// Pilih acak satu stiker yang pernah muncul di chat ini (dari rekaman 'me'), siap dikirim.
+async function aiPickChatSticker(jid) {
+  try {
+    const store = state.important?.store;
+    if (!store) return null;
+    const msgs = await store.messages('me', jid, { limit: 200 });
+    const stickers = msgs.filter((m) => m.t === 'msg' && m.kind === 'sticker' && m.media?.id && !m.media.sound);
+    if (!stickers.length) return null;
+    const pick = stickers[Math.floor(Math.random() * stickers.length)];
+    const buffer = await store.readMedia('me', pick.media.id);
+    if (!buffer) return null;
+    return { buffer, isAnimated: Boolean(pick.media.animated) };
+  } catch {
+    return null;
+  }
+}
+
 function aiBasicEligible(context) {
   if (!aiChatEnabled() || !aiChat.isEnabled()) return false;
   if (context.isOwner) return false;
@@ -4175,11 +4192,19 @@ async function runAiReply(jid, message, quoted = null) {
     const answer = await aiChat.autoReply({ chat: jid, text, style });
     if (!answer) return;
     if (aiPeerIsComposing(jid)) { scheduleAiReply(jid, message, { quoted }); return; }
+    if (!(isBotEnabled() && aiChat.isEnabled())) return;
+    // Sesekali balas pakai stiker lama dari chat ini (DM saja), seperti manusia.
+    if (aiChat.stickerReplies && !quoted && isDirectChatJid(jid) && Math.random() < 0.18) {
+      const sticker = await aiPickChatSticker(jid);
+      if (sticker) {
+        await showWorkerTyping(jid, { min: 500, max: 1200 });
+        await sendStickerResult(jid, sticker.buffer, { isAnimated: sticker.isAnimated });
+        return;
+      }
+    }
     const min = Math.min(4000, 500 + answer.length * 25);
     await showWorkerTyping(jid, { min, max: min + 1500 });
-    if (isBotEnabled() && aiChat.isEnabled()) {
-      await sendBotMessage(jid, { text: answer }, { plain: true, ...(quoted ? { quoted } : {}) });
-    }
+    await sendBotMessage(jid, { text: answer }, { plain: true, ...(quoted ? { quoted } : {}) });
   } catch (error) {
     await logger.error('AI auto-reply failed', { jid, error: error?.message, cause: error?.cause?.message }).catch(() => {});
   }
@@ -5866,6 +5891,7 @@ async function setupImportant() {
         enabled: aiChat.isEnabled(),
         manual: aiChat.enabled,
         dmEnabled: aiChat.dmEnabled,
+        stickerReplies: aiChat.stickerReplies,
         persona: aiChat.persona || '',
         groupMode: aiChat.groupMode || 'off',
         schedules: aiChat.schedules || [],
@@ -5876,6 +5902,7 @@ async function setupImportant() {
         if (typeof persona === 'string') await aiChat.setPersona(persona);
         if (typeof groupMode === 'string') await aiChat.setGroupMode(groupMode);
         if (typeof dmEnabled === 'boolean') await aiChat.setDmEnabled(dmEnabled);
+        if (typeof stickerReplies === 'boolean') await aiChat.setStickerReplies(stickerReplies);
         if (Array.isArray(schedules)) await aiChat.setSchedules(schedules);
         if (typeof enabled === 'boolean') await aiChat.setEnabled(enabled);
       }
