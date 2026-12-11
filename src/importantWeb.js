@@ -11,7 +11,10 @@ const STATIC_FILES = {
   '/': ['index.html', 'text/html; charset=utf-8'],
   '/index.html': ['index.html', 'text/html; charset=utf-8'],
   '/app.js': ['app.js', 'text/javascript; charset=utf-8'],
-  '/style.css': ['style.css', 'text/css; charset=utf-8']
+  '/style.css': ['style.css', 'text/css; charset=utf-8'],
+  '/ai': ['ai.html', 'text/html; charset=utf-8'],
+  '/ai.html': ['ai.html', 'text/html; charset=utf-8'],
+  '/ai.js': ['ai.js', 'text/javascript; charset=utf-8']
 };
 const COOKIE = 'iw_session';
 const SECURITY_HEADERS = {
@@ -142,11 +145,12 @@ async function sendBinary(req, res, buffer, { fileName = '', download = false } 
 // The Web UI for workers with the "important" service. Listens only on the private VPN
 // addresses (Tailscale and NetBird), never on the LAN or public interfaces.
 export class ImportantWeb {
-  constructor({ auth, store, workers, port = 8790, host = '', logger = null, resolveHost = vpnHosts, exportSticker = null }) {
+  constructor({ auth, store, workers, ai = null, port = 8790, host = '', logger = null, resolveHost = vpnHosts, exportSticker = null }) {
     this.exportSticker = exportSticker;
     this.auth = auth;
     this.store = store;
     this.workers = workers;
+    this.ai = ai;
     this.port = port;
     this.fixedHost = host;
     this.logger = logger;
@@ -297,6 +301,18 @@ export class ImportantWeb {
     }
     if (pathname === '/api/workers' && req.method === 'GET') {
       json(res, 200, { workers: await this.workers.list() });
+      return;
+    }
+    if (pathname === '/api/ai') {
+      if (!this.ai) { json(res, 404, { error: 'AI tidak tersedia.' }); return; }
+      if (req.method === 'GET') { json(res, 200, this.ai.get()); return; }
+      if (req.method === 'PUT') {
+        const body = await readJson(req);
+        await this.ai.update(body || {});
+        json(res, 200, { ok: true, ...this.ai.get() });
+        return;
+      }
+      json(res, 405, { error: 'Method tidak didukung' });
       return;
     }
     if (pathname === '/api/events' && req.method === 'GET') {

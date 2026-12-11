@@ -5818,6 +5818,22 @@ async function setupImportant() {
     logger,
     host: IMPORTANT_HOST,
     port: IMPORTANT_PORT,
+    ai: {
+      get: () => ({
+        available: aiChatEnabled(),
+        enabled: aiChat.isEnabled(),
+        manual: aiChat.enabled,
+        persona: aiChat.persona || '',
+        schedules: aiChat.schedules || [],
+        scheduleActive: aiChat.scheduleActive,
+        hasSchedule: (aiChat.schedules || []).length > 0
+      }),
+      update: async ({ enabled, persona, schedules } = {}) => {
+        if (typeof persona === 'string') await aiChat.setPersona(persona);
+        if (Array.isArray(schedules)) await aiChat.setSchedules(schedules);
+        if (typeof enabled === 'boolean') await aiChat.setEnabled(enabled);
+      }
+    },
     workers: {
       isImportant: isImportantWorker,
       list: async () => importantWorkers().map((worker) => ({
@@ -5982,7 +5998,8 @@ async function handleWebhookCommand(message, command) {
 async function syncImportantWeb() {
   const web = state.important?.web;
   if (!web) return;
-  if (importantWorkers().length) await web.start().catch(() => {});
+  // Jalankan web jika ada worker important ATAU fitur AI aktif (halaman /ai butuh server hidup).
+  if (importantWorkers().length || aiChatEnabled()) await web.start().catch(() => {});
   else if (web.running) await web.stop();
 }
 

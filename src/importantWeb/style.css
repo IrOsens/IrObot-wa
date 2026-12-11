@@ -299,3 +299,84 @@ dialog.settings.wide { width: min(650px, calc(100% - 24px)); }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: .01ms !important; scroll-behavior: auto !important; }
 }
+
+/* ===== AI settings page (/ai) ===== */
+.ai-panel {
+  max-width: 680px;
+  margin: 0 auto;
+  padding: 20px 16px 48px;
+  color: var(--text);
+}
+.ai-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 8px;
+}
+.ai-head h1 { font-size: 20px; margin: 0; }
+.ai-link { color: var(--green); text-decoration: none; font-size: 14px; }
+.ai-card {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 16px;
+  margin-top: 14px;
+  box-shadow: var(--shadow);
+}
+.ai-card h2 { font-size: 15px; margin: 0 0 8px; }
+.ai-panel .muted { color: var(--muted); font-size: 13px; margin: 4px 0 10px; }
+.ai-panel textarea {
+  width: 100%;
+  box-sizing: border-box;
+  resize: vertical;
+  font: inherit;
+  padding: 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--bg);
+  color: var(--text);
+}
+.ai-panel button {
+  font: inherit;
+  cursor: pointer;
+  border: none;
+  border-radius: 8px;
+  padding: 9px 14px;
+  margin-top: 10px;
+  background: var(--green);
+  color: #fff;
+}
+.ai-panel button:hover { background: var(--green-dark); }
+.ai-switch { display: flex; align-items: center; gap: 10px; font-size: 15px; cursor: pointer; }
+.ai-switch input { width: 18px; height: 18px; }
+.sched-list { display: flex; flex-direction: column; gap: 8px; }
+.sched-row { display: flex; align-items: center; gap: 8px; }
+.sched-row input[type="time"] {
+  font: inherit;
+  padding: 7px 8px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--bg);
+  color: var(--text);
+}
+.sched-sep { color: var(--muted); }
+.sched-del {
+  margin: 0 !important;
+  background: transparent !important;
+  color: var(--danger) !important;
+  padding: 6px 10px !important;
+}
+.ai-actions { display: flex; gap: 10px; flex-wrap: wrap; }
+.ai-toast {
+  position: fixed;
+  left: 50%;
+  bottom: 24px;
+  transform: translateX(-50%);
+  background: var(--green-dark);
+  color: #fff;
+  padding: 10px 18px;
+  border-radius: 20px;
+  font-size: 14px;
+  box-shadow: var(--shadow);
+}
