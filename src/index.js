@@ -650,7 +650,7 @@ const HELP_ALIASES = {
 };
 
 const HELP_DETAILS = {
-  ai: ['Format: ,ai on | ,ai off | ,ai (status). Khusus admin/owner.', 'Saat on, AI membalas DM otomatis menggantikanmu saat AFK, meniru gaya chatmu.', 'Hanya membaca teks (media diabaikan), hanya DM. Instruksi/persona diatur lewat web UI.'],
+  ai: ['Format: ,ai on | ,ai off | ,ai (status). Khusus admin/owner.', 'Saat on, AI membalas DM otomatis menggantikanmu saat AFK, meniru gaya chatmu.', 'Instruksi/persona: ,ai persona <teks> untuk set, ,ai persona untuk lihat, ,ai persona clear untuk hapus.', 'Hanya membaca teks (media diabaikan), hanya DM. Editor instruksi juga akan tersedia di web UI.'],
   setup: ['Format: ,setup [statussave|backup|logs|changedmsg|errors]', ',setup root <path-server>', ',setup <fitur> group <nama-grup|jid>', ',setup <fitur> local [path]', 'Satu tujuan aktif per fitur. Error teknis selalu memakai grup.'],
   stext: ['Format: ,stext [-align justify|left|right|center] [-q 1-99] <teks>', 'Default rata kiri dengan jarak huruf normal; alias: kiri, kanan, tengah, kiri-kanan.', 'Stiker 512×512, Arial hitam, panel putih membulat, low quality sedikit buram. Ukuran font otomatis menyesuaikan isi.', '-q 1-99 menurunkan bitrate stiker (99 bagus, 1 hancur).', 'Contoh: ,stext -align center Halo dunia'],
   help: ['Format: ,help <command>', 'Opsi memakai -nama nilai atau -nama untuk sakelar. Kutip nilai berspasi.', 'Contoh: ,help s, ,help dl.'],
@@ -4017,6 +4017,26 @@ async function handleAiChat(message, command, context) {
       ? '🤖 Mode AI dinyalakan. Aku akan membalas DM menggantikanmu saat kamu AFK.'
       : '🤖 Mode AI dimatikan.';
     await sendBotMessage(jid, { text }, { quoted: message });
+    return;
+  }
+  if (sub === 'persona' || sub === 'instruksi') {
+    const op = (command.args[1] || '').toLowerCase();
+    const rest = command.rawArgs.replace(/^\s*\S+\s*/, ''); // buang kata 'persona'/'instruksi'
+    if (['clear', 'hapus', 'reset', 'kosong'].includes(op)) {
+      await aiChat.setPersona('');
+      await sendBotMessage(jid, { text: '🧹 Persona AI dihapus. Balasan kembali ke gaya default.' }, { quoted: message });
+      return;
+    }
+    const value = op === 'set' ? rest.replace(/^set\s*/i, '') : rest;
+    if (!value.trim()) {
+      const current = aiChat.persona?.trim() ? aiChat.persona.trim() : '(belum diatur)';
+      await sendBotMessage(jid, {
+        text: `📝 Instruksi/persona AI saat ini:\n\n${current}\n\nSet: ${COMMAND_PREFIX}ai persona <teks>\nHapus: ${COMMAND_PREFIX}ai persona clear`
+      }, { quoted: message });
+      return;
+    }
+    await aiChat.setPersona(value);
+    await sendBotMessage(jid, { text: `✅ Persona AI disimpan (${Array.from(value.trim()).length} karakter).` }, { quoted: message });
     return;
   }
   await sendBotMessage(jid, { text: aiStatusText() }, { quoted: message });
