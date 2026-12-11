@@ -4051,7 +4051,6 @@ function aiShouldAutoReply(jid, context) {
   if (workerScope.getStore()) return false;           // hanya akun utama, bukan worker
   if (!jid.endsWith('@s.whatsapp.net')) return false; // DM saja (Fase 1)
   if (isBotActor(context.actorJid, { skipOwner: true })) return false;
-  if (state.important?.store?.isPaused?.('me', jid)) return false; // toggle per-chat (Fase 2)
   return true;
 }
 
@@ -4059,6 +4058,8 @@ async function maybeAutoReplyAi(message, context) {
   const jid = message.key.remoteJid;
   if (!aiShouldAutoReply(jid, context)) return;
   if (!getMessageText(message).trim()) return; // media tanpa teks: AI text-only, abaikan isinya
+  // Toggle rekam+AI per-chat (Fase 2). isPaused async — harus di-await.
+  if (await state.important?.store?.isPaused?.('me', jid)) return;
   await state.sock.presenceSubscribe(jid).catch(() => {});
   scheduleAiReply(jid, message);
 }
