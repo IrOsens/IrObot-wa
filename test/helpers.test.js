@@ -20,14 +20,15 @@ import { getMessageText } from '../src/text.js';
 import { recordMessageEntry } from '../src/recordedMessages.js';
 import {
   isAnimatedMedia,
-  makeSmemeOverlaySvg,
   makeSmemeSticker,
   makeSticker,
   parseSmemeArgs,
   parseStickerArgs,
   parseStickerMeta,
   reverseSticker,
-  splitSmemeTextRuns
+  splitSmemeTextRuns,
+  detectBlackBars,
+  parseCropDetect,
 } from '../src/sticker.js';
 import { detectTools, runTool } from '../src/tools.js';
 import { AnticallStore, formatAnticallStatus } from '../src/anticall.js';
@@ -400,20 +401,23 @@ test('ReactionActionStore matches only the triggering actor and known emojis', (
 
 test('parseSmemeArgs supports position text and quality', () => {
   assert.deepEqual(parseSmemeArgs(['up', 'halo', 'dunia']), {
-    position: 'up',
-    text: 'halo dunia',
-    quality: 99,
+    top: 'halo dunia',
+    bottom: '',
+    quality: 100,
     canvasSize: 512
   });
-  assert.deepEqual(parseSmemeArgs(['down', 'halo', '50']), {
-    position: 'down',
-    text: 'halo',
-    quality: 50,
-    canvasSize: 259
+  assert.equal(parseSmemeArgs(['down', 'halo', '50']).quality, 50);
+  assert.equal(parseSmemeArgs(['down', 'halo', '50']).canvasSize, 512);
+  assert.equal(parseSmemeArgs('-up ketika kamu -bottom lupa makan 2.5'.split(' ')).quality, 2.5);
+  assert.deepEqual(parseSmemeArgs('-bottom bawah -top atas q=1'.split(' ')), {
+    top: 'atas', bottom: 'bawah', quality: 1, canvasSize: 512
   });
+  assert.equal(parseSmemeArgs(['-atas', 'up', 'itu', 'kata']).top, 'up itu kata');
   assert.throws(() => parseSmemeArgs(['middle', 'halo']), /Format/);
-  assert.throws(() => parseSmemeArgs(['up', 'halo', '100']), /1-99/);
+  assert.throws(() => parseSmemeArgs(['up', 'halo', '100']), /q=1-99/);
+  assert.throws(() => parseSmemeArgs(['up', 'halo', 'q=0.5']), /q=1-99/);
   assert.throws(() => parseSmemeArgs(['up']), /wajib/);
+  assert.throws(() => parseSmemeArgs(['-up', '-bottom']), /wajib/);
 });
 
 test('parseStickerMeta supports title comma author and URL media text', () => {
@@ -449,8 +453,12 @@ test('parseStickerArgs supports explicit quality without changing pack metadata 
     title: 'judul saya',
     quality: 80
   });
-  assert.throws(() => parseStickerArgs('q=0'), /1-100/);
-  assert.throws(() => parseStickerArgs('q=tinggi'), /q=1-100/);
+  assert.throws(() => parseStickerArgs('q=0'), /q=1-99/);
+  assert.throws(() => parseStickerArgs('q=0.5'), /q=1-99/);
+  assert.throws(() => parseStickerArgs('q=100'), /q=1-99/);
+  assert.throws(() => parseStickerArgs('q=tinggi'), /q=1-99/);
+  assert.equal(parseStickerArgs('q=1').quality, 1);
+  assert.equal(parseStickerArgs('q=2.5').quality, 2.5);
   assert.throws(() => parseStickerArgs('q=80 q=70'), /satu kali/);
 });
 
@@ -484,6 +492,28 @@ test('makeSticker enlarges small images to 512px and preserves transparent pixel
     assert.equal(data[3], 0);
     const center = ((Math.floor(info.height / 2) * info.width) + Math.floor(info.width / 2)) * 4;
     assert.equal(data[center + 3], 255);
+  } finally {
+    await fs.rm(work, { recursive: true, force: true });
+  }
+});
+
+test('makeSticker defaults the title to :3 and preserves an explicit title', async () => {
+  const tempRoot = path.join(process.cwd(), 'temp');
+  await fs.mkdir(tempRoot, { recursive: true });
+  const work = await fs.mkdtemp(path.join(tempRoot, 'sticker-title-test-'));
+  try {
+    const source = path.join(work, 'source.png');
+    await sharp({ create: { width: 32, height: 32, channels: 3, background: 'white' } }).png().toFile(source);
+    const media = { path: source, mimetype: 'image/png' };
+    for (const [args, expected] of [['q=80', ':3'], ['q=1', ':3'], ['Judul manual,Author', 'Judul manual']]) {
+      const options = parseStickerArgs(args, { defaultAuthor: 'IrO', defaultTitle: null });
+      const sticker = await makeSticker(media, { ...options, tools: {} });
+      const image = new webp.Image();
+      await image.load(sticker);
+      const metadata = JSON.parse(image.exif.subarray(22).toString());
+      assert.equal(metadata['sticker-pack-name'], expected);
+      assert.equal(metadata['sticker-pack-publisher'], options.author);
+    }
   } finally {
     await fs.rm(work, { recursive: true, force: true });
   }
@@ -663,22 +693,178 @@ test('save update preview replays recent media with its native type', async () =
   }
 });
 
-test('smeme text keeps emoji as colored emoji run', async () => {
+const hasImpact = await fs.access(new URL('../data/fonts/impact.ttf', import.meta.url))
+  .then(() => true, () => false);
+
+test('smeme separates colored emoji from text', () => {
   assert.deepEqual(splitSmemeTextRuns('halo 🐫 ok').map((run) => run.type), ['text', 'emoji', 'text']);
   assert.equal(splitSmemeTextRuns('halo 🐫 ok')[1].codepoint, '1f42b');
-  const overlay = (await makeSmemeOverlaySvg('halo 🐫', 'up', 512)).toString('utf8');
-  assert.match(overlay, /class="smeme-emoji"/);
-  assert.match(overlay, /HALO/);
-  assert.doesNotMatch(overlay, /01F42B|1F42B/);
 });
 
-test('smeme long text stays inside padded canvas', async () => {
-  const canvas = 512;
-  const overlay = (await makeSmemeOverlaySvg('ini teks sangat panjang sekali sampai harus mengecil dan tetap tidak keluar dari gambar kanan kiri', 'up', canvas)).toString('utf8');
-  const xs = [...overlay.matchAll(/<text class="smeme-text" x="([\d.]+)"/g)].map((match) => Number(match[1]));
-  assert.ok(xs.length > 0);
-  assert.ok(xs.every((x) => x >= 20 && x < canvas));
+test('smeme centers outlined captions inside photos and transparent stickers', {
+  skip: hasImpact ? false : 'Impact belum dipasang'
+}, async () => {
+  const tempRoot = path.join(process.cwd(), 'temp');
+  await fs.mkdir(tempRoot, { recursive: true });
+  const work = await fs.mkdtemp(path.join(tempRoot, 'smeme-test-'));
+  try {
+    const photo = path.join(work, 'photo.png');
+    await sharp({ create: { width: 512, height: 200, channels: 3, background: '#305db7' } }).png().toFile(photo);
+    const sticker = path.join(work, 'sticker.webp');
+    await sharp({
+      create: { width: 260, height: 380, channels: 4, background: '#305db7' }
+    }).extend({ left: 40, right: 212, top: 80, bottom: 52, background: '#00000000' })
+      .webp({ lossless: true }).toFile(sticker);
+    const animated = path.join(work, 'animated.webp');
+    const buffer = await fs.readFile(sticker);
+    const frames = await Promise.all([80, 120].map((delay) => (
+      webp.Image.generateFrame({ buffer, delay, blend: false })
+    )));
+    await webp.Image.save(animated, { width: 512, height: 512, frames });
+    const stickerBounds = { left: 40, top: 80, width: 260, height: 380 };
+    const sources = [
+      { path: photo, mimetype: 'image/png', bounds: { left: 0, top: 0, width: 512, height: 200 } },
+      { path: sticker, mimetype: 'image/webp', bounds: stickerBounds },
+      { path: animated, mimetype: 'image/webp', bounds: stickerBounds, animated: true }
+    ];
+    for (const source of sources) {
+      for (const position of ['up', 'down']) {
+        const output = await makeSmemeSticker(source, {
+          smeme: parseSmemeArgs([position, 'teks panjang yang tetap di tengah 🐫'])
+        });
+        await assertSmemeCaption(output, source.bounds, position);
+        if (source.animated) await assertSmemeCaption(output, source.bounds, position, 1);
+      }
+    }
+  } finally {
+    await fs.rm(work, { recursive: true, force: true });
+  }
 });
+
+test('smeme renders top and bottom captions in one sticker', {
+  skip: hasImpact ? false : 'Impact belum dipasang'
+}, async () => {
+  const tempRoot = path.join(process.cwd(), 'temp');
+  await fs.mkdir(tempRoot, { recursive: true });
+  const work = await fs.mkdtemp(path.join(tempRoot, 'smeme-both-test-'));
+  try {
+    const photo = path.join(work, 'photo.png');
+    await sharp({ create: { width: 512, height: 512, channels: 3, background: '#305db7' } }).png().toFile(photo);
+    const output = await makeSmemeSticker({ path: photo, mimetype: 'image/png' }, {
+      smeme: parseSmemeArgs('-up atas -bottom bawah'.split(' '))
+    });
+    const { data, info } = await sharp(output).ensureAlpha().raw().toBuffer({ resolveWithObject: true });
+    const whiteRows = new Set();
+    for (let y = 0; y < info.height; y += 1) {
+      for (let x = 0; x < info.width; x += 1) {
+        const o = (y * info.width + x) * 4;
+        if (data[o] > 210 && data[o + 1] > 210 && data[o + 2] > 210) { whiteRows.add(y); break; }
+      }
+    }
+    const rows = [...whiteRows];
+    assert.ok(rows.some((y) => y < info.height * 0.3), 'top caption present');
+    assert.ok(rows.some((y) => y > info.height * 0.7), 'bottom caption present');
+    assert.ok(!rows.some((y) => y > info.height * 0.4 && y < info.height * 0.6), 'middle stays clear');
+  } finally {
+    await fs.rm(work, { recursive: true, force: true });
+  }
+});
+
+test('makeSticker low q lowers bitrate but keeps it 512px', async () => {
+  const tempRoot = path.join(process.cwd(), 'temp');
+  await fs.mkdir(tempRoot, { recursive: true });
+  const work = await fs.mkdtemp(path.join(tempRoot, 'sticker-lowq-test-'));
+  try {
+    const source = path.join(work, 'gradient.png');
+    const raw = Buffer.alloc(256 * 256 * 3);
+    for (let i = 0; i < 256 * 256; i += 1) { raw[i * 3] = i % 256; raw[i * 3 + 1] = Math.floor(i / 256); raw[i * 3 + 2] = 128; }
+    await sharp(raw, { raw: { width: 256, height: 256, channels: 3 } }).png().toFile(source);
+    const render = async (q) => sharp(await makeSticker({ path: source, mimetype: 'image/png' }, { ...parseStickerArgs(`q=${q}`), tools: {} }))
+      .raw().toBuffer({ resolveWithObject: true });
+    const clean = await sharp(await makeSticker({ path: source, mimetype: 'image/png' }, { ...parseStickerArgs(''), tools: {} }))
+      .raw().toBuffer({ resolveWithObject: true });
+    const best = await render(99);
+    const worst = await render(1);
+    // Resolution stays 512: only the bitrate drops.
+    assert.equal(worst.info.width, 512);
+    assert.equal(worst.info.height, 512);
+    const error = (img) => {
+      let sum = 0;
+      for (let i = 0; i < img.data.length; i += 1) sum += Math.abs(img.data[i] - clean.data[i]);
+      return sum / img.data.length;
+    };
+    assert.ok(error(worst) > error(best) * 3, `q=1 error ${error(worst)} vs q=99 ${error(best)}`);
+  } finally {
+    await fs.rm(work, { recursive: true, force: true });
+  }
+});
+
+test('parseCropDetect returns the letterbox crop only when it is worth cutting', () => {
+  const head = '  Stream #0:0: Video: h264 (High), yuv420p, 1280x720, 30 fps\n';
+  assert.equal(parseCropDetect(`${head}[Parsed_cropdetect_1] x1:280 crop=720:720:280:0\n`), '720:720:280:0');
+  assert.equal(parseCropDetect(`${head}crop=1280:712:0:4\n`), null);
+  assert.equal(parseCropDetect('crop=720:720:280:0'), null);
+  assert.equal(parseCropDetect(`${head}`), null);
+});
+
+test('detectBlackBars finds the black letterbox of a square video in 16:9', async () => {
+  const tools = await detectTools();
+  if (!tools.ffmpeg) return;
+  const work = await fs.mkdtemp(path.join(process.cwd(), 'letterbox-test-'));
+  try {
+    const video = path.join(work, 'letterbox.mp4');
+    await runTool(tools.ffmpeg, [
+      '-y', '-f', 'lavfi', '-i', 'testsrc=size=360x360:rate=10:duration=2',
+      '-vf', 'pad=640:360:140:0:black', '-pix_fmt', 'yuv420p', video
+    ]);
+    const crop = await detectBlackBars(tools, video);
+    assert.ok(crop, 'crop detected');
+    const [w, h, x] = crop.split(':').map(Number);
+    assert.ok(Math.abs(w - 360) <= 4 && Math.abs(h - 360) <= 4 && Math.abs(x - 140) <= 4, crop);
+  } finally {
+    await fs.rm(work, { recursive: true, force: true });
+  }
+});
+
+async function assertSmemeCaption(output, bounds, position, page = 0) {
+  const { data, info } = await sharp(output, { page }).ensureAlpha().raw().toBuffer({ resolveWithObject: true });
+  let left = info.width;
+  let top = info.height;
+  let right = -1;
+  let bottom = -1;
+  let hasWhite = false;
+  let hasBlack = false;
+  let hasEmoji = false;
+  for (let y = 0; y < info.height; y += 1) {
+    for (let x = 0; x < info.width; x += 1) {
+      const offset = (y * info.width + x) * 4;
+      if (data[offset + 3] < 200) continue;
+      const r = data[offset];
+      const g = data[offset + 1];
+      const b = data[offset + 2];
+      const white = r > 210 && g > 210 && b > 210;
+      const black = r < 30 && g < 30 && b < 30;
+      const emoji = r > 130 && g > 65 && b < 115 && r > b + 50;
+      if (!(white || black || emoji)) continue;
+      hasWhite ||= white;
+      hasBlack ||= black;
+      hasEmoji ||= emoji;
+      left = Math.min(left, x);
+      top = Math.min(top, y);
+      right = Math.max(right, x);
+      bottom = Math.max(bottom, y);
+    }
+  }
+
+  assert.ok(hasWhite && hasBlack, 'caption has white fill and a black outline');
+  assert.ok(hasEmoji, 'caption renders the emoji in color');
+  assert.ok(left > bounds.left && right < bounds.left + bounds.width);
+  assert.ok(Math.abs((left + right) / 2 - (bounds.left + bounds.width / 2)) <= 3);
+  const edgeGap = position === 'up' ? top - bounds.top : bounds.top + bounds.height - 1 - bottom;
+  const expectedGap = 0.06 * Math.min(bounds.width, bounds.height);
+  assert.ok(Math.abs(edgeGap - expectedGap) <= 4, `expected a caption inset near ${expectedGap}, got ${edgeGap}`);
+  assert.ok(top > bounds.top && bottom < bounds.top + bounds.height);
+}
 
 test('recordMessageEntry ignores WhatsApp reactions', async () => {
   const result = await recordMessageEntry(null, {
@@ -727,7 +913,8 @@ test('CommandAccessStore gates public commands', async () => {
     assert.equal(store.canUseAs('status', 'chat-b', admin.jid), true);
     assert.equal(store.canUseAs('wol', 'chat-b', admin.jid), true);
     assert.equal(store.canUseAs('backup', 'chat-b', admin.jid), false);
-    assert.equal(store.canUseAs('bot', 'chat-b', admin.jid), false);
+    assert.equal(store.canUseAs('pause', 'chat-b', admin.jid), false);
+    assert.equal(store.canUseAs('worker', 'chat-b', admin.jid), false);
     assert.equal(store.canUseAs('anticall', 'chat-b', admin.jid), false);
     const deleted = await store.deleteAdmin('08123431212');
     assert.equal(deleted.id, 1);
@@ -916,16 +1103,18 @@ test('animated WebP stickers convert without ffmpeg decoder support', async () =
     assert.equal(stickerImage.hasAnim, true);
     assert.equal(stickerImage.frames.length, 2);
 
-    const smeme = await makeSmemeSticker(media, {
-      author: 'A',
-      title: 'T',
-      tools: {},
-      smeme: parseSmemeArgs(['up', 'halo'])
-    });
-    const smemeImage = new webp.Image();
-    await smemeImage.load(smeme);
-    assert.equal(smemeImage.hasAnim, true);
-    assert.equal(smemeImage.frames.length, 2);
+    if (hasImpact) {
+      const smeme = await makeSmemeSticker(media, {
+        author: 'A',
+        title: 'T',
+        tools: {},
+        smeme: parseSmemeArgs(['up', 'halo'])
+      });
+      const smemeImage = new webp.Image();
+      await smemeImage.load(smeme);
+      assert.equal(smemeImage.hasAnim, true);
+      assert.equal(smemeImage.frames.length, 2);
+    }
   } finally {
     await fs.rm(work, { recursive: true, force: true });
   }
@@ -1002,4 +1191,20 @@ test('zipDirectory and extractZipBuffer round trip nested data', async () => {
   } finally {
     await fs.rm(work, { recursive: true, force: true });
   }
+});
+
+test('sticker q=1-99 maps to JPEG quality and video bitrate', async () => {
+  const { stickerJpegQuality, stickerVideoKbps, normalizeStickerQuality } = await import('../src/sticker.js');
+  assert.equal(normalizeStickerQuality('1'), 1);
+  assert.throws(() => normalizeStickerQuality('0.5'), /q=1-99/);
+  const { extractQualityArg } = await import('../src/sticker.js');
+  assert.deepEqual(extractQualityArg('https://x.y/a q=30 1:05'), { quality: 30, rest: 'https://x.y/a 1:05' });
+  assert.deepEqual(extractQualityArg(''), { quality: 100, rest: '' });
+  assert.throws(() => extractQualityArg('q=0'), /q=1-99/);
+  assert.equal(stickerJpegQuality(99), 99);
+  assert.equal(stickerJpegQuality(50), 50);
+  assert.equal(stickerJpegQuality(1), 1);
+  assert.equal(stickerVideoKbps(1), 4);
+  assert.ok(stickerVideoKbps(50) > 80 && stickerVideoKbps(50) < 200);
+  assert.ok(stickerVideoKbps(99) >= 3900);
 });

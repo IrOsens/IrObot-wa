@@ -67,3 +67,37 @@ test('arbitrary owner reaction selects the exact cached view-once message only',
     Object.assign(state, original);
   }
 });
+
+test('view-once cache matches LID/phone forms and explains placeholder reactions', async () => {
+  const jid = 'viewonce-lid-test@g.us';
+  const original = { sock: state.sock, chatDirectory: state.chatDirectory, viewOnceCache: state.viewOnceCache,
+    forwardedViewOnceReactions: state.forwardedViewOnceReactions };
+  const sent = [];
+  try {
+    state.sock = { user: { id: '628222222222@s.whatsapp.net' }, sendMessage: async (to, content) => { sent.push({ to, content }); return { key: { id: `s${sent.length}` } }; } };
+    state.chatDirectory = { remember: () => {}, findByName: () => 'target@g.us', nameFor: () => 'Grup Tes' };
+    state.forwardedViewOnceReactions = new Set();
+    const { constructor: Cache } = original.viewOnceCache;
+    state.viewOnceCache = new Cache();
+
+    // Media copy known under the LID sender; lookup by the phone-number form still finds it.
+    state.viewOnceCache.remember({ key: { remoteJid: jid, participant: '9999@lid', participantAlt: '628111@s.whatsapp.net', id: 'media-1' },
+      message: { viewOnceMessageV2: { message: { imageMessage: { viewOnce: true, mimetype: 'image/jpeg' } } } } });
+    assert.equal(state.viewOnceCache.findByKey({ remoteJid: jid, participant: '628111@s.whatsapp.net', id: 'media-1' })?.key?.id, 'media-1');
+    assert.equal(state.viewOnceCache.findByKey({ remoteJid: jid, participant: '628333@s.whatsapp.net', id: 'media-1' }), null);
+
+    // Placeholder only (WhatsApp kept the media on the phone).
+    await onMessageUpsert({ messages: [{ key: { remoteJid: jid, participant: '9999@lid', id: 'ph-1', isViewOnce: true }, messageStubType: 2 }] });
+    assert.equal(state.viewOnceCache.findByKey({ remoteJid: jid, id: 'ph-1' }), null);
+    assert.equal(state.viewOnceCache.findEntry({ remoteJid: jid, id: 'ph-1' })?.placeholder, true);
+    const reaction = { key: { remoteJid: jid, id: 'ph-1' }, reaction: { text: '👀', key: { remoteJid: jid, fromMe: true } } };
+    assert.equal(await maybeForwardReactedViewOnce(reaction), true);
+    assert.equal(sent.length, 1);
+    assert.equal(sent[0].to, 'target@g.us');
+    assert.match(sent[0].content.text, /perangkat tertaut/);
+    assert.equal(await maybeForwardReactedViewOnce(reaction), true);
+    assert.equal(sent.length, 1, 'explained only once');
+  } finally {
+    Object.assign(state, original);
+  }
+});

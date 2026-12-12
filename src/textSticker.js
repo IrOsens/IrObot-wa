@@ -1,9 +1,9 @@
+import { readCommandFlags } from './commandFlags.js';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import sharp from 'sharp';
-import webp from 'node-webpmux';
-import { DATA_DIR, DEFAULT_STICKER_AUTHOR, DEFAULT_STICKER_TITLE } from './config.js';
-import { buildStickerExif } from './sticker.js';
+import { DATA_DIR } from './config.js';
+import { applyStickerMetadata, crushStickerBuffer, parseQualityValue } from './sticker.js';
 import { UserInputError } from './errors.js';
 
 const CANVAS = 512;
@@ -12,20 +12,19 @@ const TEXT_AREA = CANVAS - TEXT_INSET * 2;
 
 const ALIGNS = { justify: 'justify', 'kiri-kanan': 'justify', left: 'left', kiri: 'left', right: 'right', kanan: 'right', center: 'center', tengah: 'center' };
 export function parseTextSticker(input) {
-  let text = String(input || '').trim();
-  let align = 'left';
-  const match = text.match(/^align=(\S+)(?:\s+|$)/i);
-  if (match) {
-    align = ALIGNS[match[1].toLowerCase()];
-    if (!align) throw new UserInputError('Alignment: justify, left, right, center (kiri-kanan, kiri, kanan, tengah).');
-    text = text.slice(match[0].length).trim();
-  }
-  if (!text) throw new UserInputError('Format: ,stext [align=justify|left|right|center] <teks>');
+  const { flags, rest: text } = readCommandFlags(input, {
+    values: ['align', 'q'], legacyEquals: ['align', 'q'], leading: true
+  });
+  const quality = flags.q === undefined ? 100 : parseQualityValue(flags.q);
+  const align = flags.align === undefined ? 'left' : ALIGNS[flags.align.toLowerCase()];
+  if (!align) throw new UserInputError('Gunakan -align justify, left, right, atau center.');
+  if (!text) throw new UserInputError('Format: ,stext [-align justify|left|right|center] [-q 1-99] <teks>');
   if (text.length > 10000) throw new UserInputError('Teks terlalu panjang; maksimal 10.000 karakter.');
-  return { text, align };
+  return { text, align, quality };
 }
+
 const escapeMarkup = (text) => text.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
-export async function makeTextSticker({ text, align = 'left', fontfile = path.join(DATA_DIR, 'fonts', 'arial.ttf') }) {
+export async function makeTextSticker({ text, align = 'left', quality = 100, fontfile = path.join(DATA_DIR, 'fonts', 'arial.ttf') }) {
   await fs.access(fontfile).catch(() => { throw new Error('Font Arial belum tersedia. Jalankan npm run setup:font.'); });
   const words = [...new Set(text.match(/\S+/gu) || [])];
   const markup = text.split(/(\s+)/u).map((part) => /\S/u.test(part)
@@ -65,8 +64,6 @@ export async function makeTextSticker({ text, align = 'left', fontfile = path.jo
   const card = Buffer.from('<svg width="512" height="512"><rect x="16" y="16" width="480" height="480" rx="18" fill="white"/></svg>');
   const buffer = await sharp(card).composite([{ input: softText }])
     .webp({ quality: 19, alphaQuality: 100, effort: 4 }).toBuffer();
-  const sticker = new webp.Image();
-  await sticker.load(buffer);
-  sticker.exif = buildStickerExif(DEFAULT_STICKER_AUTHOR, DEFAULT_STICKER_TITLE);
-  return { buffer: await sticker.save(null), fontSize: chosen.size, textHeight: chosen.info.height };
+  const sticker = await crushStickerBuffer(await applyStickerMetadata(buffer, { title: text.replace(/\s+/g, ' ').trim() }), quality);
+  return { buffer: sticker, fontSize: chosen.size, textHeight: chosen.info.height };
 }

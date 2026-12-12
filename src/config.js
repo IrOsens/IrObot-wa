@@ -15,6 +15,7 @@ export const TEMP_DIR = path.join(ROOT_DIR, 'temp');
 export const TASKS_FILE = path.join(DATA_DIR, 'tasks.json');
 export const CONFIG_FILE = path.join(DATA_DIR, 'config.json');
 export const COMMAND_ACCESS_FILE = path.join(DATA_DIR, 'command-access.json');
+export const WEBHOOK_FILE = path.join(DATA_DIR, 'webhook.json');
 export const BOT_STATE_FILE = path.join(DATA_DIR, 'bot-state.json');
 export const TYPING_STATE_FILE = path.join(DATA_DIR, 'typing-state.json');
 export const CHANGED_MESSAGES_FILE = path.join(DATA_DIR, 'changed-messages.json');
@@ -23,6 +24,10 @@ export const NOTES_FILE = path.join(DATA_DIR, 'notes.json');
 export const LINKS_FILE = path.join(DATA_DIR, 'links.json');
 export const REMINDERS_FILE = path.join(DATA_DIR, 'reminders.json');
 export const WOL_FILE = path.join(DATA_DIR, 'wol.json');
+export const WORKERS_FILE = path.join(DATA_DIR, 'workers.json');
+export const WORKERS_DIR = path.join(ROOT_DIR, 'workers');
+export const WORKERS_ARCHIVE_DIR = path.join(WORKERS_DIR, 'archive');
+export const WORKERS_PENDING_DIR = path.join(WORKERS_DIR, 'pending');
 export const ENV_FILE = path.join(ROOT_DIR, '.env');
 
 export const DEFAULT_APP_CONFIG = {
@@ -70,6 +75,14 @@ export const DEFAULT_APP_CONFIG = {
     enabled: true,
     maxMediaMb: 25
   },
+  important: {
+    root: '',
+    host: '',
+    port: 8790
+  },
+  webhook: {
+    port: 8791
+  },
   update: {
     restartMode: 'systemctl',
     systemdService: 'irobot-wa.service',
@@ -92,6 +105,10 @@ export const TARGET_CHAT_NAMES = uniqueStrings([
 export const PRIMARY_TARGET_NAME = APP_CONFIG.targets?.primaryGroup || 'IrOBot';
 export const REMINDER_TARGET_NAMES = uniqueStrings([APP_CONFIG.targets?.reminderChat || PRIMARY_TARGET_NAME]);
 export const TASK_TARGET_NAMES = asStringArray(APP_CONFIG.targets?.taskChats, ['dev', PRIMARY_TARGET_NAME]);
+export const IMPORTANT_ROOT = APP_CONFIG.important?.root || path.join(DATA_DIR, 'important');
+export const IMPORTANT_HOST = APP_CONFIG.important?.host || '';
+export const IMPORTANT_PORT = Number(APP_CONFIG.important?.port) || 8790;
+export const WEBHOOK_PORT = Number(APP_CONFIG.webhook?.port) || 8791;
 export const DEFAULT_STICKER_AUTHOR = APP_CONFIG.sticker?.defaultAuthor || 'IrO';
 export const DEFAULT_STICKER_TITLE = APP_CONFIG.sticker?.defaultTitle || ':3';
 export const PDF_DEFAULT_FILE_NAME = APP_CONFIG.pdf?.defaultFileName || BOT_NAME;
@@ -120,7 +137,8 @@ export async function ensureRuntimeDirs() {
     fs.mkdir(SAVED_MESSAGES_DIR, { recursive: true }),
     fs.mkdir(ANTICALL_MEDIA_DIR, { recursive: true }),
     fs.mkdir(LOG_DIR, { recursive: true }),
-    fs.mkdir(TEMP_DIR, { recursive: true })
+    fs.mkdir(TEMP_DIR, { recursive: true }),
+    fs.mkdir(WORKERS_ARCHIVE_DIR, { recursive: true })
   ]);
   await Promise.all([
     ensureEnvFile(ENV_FILE),
@@ -136,7 +154,8 @@ export async function ensureRuntimeDirs() {
     ensureJsonFile(NOTES_FILE, { nextId: 1, items: [] }),
     ensureJsonFile(LINKS_FILE, { nextId: 1, items: [] }),
     ensureJsonFile(REMINDERS_FILE, { nextId: 1, items: [] }),
-    ensureJsonFile(WOL_FILE, { nextId: 1, items: [] })
+    ensureJsonFile(WOL_FILE, { nextId: 1, items: [] }),
+    ensureJsonFile(WORKERS_FILE, { nextId: 1, workers: [] })
   ]);
 }
 

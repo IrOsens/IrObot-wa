@@ -4,14 +4,18 @@ import path from 'node:path';
 import { COMMAND_ACCESS_FILE } from './config.js';
 import { displayPhoneFromJid, normalizePhoneToJid, sameJid, tryNormalizeJid } from './phone.js';
 
-export const PUBLIC_COMMANDS = new Set(['help', 'stext', 's', 'smeme', 'rs', 'resend', 'qr', 'tovideo', 'stimpa']);
+export const PUBLIC_COMMANDS = new Set(['help', 'stext', 's', 'smeme', 'rs', 'resend', 'qr', 'tovideo', 'stimpa', 'dl', 'yt', 'ig', 'tt', 'jadibot']);
 export const ADMIN_RESTRICTED_COMMANDS = new Set([
   'allow',
   'admin',
   'anticall',
-  'bot',
+  'pause',
+  'resume',
+  'worker',
+  'cinta',
   'changedmsg',
   'config',
+  'webhook',
   'setup',
   'statussave',
   'typing',
@@ -19,6 +23,7 @@ export const ADMIN_RESTRICTED_COMMANDS = new Set([
   'restore',
   'clear',
   'update',
+  'pull',
   'restartbot',
   'services'
 ]);
@@ -64,6 +69,10 @@ export class CommandAccessStore {
 
   isOpen(jid) {
     if (this.data.all) return true;
+    return Boolean(jid && this.data.chats?.[jid]);
+  }
+
+  isHere(jid) {
     return Boolean(jid && this.data.chats?.[jid]);
   }
 

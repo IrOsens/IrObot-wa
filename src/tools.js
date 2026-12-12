@@ -36,12 +36,18 @@ export async function detectTools() {
       ]
     : ['soffice', 'libreoffice'];
 
-  const [ffmpeg, ffprobe, pdftoppm, magick] = await Promise.all([
+  const [ffmpeg, ffprobe, pdftoppm, magick, ytdlpOnPath, galleryOnPath] = await Promise.all([
     which('ffmpeg'),
     which('ffprobe'),
     process.platform === 'win32' ? which('pdftoppm.exe') : which('pdftoppm'),
-    process.platform === 'win32' ? which('magick.exe') : which('magick')
+    process.platform === 'win32' ? which('magick.exe') : which('magick'),
+    process.platform === 'win32' ? which('yt-dlp.exe') : which('yt-dlp'),
+    process.platform === 'win32' ? which('gallery-dl.exe') : which('gallery-dl')
   ]);
+  const localYtdlp = path.join(os.homedir(), '.local', 'bin', 'yt-dlp');
+  const ytdlp = ytdlpOnPath || (process.platform !== 'win32' && await fileExists(localYtdlp) ? localYtdlp : null);
+  const localGallery = path.join(os.homedir(), '.local', 'bin', 'gallery-dl');
+  const galleryDl = galleryOnPath || (process.platform !== 'win32' && await fileExists(localGallery) ? localGallery : null);
   let office = null;
   for (const candidate of officeCandidates) {
     if (path.isAbsolute(candidate)) {
@@ -55,7 +61,7 @@ export async function detectTools() {
     }
   }
 
-  return { ffmpeg, ffprobe, office, pdftoppm, magick };
+  return { ffmpeg, ffprobe, office, pdftoppm, magick, ytdlp, galleryDl };
 }
 
 export async function runTool(command, args, options = {}) {

@@ -1,0 +1,120 @@
+<!doctype html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex, nofollow">
+<meta name="theme-color" content="#008069">
+<title>IrOBot · AI</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<section id="login" class="login" hidden>
+  <form id="login-form" class="login-card" autocomplete="off">
+    <h1>Pengaturan AI</h1>
+    <p>Masukkan key dari <code>,worker key</code> di WhatsApp.</p>
+    <label for="login-key">Key</label>
+    <input id="login-key" name="key" type="password" placeholder="XXXX-XXXX-XXXX-XXXX-XXXX-XXXX" spellcheck="false" autocapitalize="characters" required>
+    <button type="submit">Buka</button>
+    <p id="login-error" class="error" role="alert"></p>
+  </form>
+</section>
+
+<main id="panel" class="ai-panel" hidden>
+  <header class="ai-head">
+    <h1>Pengaturan AI</h1>
+    <a class="ai-link" href="/">← Log chat</a>
+  </header>
+  <p id="unavailable" class="error" hidden>Fitur AI belum diaktifkan di server (AI_CODEX_ENABLED belum di-set).</p>
+
+  <section class="ai-card">
+    <h2>Status</h2>
+    <label class="ai-switch"><input id="enabled" type="checkbox"> <span>Mode AI aktif (sakelar utama)</span></label>
+    <label class="ai-switch"><input id="dm-enabled" type="checkbox"> <span>Balas DM pribadi</span></label>
+    <label class="ai-switch"><input id="sticker-replies" type="checkbox"> <span>Sesekali balas pakai stiker lama di chat itu</span></label>
+    <p id="status-note" class="muted"></p>
+  </section>
+
+  <section class="ai-card">
+    <h2>Instruksi / Persona</h2>
+    <p class="muted">Panduan gaya &amp; aturan untuk AI. AI juga meniru gaya chatmu per-kontak dari riwayat.</p>
+    <textarea id="persona" rows="6" placeholder="Contoh: santai, pakai 'wkwk', jangan formal, balas singkat, jangan janji ketemuan..."></textarea>
+    <button id="save-persona" type="button">Simpan persona</button>
+  </section>
+
+  <section class="ai-card">
+    <h2>Balasan di grup</h2>
+    <p class="muted">Aktifkan AI per-grup lewat toggle <strong>AI</strong> di sebelah toggle Log pada grup itu (di tab Saya), atau ketik <code>,ai group on</code> di grup. Grup aktif akan dibalas selama Mode AI nyala.</p>
+    <select id="group-mode" class="ai-select">
+      <option value="active">Balas saat di-tag ATAU tiap N pesan</option>
+      <option value="mention">Hanya saat di-tag (@mention)</option>
+    </select>
+    <div id="group-range" class="config-row" style="margin-top:12px">
+      <span class="config-label">Default interval (acak) antara</span>
+      <div class="config-edit">
+        <input id="group-min" type="number" min="1" max="100" step="1">
+        <span class="config-ro">s/d</span>
+        <input id="group-max" type="number" min="1" max="100" step="1">
+        <span class="config-ro">pesan</span>
+        <button id="save-group-range" type="button">Simpan</button>
+      </div>
+    </div>
+    <p class="muted">Tag (@mention) selalu diprioritaskan. Interval di sini jadi default; tiap grup bisa punya interval sendiri di tab Saya.</p>
+  </section>
+
+  <section class="ai-card">
+    <h2>Jam tidur</h2>
+    <p class="muted">Pada jam ini AI tetap menjawab, tapi terdengar ngantuk &amp; pamit tidur, dan menempelkan tanda otomatis di bawah pesan.</p>
+    <label class="ai-switch"><input id="sleep-enabled" type="checkbox"> <span>Aktifkan jam tidur</span></label>
+    <div class="config-row" style="margin-top:10px">
+      <span class="config-label">Dari</span>
+      <div class="config-edit">
+        <input id="sleep-start" type="time">
+        <span class="config-ro">sampai</span>
+        <input id="sleep-end" type="time">
+      </div>
+    </div>
+    <div class="config-row" style="margin-top:10px">
+      <span class="config-label">Tanda di bawah pesan</span>
+      <div class="config-edit">
+        <input id="sleep-note" type="text" maxlength="60" style="width:200px" placeholder="- pesan otomatis">
+      </div>
+    </div>
+    <button id="save-sleep" type="button" style="margin-top:10px">Simpan jam tidur</button>
+    <p id="sleep-now" class="muted"></p>
+  </section>
+
+  <section class="ai-card">
+    <h2>Jadwal aktif otomatis</h2>
+    <p class="muted">Jika ada jadwal, mode AI mengikuti jadwal (sakelar manual diabaikan). Jam format 24. Rentang boleh melewati tengah malam (mis. 22:00–06:00).</p>
+    <div id="schedules" class="sched-list"></div>
+    <div class="ai-actions">
+      <button id="add-schedule" type="button">+ Tambah jadwal</button>
+      <button id="save-schedules" type="button">Simpan jadwal</button>
+    </div>
+  </section>
+
+  <section class="ai-card">
+    <h2>Konfigurasi bot</h2>
+    <p class="muted">Nilai sederhana bisa diubah di sini. Tujuan grup/penyimpanan diatur lewat <code>,setup</code> di WhatsApp.</p>
+    <div id="config-list" class="config-list"></div>
+  </section>
+
+  <section class="ai-card">
+    <h2>Media tersimpan (<code>,save</code>)</h2>
+    <p class="muted">"Kirim ke saya" mengirim isinya ke DM akun utama.</p>
+    <div id="saved-list" class="config-list"></div>
+  </section>
+
+  <section class="ai-card">
+    <h2>Kontrol</h2>
+    <button id="restart-bot" type="button" class="danger-btn">Restart bot</button>
+    <p class="muted">Bot keluar dengan aman lalu dinyalakan ulang oleh supervisor (beberapa detik).</p>
+  </section>
+
+  <p id="saved" class="ai-toast" role="status" hidden></p>
+</main>
+
+<script src="/ai.js"></script>
+</body>
+</html>

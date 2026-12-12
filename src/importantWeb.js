@@ -1,0 +1,604 @@
+import http from 'node:http';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { fileTypeFromBuffer } from 'file-type';
+import { runTool } from './tools.js';
+
+const STATIC_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), 'importantWeb');
+const STATIC_FILES = {
+  '/': ['index.html', 'text/html; charset=utf-8'],
+  '/index.html': ['index.html', 'text/html; charset=utf-8'],
+  '/app.js': ['app.js', 'text/javascript; charset=utf-8'],
+  '/style.css': ['style.css', 'text/css; charset=utf-8'],
+  '/ai': ['ai.html', 'text/html; charset=utf-8'],
+  '/ai.html': ['ai.html', 'text/html; charset=utf-8'],
+  '/ai.js': ['ai.js', 'text/javascript; charset=utf-8']
+};
+const COOKIE = 'iw_session';
+const SECURITY_HEADERS = {
+  'Content-Security-Policy': "default-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; style-src 'self'; script-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
+  'X-Content-Type-Options': 'nosniff',
+  'X-Frame-Options': 'DENY',
+  'Referrer-Policy': 'no-referrer',
+  'Cache-Control': 'no-store'
+};
+const MAX_BODY = 16 * 1024;
+const RETRY_BIND_MS = 60_000;
+
+function dateRange(params) {
+  const parse = (key) => {
+    const date = params.get(key);
+    if (!date) return null;
+    const utc = Date.parse(date);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !Number.isFinite(utc)
+      || new Date(utc).toISOString().slice(0, 10) !== date) throw new Error('Tanggal tidak valid.');
+    return Date.parse(`${date}T00:00:00+07:00`);
+  };
+  const start = parse('from');
+  const end = parse('to');
+  if (start !== null && end !== null && end < start) throw new Error('Tanggal akhir harus setelah atau sama dengan tanggal awal.');
+  return { since: start ?? -Infinity, before: end === null ? Infinity : end + 86_400_000 };
+}
+
+export async function tailscaleIp() {
+  try {
+    const { stdout } = await runTool('tailscale', ['ip', '-4'], { timeout: 5000 });
+    return stdout.split(/\s+/).find((item) => /^100\.\d+\.\d+\.\d+$/.test(item)) || null;
+  } catch {
+    return null;
+  }
+}
+
+const IPV4 = /^\d+\.\d+\.\d+\.\d+$/;
+
+// NetBird peer address and name (e.g. 100.122.x.x, minipc.netbird.cloud). Falls back to the
+// WireGuard interface NetBird creates (wt0) when the CLI is missing or the daemon is slow.
+export async function netbirdAddress({ run = runTool, interfaces = os.networkInterfaces } = {}) {
+  try {
+    const { stdout } = await run('netbird', ['status', '--json'], { timeout: 5000 });
+    const status = JSON.parse(stdout);
+    const ip = String(status.netbirdIp || '').split('/')[0];
+    if (IPV4.test(ip)) return { ip, fqdn: String(status.fqdn || '').replace(/\.$/, '') || null };
+  } catch { /* not installed / not connected */ }
+  for (const [name, entries] of Object.entries(interfaces() || {})) {
+    if (!/^(wt\d+|nb-|netbird)/i.test(name)) continue;
+    const entry = (entries || []).find((item) => item.family === 'IPv4' && !item.internal);
+    if (entry) return { ip: entry.address, fqdn: null };
+  }
+  return null;
+}
+
+// Every private-network address the Web UI may listen on: Tailscale and NetBird.
+export async function vpnHosts() {
+  const [tailscale, netbird] = await Promise.all([tailscaleIp(), netbirdAddress()]);
+  const hosts = [];
+  if (tailscale) hosts.push({ ip: tailscale, kind: 'tailscale' });
+  if (netbird && netbird.ip !== tailscale) hosts.push({ ip: netbird.ip, kind: 'netbird', name: netbird.fqdn });
+  return hosts;
+}
+
+function normalizeHosts(value) {
+  const list = Array.isArray(value) ? value : value ? [value] : [];
+  return list.map((item) => (typeof item === 'string' ? { ip: item, kind: 'fixed' } : item)).filter((item) => item?.ip);
+}
+
+function parseCookies(header = '') {
+  const result = {};
+  for (const part of header.split(';')) {
+    const index = part.indexOf('=');
+    if (index > 0) result[part.slice(0, index).trim()] = decodeURIComponent(part.slice(index + 1).trim());
+  }
+  return result;
+}
+
+function send(res, status, body, headers = {}) {
+  const buffer = Buffer.isBuffer(body) ? body : Buffer.from(typeof body === 'string' ? body : JSON.stringify(body));
+  res.writeHead(status, {
+    ...SECURITY_HEADERS,
+    'Content-Type': typeof body === 'string' || Buffer.isBuffer(body) ? 'text/plain; charset=utf-8' : 'application/json; charset=utf-8',
+    'Content-Length': buffer.length,
+    ...headers
+  });
+  res.end(buffer);
+}
+
+const json = (res, status, value, headers) => send(res, status, value, headers);
+
+async function readJson(req) {
+  let size = 0;
+  const chunks = [];
+  for await (const chunk of req) {
+    size += chunk.length;
+    if (size > MAX_BODY) throw Object.assign(new Error('Body too large'), { status: 413 });
+    chunks.push(chunk);
+  }
+  if (!chunks.length) return {};
+  try { return JSON.parse(Buffer.concat(chunks).toString('utf8')); } catch { throw Object.assign(new Error('Bad JSON'), { status: 400 }); }
+}
+
+// Sends a decrypted buffer; supports Range so audio/video can seek on every browser.
+async function sendBinary(req, res, buffer, { fileName = '', download = false } = {}) {
+  const type = (await fileTypeFromBuffer(buffer).catch(() => null))?.mime || 'application/octet-stream';
+  const headers = { ...SECURITY_HEADERS, 'Content-Type': type, 'Accept-Ranges': 'bytes', 'Cache-Control': 'private, max-age=86400' };
+  if (download || fileName) headers['Content-Disposition'] = `${download ? 'attachment' : 'inline'}; filename*=UTF-8''${encodeURIComponent(fileName || 'file')}`;
+  const range = String(req.headers.range || '').match(/^bytes=(\d*)-(\d*)$/);
+  if (range && (range[1] || range[2])) {
+    let start = range[1] ? Number(range[1]) : buffer.length - Number(range[2]);
+    let end = range[1] && range[2] ? Number(range[2]) : buffer.length - 1;
+    start = Math.max(0, start);
+    end = Math.min(buffer.length - 1, end);
+    if (start > end) {
+      res.writeHead(416, { ...headers, 'Content-Range': `bytes */${buffer.length}` });
+      res.end();
+      return;
+    }
+    res.writeHead(206, { ...headers, 'Content-Range': `bytes ${start}-${end}/${buffer.length}`, 'Content-Length': end - start + 1 });
+    res.end(buffer.subarray(start, end + 1));
+    return;
+  }
+  res.writeHead(200, { ...headers, 'Content-Length': buffer.length });
+  res.end(buffer);
+}
+
+// The Web UI for workers with the "important" service. Listens only on the private VPN
+// addresses (Tailscale and NetBird), never on the LAN or public interfaces.
+export class ImportantWeb {
+  constructor({ auth, store, workers, ai = null, config = null, control = null, saved = null, port = 8790, host = '', logger = null, resolveHost = vpnHosts, exportSticker = null }) {
+    this.exportSticker = exportSticker;
+    this.auth = auth;
+    this.store = store;
+    this.workers = workers;
+    this.ai = ai;
+    this.config = config;
+    this.control = control;
+    this.saved = saved;
+    this.port = port;
+    this.fixedHost = host;
+    this.logger = logger;
+    this.resolveHost = resolveHost;
+    this.servers = new Map();
+    this.listening = [];
+    this.clients = new Set();
+    this.retryTimer = null;
+    this.static = new Map();
+    this.onStoreEvent = (payload) => this.broadcast('message', payload);
+    this.onStorePurge = (payload) => this.broadcast('purge', payload);
+  }
+
+  get server() { return this.servers.values().next().value || null; }
+  get host() { return this.listening[0]?.ip || null; }
+  get hosts() { return [...this.listening]; }
+  get url() { return this.host ? `http://${this.host}:${this.port}` : null; }
+  get running() { return [...this.servers.values()].some((server) => server.listening); }
+
+  log(level, message, meta) {
+    this.logger?.[level]?.(message, meta)?.catch?.(() => {});
+  }
+
+  start() {
+    if (this.retryTimer) return Promise.resolve();
+    if (this.servers.size && this.fixedHost) return Promise.resolve();
+    this.starting ||= this.bind().finally(() => { this.starting = null; });
+    return this.starting;
+  }
+
+  async bind() {
+    const wanted = normalizeHosts(this.fixedHost || await this.resolveHost());
+    for (const [file] of Object.values(STATIC_FILES)) {
+      if (!this.static.has(file)) this.static.set(file, await fs.readFile(path.join(STATIC_DIR, file)));
+    }
+    // Drop listeners whose VPN address went away (e.g. NetBird reassigned its IP).
+    for (const [ip, server] of this.servers) {
+      if (wanted.some((item) => item.ip === ip)) continue;
+      this.servers.delete(ip);
+      server.close();
+    }
+    let lastError = null;
+    for (const host of wanted) {
+      if (this.servers.has(host.ip)) continue;
+      try {
+        this.servers.set(host.ip, await this.listen(host.ip));
+        this.log('info', 'Important Web UI listening', { url: `http://${host.ip}:${this.port}`, via: host.kind });
+      } catch (error) {
+        lastError = error;
+        this.log('error', 'Important Web UI failed to listen', { host: host.ip, port: this.port, error: error.message });
+      }
+    }
+    const firstStart = !this.listening.length && this.servers.size;
+    this.listening = wanted.filter((item) => this.servers.has(item.ip));
+    if (firstStart) {
+      this.store.on('event', this.onStoreEvent);
+      this.store.on('purge', this.onStorePurge);
+    }
+    if (!wanted.length) this.log('warn', 'Important Web UI waiting for a Tailscale/NetBird IP');
+    // Keep checking: a VPN that comes up later (or a failed bind) gets picked up on the next round.
+    if (!this.fixedHost || !this.servers.size) {
+      this.retryTimer = setTimeout(() => { this.retryTimer = null; this.start().catch(() => {}); }, RETRY_BIND_MS);
+      this.retryTimer.unref?.();
+    }
+    if (!this.servers.size && lastError) throw lastError;
+  }
+
+  async listen(host) {
+    const server = http.createServer((req, res) => {
+      this.handle(req, res).catch((error) => {
+        if (!res.headersSent) json(res, error.status || 500, { error: error.status ? error.message : 'Server error' });
+        else res.destroy();
+        if (!error.status) this.log('error', 'Important Web UI request failed', { error: error.message });
+      });
+    });
+    server.requestTimeout = 60_000;
+    await new Promise((resolve, reject) => {
+      server.once('error', reject);
+      server.listen(this.port, host, () => { server.off('error', reject); resolve(); });
+    });
+    return server;
+  }
+
+  async stop() {
+    clearTimeout(this.retryTimer);
+    this.retryTimer = null;
+    this.store.off('event', this.onStoreEvent);
+    this.store.off('purge', this.onStorePurge);
+    for (const client of this.clients) client.end();
+    this.clients.clear();
+    const servers = [...this.servers.values()];
+    this.servers.clear();
+    this.listening = [];
+    await Promise.all(servers.map((server) => new Promise((resolve) => server.close(() => resolve()))));
+  }
+
+  // Called after ,worker key reset: open live streams belong to logged-out sessions.
+  dropSessions() {
+    for (const client of this.clients) client.end();
+    this.clients.clear();
+  }
+
+  broadcast(type, payload) {
+    if (!this.workers.isImportant(payload.workerId)) return;
+    // Jangan bocorkan isi 'me' lewat SSE saat Mode AI mati.
+    if (payload.workerId === 'me' && !this.ai?.get?.()?.enabled && payload.event) {
+      const m = payload.event;
+      payload = {
+        ...payload,
+        event: { id: m.id, ts: m.ts, chat: m.chat, fromMe: m.fromMe, sender: m.sender, t: m.t, kind: m.kind, redacted: true },
+        chat: payload.chat ? { ...payload.chat, lastPreview: undefined, redacted: true } : payload.chat
+      };
+    }
+    const data = `event: ${type}\ndata: ${JSON.stringify(payload)}\n\n`;
+    for (const client of this.clients) {
+      if (!this.auth.check(client.token)) { client.end(); this.clients.delete(client); continue; }
+      client.write(data);
+    }
+  }
+
+  async handle(req, res) {
+    const url = new URL(req.url, 'http://local');
+    const pathname = url.pathname;
+    if (req.method === 'GET' && STATIC_FILES[pathname]) {
+      const [file, type] = STATIC_FILES[pathname];
+      send(res, 200, this.static.get(file), { 'Content-Type': type });
+      return;
+    }
+    if (pathname === '/favicon.ico') { res.writeHead(204, SECURITY_HEADERS); res.end(); return; }
+    if (!pathname.startsWith('/api/')) { json(res, 404, { error: 'Not found' }); return; }
+
+    // Writes must come from this page (blocks cross-site form posts on top of SameSite).
+    if (req.method !== 'GET') {
+      const origin = req.headers.origin;
+      if (origin && origin !== `http://${req.headers.host}`) { json(res, 403, { error: 'Origin ditolak' }); return; }
+      if (req.headers['x-requested-with'] !== 'iw') { json(res, 403, { error: 'Header tidak valid' }); return; }
+    }
+
+    const ip = req.socket.remoteAddress || 'unknown';
+    if (pathname === '/api/login' && req.method === 'POST') {
+      const body = await readJson(req);
+      if (!this.auth.hasKey()) { json(res, 409, { error: 'Key belum dibuat. Ketik ,worker key di WhatsApp.' }); return; }
+      const result = await this.auth.login(body.key, ip);
+      if (result.retryAfter) { json(res, 429, { error: `Terlalu banyak percobaan. Coba lagi ${Math.ceil(result.retryAfter / 60)} menit lagi.` }); return; }
+      if (!result.token) { json(res, 401, { error: 'Key salah.' }); return; }
+      json(res, 200, { ok: true }, { 'Set-Cookie': `${COOKIE}=${result.token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${result.maxAge}` });
+      return;
+    }
+
+    const token = parseCookies(req.headers.cookie)[COOKIE];
+    if (!this.auth.check(token)) { json(res, 401, { error: 'Belum login.' }); return; }
+
+    if (pathname === '/api/logout' && req.method === 'POST') {
+      await this.auth.logout(token);
+      json(res, 200, { ok: true }, { 'Set-Cookie': `${COOKIE}=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0` });
+      return;
+    }
+    if (pathname === '/api/workers' && req.method === 'GET') {
+      json(res, 200, { workers: await this.workers.list() });
+      return;
+    }
+    if (pathname === '/api/ai') {
+      if (!this.ai) { json(res, 404, { error: 'AI tidak tersedia.' }); return; }
+      if (req.method === 'GET') { json(res, 200, this.ai.get()); return; }
+      if (req.method === 'PUT') {
+        const body = await readJson(req);
+        await this.ai.update(body || {});
+        json(res, 200, { ok: true, ...this.ai.get() });
+        return;
+      }
+      json(res, 405, { error: 'Method tidak didukung' });
+      return;
+    }
+    if (pathname === '/api/config') {
+      if (!this.config) { json(res, 404, { error: 'Config tidak tersedia.' }); return; }
+      if (req.method === 'GET') { json(res, 200, { items: this.config.list() }); return; }
+      if (req.method === 'PUT') {
+        const body = await readJson(req);
+        try {
+          const value = await this.config.set(String(body?.key || ''), body?.value);
+          json(res, 200, { ok: true, key: body.key, value });
+        } catch (error) {
+          json(res, 400, { error: error.message || 'Gagal menyimpan config.' });
+        }
+        return;
+      }
+      json(res, 405, { error: 'Method tidak didukung' });
+      return;
+    }
+    if (pathname === '/api/control/restart' && req.method === 'POST') {
+      if (!this.control) { json(res, 404, { error: 'Kontrol tidak tersedia.' }); return; }
+      json(res, 200, { ok: true });
+      setTimeout(() => this.control.restart(), 300);
+      return;
+    }
+    if (pathname === '/api/saved' && req.method === 'GET') {
+      if (!this.saved) { json(res, 404, { error: 'Media tersimpan tidak tersedia.' }); return; }
+      json(res, 200, { items: await this.saved.list() });
+      return;
+    }
+    const savedAction = pathname.match(/^\/api\/saved\/([^/]+)(?:\/(send))?$/);
+    if (savedAction && this.saved) {
+      const id = decodeURIComponent(savedAction[1]);
+      try {
+        if (savedAction[2] === 'send' && req.method === 'POST') {
+          const title = await this.saved.send(id);
+          json(res, 200, { ok: true, title });
+          return;
+        }
+        if (!savedAction[2] && req.method === 'DELETE') {
+          const title = await this.saved.remove(id);
+          json(res, 200, { ok: true, title });
+          return;
+        }
+      } catch (error) {
+        json(res, 400, { error: error.message || 'Gagal.' });
+        return;
+      }
+      json(res, 405, { error: 'Method tidak didukung' });
+      return;
+    }
+    if (pathname === '/api/events' && req.method === 'GET') {
+      res.writeHead(200, { ...SECURITY_HEADERS, 'Content-Type': 'text/event-stream', Connection: 'keep-alive' });
+      res.write('retry: 3000\n\n');
+      const client = res;
+      client.token = token;
+      this.clients.add(client);
+      const ping = setInterval(() => {
+        if (this.auth.check(token)) client.write('event: heartbeat\ndata: {}\n\n');
+        else client.end();
+      }, 25_000);
+      req.on('close', () => { clearInterval(ping); this.clients.delete(client); });
+      return;
+    }
+
+    const match = pathname.match(/^\/api\/w\/(\d+|me)\/(.+)$/);
+    if (!match) { json(res, 404, { error: 'Not found' }); return; }
+    const workerId = match[1] === 'me' ? 'me' : Number(match[1]);
+    const rest = match[2];
+    if (!this.workers.isImportant(workerId)) { json(res, 404, { error: 'Worker tidak memakai service important.' }); return; }
+    // Gating akun utama (req #6): saat Mode AI mati, isi 'me' disembunyikan ("terenkripsi").
+    const gated = workerId === 'me' && !this.ai?.get?.()?.enabled;
+    const redactMessage = (m) => (gated
+      ? { id: m.id, ts: m.ts, chat: m.chat, fromMe: m.fromMe, sender: m.sender, pushName: m.pushName, t: m.t, kind: m.kind, redacted: true }
+      : m);
+    const redactMessages = (list) => (gated ? list.map(redactMessage) : list);
+    const redactChats = (chats) => (gated
+      ? chats.map((c) => ({ ...c, lastPreview: undefined, redacted: true }))
+      : chats);
+    if (gated && /^chats\/[^/]+\/(media|export)$/.test(rest)) { json(res, 403, { error: 'Mode AI mati: isi terkunci.' }); return; }
+
+    if (rest === 'avatar' && req.method === 'GET') {
+      const buffer = await this.workers.avatar(workerId);
+      if (!buffer) { json(res, 404, { error: 'Tidak ada foto' }); return; }
+      await sendBinary(req, res, buffer);
+      return;
+    }
+    if (rest === 'chats' && req.method === 'GET') {
+      const [chats, contacts] = await Promise.all([this.store.chats(workerId), this.store.contacts(workerId)]);
+      json(res, 200, { chats: redactChats(chats), contacts });
+      return;
+    }
+    const discovery = rest.match(/^chats(?:\/([^/]+))?\/(search|media)$/);
+    if (discovery && req.method === 'GET') {
+      const jid = discovery[1] ? decodeURIComponent(discovery[1]) : null;
+      const gallery = discovery[2] === 'media';
+      let range;
+      try { range = dateRange(url.searchParams); } catch (error) { json(res, 400, { error: error.message }); return; }
+      const query = (url.searchParams.get('q') || '').trim().toLowerCase();
+      const kind = url.searchParams.get('kind');
+      const direction = url.searchParams.get('direction');
+      const status = url.searchParams.get('status');
+      const senderQuery = (url.searchParams.get('sender') || '').trim().toLowerCase();
+      const senderDigits = senderQuery.replace(/\D/g, '');
+      const [chats, contacts] = gallery ? [[], {}] : await Promise.all([this.store.chats(workerId), this.store.contacts(workerId)]);
+      const byJid = new Map(chats.map((chat) => [chat.jid, chat]));
+      // One specific person: their saved name, WhatsApp name or number (in groups: who wrote it).
+      const fromSender = (message) => {
+        if (message.fromMe) return false;
+        const chat = byJid.get(message.chat);
+        const dm = !chat?.isGroup;
+        const names = [contacts[message.sender], contacts[message.senderAlt], message.pushName, dm && chat?.displayName];
+        if (names.some((name) => String(name || '').toLowerCase().includes(senderQuery))) return true;
+        if (senderDigits.length < 3) return false;
+        const numbers = [message.sender, message.senderAlt, dm && chat?.phone, dm && message.chat].map((value) => String(value || '').split('@')[0].replace(/\D/g, ''));
+        const wanted = senderDigits.replace(/^0/, '62');
+        return numbers.some((number) => number && (number.includes(senderDigits) || number.includes(wanted)));
+      };
+      const matches = (message) => {
+        if (gallery && !message.media?.id) return false;
+        if (kind === 'visual' ? !['image', 'video', 'gif'].includes(message.kind)
+          : kind === 'sound' ? !['audio', 'voice'].includes(message.kind)
+            : kind && kind !== message.kind) return false;
+        if (direction && Boolean(message.fromMe) !== (direction === 'out')) return false;
+        if (status === 'edited' && !message.edited) return false;
+        if (status === 'deleted' && !message.deleted) return false;
+        if (senderQuery && !fromSender(message)) return false;
+        const chat = byJid.get(message.chat);
+        return !query || [message.text, message.media?.fileName, message.pushName, chat?.displayName, chat?.phone, message.chat]
+          .some((value) => String(value || '').toLowerCase().includes(query));
+      };
+      const cursor = Number(url.searchParams.get('before'));
+      const list = await this.store.messages(workerId, jid, {
+        ...range, before: cursor || range.before, beforeId: url.searchParams.get('beforeId'),
+        beforeChat: url.searchParams.get('beforeChat'), limit: 41, matches
+      });
+      json(res, 200, { messages: redactMessages(list.slice(-40).reverse()), hasMore: list.length > 40 });
+      return;
+    }
+    const messages = rest.match(/^chats\/([^/]+)\/messages$/);
+    if (messages && req.method === 'GET') {
+      let range;
+      try { range = dateRange(url.searchParams); } catch (error) { json(res, 400, { error: error.message }); return; }
+      const before = Number(url.searchParams.get('before')) || range.before;
+      const beforeId = url.searchParams.get('beforeId');
+      const anchorId = url.searchParams.get('anchor');
+      const anchor = anchorId && Number.isFinite(before) ? { ts: before, id: anchorId } : null;
+      const limit = Math.min(200, Math.max(1, Math.trunc(Number(url.searchParams.get('limit'))) || 60));
+      const jid = decodeURIComponent(messages[1]);
+      // Newer page: the messages right after a cursor, so a jump to an old message can keep reading forward.
+      const after = Number(url.searchParams.get('after'));
+      if (Number.isFinite(after) && url.searchParams.has('after')) {
+        const afterId = url.searchParams.get('afterId') || '';
+        const newer = (await this.store.messages(workerId, jid, { since: after, limit: Infinity }))
+          .filter((message) => message.ts > after || (message.ts === after && message.id > afterId));
+        json(res, 200, { messages: redactMessages(newer.slice(0, limit)), hasNewer: newer.length > limit });
+        return;
+      }
+      const [list, chat] = await Promise.all([this.store.messages(workerId, jid, { since: range.since, before: anchor ? before + 1 : before, beforeId, anchor, limit: limit + 1 }), this.store.chat(workerId, jid)]);
+      json(res, 200, { messages: redactMessages(list.slice(-limit)), chat: gated && chat ? { ...chat, lastPreview: undefined, redacted: true } : chat, hasMore: list.length > limit });
+      return;
+    }
+    // Download one chat with an optional WIB date range.
+    const exported = rest.match(/^chats\/([^/]+)\/export$/);
+    if (exported && req.method === 'GET') {
+      const jid = decodeURIComponent(exported[1]);
+      let range;
+      try { range = dateRange(url.searchParams); } catch (error) { json(res, 400, { error: error.message }); return; }
+      const format = url.searchParams.get('format') || 'txt';
+      if (!['txt', 'json'].includes(format)) { json(res, 400, { error: 'Format tidak valid.' }); return; }
+      let title;
+      let content;
+      if (format === 'json') {
+        const chat = await this.store.chat(workerId, jid);
+        title = chat?.name || chat?.pushName || jid;
+        const messages = await this.store.messages(workerId, jid, { ...range, limit: Infinity });
+        content = JSON.stringify({ title, jid, messages }, null, 2);
+      } else {
+        const worker = (await this.workers.list()).find((item) => item.id === workerId);
+        ({ title, text: content } = await this.store.exportText(workerId, jid, { ...range, meName: worker?.name || '' }));
+      }
+      const safe = String(title || 'chat').replace(/[^\p{L}\p{N} _.-]+/gu, '').trim().replace(/\s+/g, '_').slice(0, 60) || 'chat';
+      const fallback = safe.replace(/[^A-Za-z0-9_.-]/g, '_');
+      const body = Buffer.from(content, 'utf8');
+      res.writeHead(200, {
+        ...SECURITY_HEADERS,
+        'Content-Type': format === 'json' ? 'application/json; charset=utf-8' : 'text/plain; charset=utf-8',
+        'Content-Length': body.length,
+        'Content-Disposition': `attachment; filename="chat-${fallback}.${format}"; filename*=UTF-8''${encodeURIComponent(`chat-${safe}.${format}`)}`
+      });
+      res.end(body);
+      return;
+    }
+    // Turn recording of one chat on or off.
+    const logging = rest.match(/^chats\/([^/]+)\/logging$/);
+    if (logging && req.method === 'PUT') {
+      const body = await readJson(req);
+      const chat = await this.store.setLogging(workerId, decodeURIComponent(logging[1]), Boolean(body.enabled));
+      json(res, 200, { ok: true, logging: !chat.paused });
+      return;
+    }
+    // Toggle balasan AI per-grup (hanya worker 'me', jid grup). Opsional interval min/max.
+    const aireply = rest.match(/^chats\/([^/]+)\/aireply$/);
+    if (aireply && req.method === 'PUT') {
+      const jid = decodeURIComponent(aireply[1]);
+      if (workerId !== 'me' || !jid.endsWith('@g.us')) { json(res, 400, { error: 'Hanya untuk grup di tab Saya.' }); return; }
+      const body = await readJson(req);
+      const clamp = (v) => { const n = Math.trunc(Number(v)); return Number.isFinite(n) ? Math.min(100, Math.max(1, n)) : null; };
+      const patch = { aiReply: body.enabled ? true : undefined, isGroup: true };
+      if (body.enabled) patch.lastTs = Date.now();
+      let min = clamp(body.min);
+      let max = clamp(body.max);
+      if (min !== null || max !== null) {
+        if (min === null) min = max;
+        if (max === null) max = min;
+        if (max < min) max = min;
+        patch.aiMin = min;
+        patch.aiMax = max;
+      }
+      const chat = await this.store.updateChat(workerId, jid, patch);
+      json(res, 200, { ok: true, aiReply: Boolean(chat.aiReply), aiMin: chat.aiMin || null, aiMax: chat.aiMax || null });
+      return;
+    }
+    const media = rest.match(/^media\/([A-Za-z0-9_-]+)$/);
+    if (media && req.method === 'GET') {
+      if (gated) { json(res, 403, { error: 'Mode AI mati: isi terkunci.' }); return; }
+      const buffer = await this.store.readMedia(workerId, media[1]);
+      if (!buffer) { json(res, 404, { error: 'Media tidak ada' }); return; }
+      await sendBinary(req, res, buffer, { fileName: url.searchParams.get('name') || '', download: url.searchParams.get('download') === '1' });
+      return;
+    }
+    // /sticker/<stickerMediaId>[?audio=<audioMediaId>] -> mp4 (with sound), gif (animated) or png.
+    const sticker = rest.match(/^sticker\/([A-Za-z0-9_-]+)$/);
+    if (sticker && req.method === 'GET') {
+      if (gated) { json(res, 403, { error: 'Mode AI mati: isi terkunci.' }); return; }
+      if (!this.exportSticker) { json(res, 501, { error: 'Konversi stiker tidak tersedia' }); return; }
+      const image = await this.store.readMedia(workerId, sticker[1]);
+      if (!image) { json(res, 404, { error: 'Stiker tidak ada' }); return; }
+      const audioId = url.searchParams.get('audio');
+      const audio = audioId ? await this.store.readMedia(workerId, audioId) : null;
+      const result = await this.exportSticker(image, audio);
+      res.writeHead(200, {
+        ...SECURITY_HEADERS,
+        'Content-Type': result.mimetype,
+        'Content-Length': result.buffer.length,
+        'Content-Disposition': `attachment; filename="sticker-${sticker[1].slice(-8)}.${result.ext}"`
+      });
+      res.end(result.buffer);
+      return;
+    }
+    const avatar = rest.match(/^avatar\/([a-f0-9]{40})$/);
+    if (avatar && req.method === 'GET') {
+      const buffer = await this.store.readAvatar(workerId, avatar[1]);
+      if (!buffer) { json(res, 404, { error: 'Tidak ada foto' }); return; }
+      await sendBinary(req, res, buffer);
+      return;
+    }
+    if (rest === 'data' && req.method === 'DELETE') {
+      await this.store.purgeAll(workerId);
+      json(res, 200, { ok: true });
+      return;
+    }
+    if (rest === 'settings' && req.method === 'GET') {
+      const breakdown = await this.store.usageDetails(workerId);
+      const usage = breakdown.messages + breakdown.media + breakdown.avatars + breakdown.other;
+      json(res, 200, { retention7d: this.workers.retention(workerId), usage, breakdown });
+      return;
+    }
+    if (rest === 'retention' && req.method === 'PUT') {
+      const body = await readJson(req);
+      await this.workers.setRetention(workerId, Boolean(body.enabled));
+      if (body.enabled) await this.store.purgeOlderThan(workerId, 7);
+      json(res, 200, { ok: true, retention7d: Boolean(body.enabled) });
+      return;
+    }
+    json(res, 404, { error: 'Not found' });
+  }
+}
