@@ -723,7 +723,7 @@ test('smeme centers outlined captions inside photos and transparent stickers', {
     await webp.Image.save(animated, { width: 512, height: 512, frames });
     const stickerBounds = { left: 40, top: 80, width: 260, height: 380 };
     const sources = [
-      { path: photo, mimetype: 'image/png', bounds: { left: 0, top: 156, width: 512, height: 200 } },
+      { path: photo, mimetype: 'image/png', bounds: { left: 0, top: 0, width: 512, height: 200 } },
       { path: sticker, mimetype: 'image/webp', bounds: stickerBounds },
       { path: animated, mimetype: 'image/webp', bounds: stickerBounds, animated: true }
     ];

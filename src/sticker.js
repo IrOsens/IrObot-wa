@@ -24,6 +24,24 @@ const emojiSvgCache = new Map();
 const IMPACT_FONT = fileURLToPath(new URL('../data/fonts/impact.ttf', import.meta.url));
 const TRANSPARENT = { r: 0, g: 0, b: 0, alpha: 0 };
 
+// Dimensi stiker yang menjaga rasio aspek: sisi terpanjang = max, sisi lain proporsional,
+// dibulatkan genap (syarat yuv420/webp animasi), minimal 2px. Sumber kecil ikut di-upscale ke
+// max supaya stiker mengisi bubble, bukan dipaksa ke kanvas persegi dengan padding transparan.
+export function fitStickerDimensions(width, height, max = 512) {
+  const w = Number(width);
+  const h = Number(height);
+  if (!Number.isFinite(w) || !Number.isFinite(h) || w <= 0 || h <= 0) return { width: max, height: max };
+  const scale = max / Math.max(w, h);
+  const even = (value) => Math.max(2, Math.round(value * scale / 2) * 2);
+  return { width: even(w), height: even(h) };
+}
+
+// Ekspresi scale ffmpeg untuk memuat ke kotak `max` menjaga aspek: sisi terpanjang = max,
+// sisi lain -2 (otomatis genap). Berlaku untuk perkecil maupun perbesar sumber kecil.
+function ffmpegFitScale(max = 512) {
+  return `scale=w='if(gt(iw,ih),${max},-2)':h='if(gt(iw,ih),-2,${max})'`;
+}
+
 export const SMEME_STYLE = {
   baseSize: 512,
   minCanvasSize: 64,
@@ -44,13 +62,15 @@ const STATIC_STICKER_FALLBACKS = [
   { canvas: 448, quality: 82 },
   { canvas: 384, quality: 74 }
 ];
+// durationSeconds relatif terhadap cap (STICKER_DURATION_SECONDS): makin ke bawah makin pendek
+// agar klip panjang tetap muat budget 950KB. frac = fraksi dari cap.
 const ANIMATED_STICKER_FALLBACKS = [
-  { canvas: 512, quality: 88, fps: 15, durationSeconds: 10 },
-  { canvas: 512, quality: 76, fps: 12, durationSeconds: 8 },
-  { canvas: 448, quality: 68, fps: 10, durationSeconds: 6 },
-  { canvas: 384, quality: 60, fps: 8, durationSeconds: 5 },
-  { canvas: 320, quality: 52, fps: 8, durationSeconds: 4 }
-];
+  { canvas: 512, quality: 88, fps: 15, frac: 1 },
+  { canvas: 512, quality: 76, fps: 12, frac: 0.8 },
+  { canvas: 448, quality: 68, fps: 10, frac: 0.6 },
+  { canvas: 384, quality: 60, fps: 8, frac: 0.5 },
+  { canvas: 320, quality: 52, fps: 8, frac: 0.4 }
+].map((preset) => ({ ...preset, durationSeconds: Math.max(1, Math.round(STICKER_DURATION_SECONDS * preset.frac)) }));
 
 export function buildStickerExif(author, title) {
   const json = Buffer.from(JSON.stringify({
@@ -84,7 +104,12 @@ export async function makeSticker(media, { author, title, tools, quality = 100, 
     const image = new webp.Image();
     await image.load(media.path);
     const duration = image.frames?.reduce((ms, frame) => ms + normalizeFrameDelay(frame.delay), 0) || 0;
-    if (image.width === 512 && image.height === 512 && duration <= 10_000
+    // Terima stiker webp yang sudah pas: sisi terpanjang <=512, kedua sisi genap (non-persegi ok),
+    // durasi dalam batas, ukuran aman. Tak perlu di-reencode.
+    const fits = image.width > 0 && image.height > 0
+      && Math.max(image.width, image.height) <= 512
+      && image.width % 2 === 0 && image.height % 2 === 0;
+    if (fits && duration <= STICKER_DURATION_SECONDS * 1000
         && (await fs.stat(media.path)).size <= STICKER_MAX_BYTES) {
       const sticker = await applyStickerMetadata(media.path, metadata);
       if (sticker.length <= STICKER_MAX_BYTES) return sticker;
@@ -124,8 +149,10 @@ export async function makeSticker(media, { author, title, tools, quality = 100, 
 }
 
 async function renderStaticStickerWebp(media, outPath, preset) {
+  const meta = await sharp(media.path, { animated: false }).metadata();
+  const { width, height } = fitStickerDimensions(meta.width, meta.height, preset.canvas);
   let image = sharp(media.path, { animated: false })
-    .resize(preset.canvas, preset.canvas, { fit: 'contain', background: TRANSPARENT });
+    .resize(width, height, { fit: 'fill' });
   if (preset.jpegQuality) image = await crushBitrate(image, preset.jpegQuality, preset.stickerQuality);
   await image
     .webp(preset.lossless
@@ -312,7 +339,7 @@ async function encodeLowBitrateVideo(tools, media, outPath, preset) {
     media.crop ? `crop=${media.crop}` : null,
     preset.speed !== 1 ? `settb=AVTB,setpts=(PTS-STARTPTS)/${preset.speed}` : null,
     `fps=${preset.fps}`,
-    `scale=${preset.canvas}:${preset.canvas}:force_original_aspect_ratio=decrease:force_divisible_by=2`,
+    ffmpegFitScale(preset.canvas),
     'format=yuv420p'
   ].filter(Boolean);
   const base = ['-y', ...(preset.startSec ? ['-ss', String(preset.startSec)] : []),
@@ -331,8 +358,7 @@ async function encodeAnimatedStickerWebp(tools, input, outPath, { crop, size, en
     crop ? `crop=${crop}` : null,
     speed !== 1 ? `settb=AVTB,setpts=(PTS-STARTPTS)/${speed}` : null,
     `fps=${preset.fps}`,
-    `scale=${size}:${size}:force_original_aspect_ratio=decrease`,
-    `pad=${size}:${size}:-1:-1:color=0x00000000`,
+    ffmpegFitScale(size),
     'format=rgba'
   ].filter(Boolean);
   await runTool(tools.ffmpeg, [
@@ -392,7 +418,7 @@ function stickerPresets(animated, requestedQuality) {
   const jpegQuality = lossless ? undefined : stickerJpegQuality(quality);
   const videoKbps = lossless ? undefined : stickerVideoKbps(quality);
   const primary = animated
-    ? { canvas: 512, quality: webpQuality, fps: 15, durationSeconds: 10, lossless, jpegQuality, videoKbps, stickerQuality: quality }
+    ? { canvas: 512, quality: webpQuality, fps: 15, durationSeconds: STICKER_DURATION_SECONDS, lossless, jpegQuality, videoKbps, stickerQuality: quality }
     : { canvas: 512, quality: webpQuality, lossless, jpegQuality, stickerQuality: quality };
   const fallbacks = animated ? ANIMATED_STICKER_FALLBACKS : STATIC_STICKER_FALLBACKS;
   const presets = [primary];
@@ -578,9 +604,12 @@ async function makeStaticSmemeSticker(media, { metadata, smeme }) {
     const rawSticker = makeTempPath('smeme', '.webp');
     temp.push(rawSticker);
     const canvas = smeme.canvasSize;
+    const meta = await sharp(media.path).metadata();
+    const swap = Number(meta.orientation) >= 5; // EXIF 5-8 tukar sisi setelah auto-orient
+    const target = fitStickerDimensions(swap ? meta.height : meta.width, swap ? meta.width : meta.height, canvas);
     const { data, info } = await sharp(media.path)
       .rotate()
-      .resize(canvas, canvas, { fit: 'contain', background: TRANSPARENT })
+      .resize(target.width, target.height, { fit: 'fill' })
       .toColourspace('srgb')
       .ensureAlpha()
       .raw()
@@ -604,10 +633,14 @@ async function makeAnimatedSmemeSticker(media, { metadata, tools, smeme }) {
   try {
     const frames = [];
     let bounds;
+    let target = null; // dimensi non-persegi, ditetapkan dari frame pertama
     const addFrame = async (image, delay) => {
-      const { data, info } = await image.resize(canvas, canvas, {
-        fit: 'contain', background: TRANSPARENT
-      }).toColourspace('srgb').ensureAlpha().raw().toBuffer({ resolveWithObject: true });
+      if (!target) {
+        const meta = await image.metadata();
+        target = fitStickerDimensions(meta.width, meta.height, canvas);
+      }
+      const { data, info } = await image.resize(target.width, target.height, { fit: 'fill' })
+        .toColourspace('srgb').ensureAlpha().raw().toBuffer({ resolveWithObject: true });
       bounds = visibleSmemeBounds(data, info.width, info.height, bounds);
       const file = path.join(tempDir, `canvas-${frames.length}.png`);
       await sharp(data, { raw: info }).png().toFile(file);
@@ -624,7 +657,7 @@ async function makeAnimatedSmemeSticker(media, { metadata, tools, smeme }) {
       const fps = SMEME_STYLE.fps;
       await runTool(tools.ffmpeg, [
         '-y', '-i', media.path, '-t', String(SMEME_STYLE.maxDurationSeconds),
-        '-vf', `fps=${fps},format=rgba,scale=${canvas}:${canvas}:force_original_aspect_ratio=decrease:flags=lanczos`,
+        '-vf', `fps=${fps},format=rgba,${ffmpegFitScale(canvas)}:flags=lanczos`,
         '-an', '-threads', '1', path.join(tempDir, 'source-%04d.png')
       ]);
       const names = (await fs.readdir(tempDir)).filter((name) => /^source-\d+\.png$/.test(name)).sort();
@@ -635,7 +668,7 @@ async function makeAnimatedSmemeSticker(media, { metadata, tools, smeme }) {
     }
     if (!frames.length) throw new UserInputError('Frame smeme bergerak tidak ditemukan.');
 
-    const overlays = await makeSmemeOverlays(smeme, bounds || { width: canvas, height: canvas });
+    const overlays = await makeSmemeOverlays(smeme, bounds || target || { width: canvas, height: canvas });
     const rawSticker = path.join(tempDir, 'smeme.webp');
     const requested = smeme.quality < 100;
     const presets = requested ? [[90, 1]] : [[90, 1], [82, 1], [72, 1], [72, 2], [62, 2], [52, 3]];
@@ -649,7 +682,8 @@ async function makeAnimatedSmemeSticker(media, { metadata, tools, smeme }) {
         encoded.push(await webp.Image.generateFrame({ buffer, delay, blend: false, dispose: false }));
       }
       await webp.Image.save(rawSticker, {
-        width: canvas, height: canvas, frames: encoded, bgColor: [0, 0, 0, 0], loops: 0
+        width: (target || { width: canvas }).width, height: (target || { height: canvas }).height,
+        frames: encoded, bgColor: [0, 0, 0, 0], loops: 0
       });
       const sticker = await applyStickerMetadata(rawSticker, metadata);
       if (requested || sticker.length <= STICKER_MAX_BYTES) return sticker;
@@ -1070,6 +1104,7 @@ async function animatedWebpToStickerWebp(inputPath, outPath, {
   const decoded = await decodeAnimatedWebpFrames(inputPath, {
     maxDurationMs, speed, fps, startMs
   });
+  const target = fitStickerDimensions(decoded.width, decoded.height, canvas);
   const frames = [];
   for (const frame of decoded.frames) {
     let image = sharp(frame.data, {
@@ -1078,10 +1113,7 @@ async function animatedWebpToStickerWebp(inputPath, outPath, {
         height: decoded.height,
         channels: 4
       }
-    }).resize(canvas, canvas, {
-      fit: 'contain',
-      background: { r: 0, g: 0, b: 0, alpha: 0 }
-    });
+    }).resize(target.width, target.height, { fit: 'fill' });
     if (jpegQuality) image = await crushBitrate(image, jpegQuality, stickerQuality);
     const buffer = await image.webp(lossless
       ? { lossless: true, effort: 6 }
@@ -1097,8 +1129,8 @@ async function animatedWebpToStickerWebp(inputPath, outPath, {
   }
   if (!frames.length) throw new Error('Frame sticker bergerak tidak ditemukan.');
   await webp.Image.save(outPath, {
-    width: canvas,
-    height: canvas,
+    width: target.width,
+    height: target.height,
     frames,
     bgColor: [0, 0, 0, 0],
     loops: 0

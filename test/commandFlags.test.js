@@ -76,19 +76,28 @@ test('a social section forwards exact source boundaries to yt-dlp', async () => 
   }, async (clip) => assert.equal(clip.type, 'videoMessage'));
 });
 
-function pixel(frame, x, y) {
-  return frame.data.subarray((y * 512 + x) * 4, (y * 512 + x) * 4 + 4);
+function pixel(frame, x, y, width = 512) {
+  return frame.data.subarray((y * width + x) * 4, (y * width + x) * 4 + 4);
 }
 
-function captionCount(frame, y0, y1) {
+function captionCount(frame, y0, y1, width = 512) {
   let count = 0;
   for (let y = y0; y < y1; y++) {
-    for (let x = 0; x < 512; x++) {
-      const [r, g, b, a] = pixel(frame, x, y);
+    for (let x = 0; x < width; x++) {
+      const [r, g, b, a] = pixel(frame, x, y, width);
       if (r > 230 && g > 230 && b > 230 && a > 230) count++;
     }
   }
   return count;
+}
+
+// Apakah sebuah warna (r,g,b kira-kira) muncul di frame non-persegi?
+function hasColor(frame, width, test) {
+  for (let i = 0; i + 4 <= frame.data.length; i += 4) {
+    const [r, g, b, a] = frame.data.subarray(i, i + 4);
+    if (a > 200 && test(r, g, b)) return true;
+  }
+  return false;
 }
 
 test('smeme keeps captions on final-canvas bounds and preserves partial WebP frame timing', async (t) => {
@@ -109,14 +118,20 @@ test('smeme keeps captions on final-canvas bounds and preserves partial WebP fra
       tools: {}, smeme: parseSmemeArgs('-up ATAS -bottom BAWAH')
     }));
     const result = await decodeStickerFrames(output);
+    // Sumber 100x64 (landscape) kini jadi stiker non-persegi (sisi terpanjang 512), bukan dipaksa 512x512.
+    assert.equal(result.width, 512);
+    assert.equal(result.height, 328);
+    const { width, height } = result;
     assert.deepEqual(result.frames.map(({ delay }) => delay), [83, 217]);
     for (const frame of result.frames) {
-      assert.equal(pixel(frame, 0, 0)[3], 0);
-      assert.ok(captionCount(frame, 100, 175) > 60);
-      assert.ok(captionCount(frame, 315, 365) > 60);
+      assert.equal(pixel(frame, 0, 0, width)[3], 0); // pojok kiri-atas tetap transparan
+      // Caption ATAS di paruh atas, BAWAH di paruh bawah (relatif tinggi sebenarnya).
+      assert.ok(captionCount(frame, 0, Math.floor(height / 2), width) > 40, 'caption atas');
+      assert.ok(captionCount(frame, Math.floor(height / 2), height, width) > 40, 'caption bawah');
     }
-    assert.ok(pixel(result.frames[0], 30, 210)[2] > 130);
-    assert.equal(pixel(result.frames[1], 30, 210)[3], 0);
+    // Frame 0 membawa biru (#305db7), frame 1 membawa hijau (#08a34c): partial-frame didecode benar.
+    assert.ok(hasColor(result.frames[0], width, (r, g, b) => b > 130 && b > r && b > g), 'frame 0 biru');
+    assert.ok(hasColor(result.frames[1], width, (r, g, b) => g > 120 && g > r && g > b), 'frame 1 hijau');
   } finally {
     await fs.rm(work, { recursive: true, force: true });
   }
@@ -168,15 +183,17 @@ test('smeme GIF and video preserve the visible region and crisp captions', async
       assert.ok(buffer.length <= 950 * 1024);
       await fs.writeFile(output, buffer);
       const { width, height, frames } = await decodeStickerFrames(output);
+      // Sumber 120x60 (landscape) -> stiker non-persegi 512x256 (sisi terpanjang 512), bukan 512x512.
       assert.equal(width, 512);
-      assert.equal(height, 512);
+      assert.equal(height, 256);
       assert.ok(frames.length > 1);
       for (const frame of [frames[0], frames.at(-1)]) {
-        assert.equal(pixel(frame, 0, 120)[3], 0);
-        assert.ok(pixel(frame, 25, 256)[2] > 150);
-        assert.ok(pixel(frame, 256, 256)[1] > 220);
-        assert.ok(captionCount(frame, 135, 220) > 100);
-        assert.ok(captionCount(frame, 295, 380) > 100);
+        // Latar biru & kotak hijau (drawbox di tengah) terjaga.
+        assert.ok(hasColor(frame, width, (r, g, b) => b > 150 && b > r && b > g), 'biru latar');
+        assert.ok(hasColor(frame, width, (r, g, b) => g > 200 && g > r && g > b), 'kotak hijau');
+        // Caption ATAS di paruh atas, BAWAH di paruh bawah (relatif tinggi sebenarnya).
+        assert.ok(captionCount(frame, 0, Math.floor(height / 2), width) > 60, 'caption atas');
+        assert.ok(captionCount(frame, Math.floor(height / 2), height, width) > 60, 'caption bawah');
       }
     }
   } finally {

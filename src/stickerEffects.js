@@ -2,7 +2,14 @@ import { readCommandFlags } from './commandFlags.js';
 import { UserInputError } from './errors.js';
 import { runTool } from './tools.js';
 
-export const STICKER_DURATION_SECONDS = 10;
+// Durasi maksimal stiker bergerak/beraudio. Bukan batas format webp/audio (keduanya bebas),
+// hanya batas praktis terhadap budget ukuran ~950KB. Bisa diatur lewat env STICKER_MAX_SECONDS
+// (default 15, dibatasi 1..30 agar tidak melanggar budget total).
+export const STICKER_DURATION_SECONDS = (() => {
+  const raw = Number(process.env.STICKER_MAX_SECONDS);
+  if (!Number.isFinite(raw) || raw <= 0) return 15;
+  return Math.min(30, Math.max(1, Math.round(raw)));
+})();
 
 const EFFECTS = new Set(['chipmunk', 'deep', 'earrape', 'off']);
 export const MAX_EFFECT_LEVEL = 5;
@@ -87,5 +94,5 @@ export async function probeStickerStream(tools, file, stream) {
 export function fullStickerSpeed(seconds) {
   if (!Number.isFinite(seconds) || seconds <= 0) throw new UserInputError('Durasi media tidak terbaca untuk -full.');
   // Leave room for the final WebP frame at the lowest encoder frame rate.
-  return seconds > STICKER_DURATION_SECONDS ? seconds / 9.8 : 1;
+  return seconds > STICKER_DURATION_SECONDS ? seconds / (STICKER_DURATION_SECONDS - 0.2) : 1;
 }

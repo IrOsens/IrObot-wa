@@ -10,7 +10,7 @@ import {
 import { detectTools, runTool } from '../src/tools.js';
 import { TEMP_DIR } from '../src/config.js';
 import { animatedStickerSeconds, decodeStickerFrames, makeSticker } from '../src/sticker.js';
-import { fullStickerSpeed, MAX_EFFECT_LEVEL, parseEffectLevel, parseStickerEffects, probeStickerStream, stickerAudioFilters } from '../src/stickerEffects.js';
+import { fullStickerSpeed, MAX_EFFECT_LEVEL, parseEffectLevel, parseStickerEffects, probeStickerStream, stickerAudioFilters, STICKER_DURATION_SECONDS } from '../src/stickerEffects.js';
 
 const tmp = (name) => path.join(os.tmpdir(), `sound-sticker-${process.pid}-${Math.random().toString(36).slice(2)}-${name}`);
 async function tempWritable() {
@@ -130,14 +130,15 @@ test('full coverage retimes video and audio together, and audio filters alter pi
     const sticker = await makeSticker({ path: input, mimetype: 'video/mp4' }, { tools, speed, full: true });
     await fs.writeFile(visual, sticker);
     const visualDuration = await animatedStickerSeconds({ path: visual, mimetype: 'image/webp' });
-    assert.ok(visualDuration > 9.4 && visualDuration <= 10, `WebP duration: ${visualDuration}`);
+    assert.ok(visualDuration > STICKER_DURATION_SECONDS - 0.6 && visualDuration <= STICKER_DURATION_SECONDS, `WebP duration: ${visualDuration}`);
     const frames = (await decodeStickerFrames(visual)).frames;
     assert.ok(frames[0].data[0] > 200);
     assert.ok(frames.at(-1).data[2] > 200, 'the final blue segment is present');
     assert.ok(sticker.length <= 950 * 1024);
 
     for (const [effect, rate, expectedHz, expectedSeconds] of [
-      ['chipmunk', speed, 660, 9.8], ['deep', 0.5, 308, 4], ['earrape', 1, 440, 2]
+      ['chipmunk', speed, 660, Math.min(18 / speed, STICKER_DURATION_SECONDS)],
+      ['deep', 0.5, 308, 4], ['earrape', 1, 440, 2]
     ]) {
       const audio = await prepareStickerAudio(tools, input, {
         effect, speed: rate, startSec: effect === 'chipmunk' ? 0 : 16
@@ -173,7 +174,7 @@ test('prepareStickerAudio makes a short audio-only opus file', async (t) => {
   try {
     const info = JSON.parse((await runTool(tools.ffprobe, ['-v', 'error', '-show_streams', '-show_format', '-of', 'json', audio.path])).stdout);
     assert.deepEqual(info.streams.map((stream) => stream.codec_name), ['opus']);
-    assert.ok(Number(info.format.duration) <= 10.1);
+    assert.ok(Number(info.format.duration) <= STICKER_DURATION_SECONDS + 0.1);
     assert.equal(info.streams[0].channels, 1);
   } finally {
     await fs.rm(input, { force: true });
