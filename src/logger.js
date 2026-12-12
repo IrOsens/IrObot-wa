@@ -51,6 +51,8 @@ export async function log(level, message, meta) {
 }
 
 export const logger = {
+  // Opt-in diagnostics for otherwise-silent failures. Off unless BOT_DEBUG=1 so logs stay clean.
+  debug: (message, meta) => (process.env.BOT_DEBUG === '1' ? log('debug', message, meta) : Promise.resolve()),
   info: (message, meta) => log('info', message, meta),
   warn: (message, meta) => log('warn', message, meta),
   error: (message, meta) => log('error', message, meta)

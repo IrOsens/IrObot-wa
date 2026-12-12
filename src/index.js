@@ -4105,7 +4105,8 @@ async function aiStyleSamples(jid) {
       .filter((m) => m.fromMe && m.t === 'msg' && typeof m.text === 'string' && m.text.trim())
       .map((m) => m.text.trim())
       .slice(-12);
-  } catch {
+  } catch (error) {
+    logger.debug('AI style samples failed', { jid, error: error?.message });
     return [];
   }
 }
@@ -4123,7 +4124,8 @@ async function aiPickChatSticker(jid) {
     const buffer = await store.readMedia('me', pick.media.id);
     if (!buffer) return null;
     return { buffer, isAnimated: Boolean(pick.media.animated) };
-  } catch {
+  } catch (error) {
+    logger.debug('AI sticker pick failed', { jid, error: error?.message });
     return null;
   }
 }
@@ -4182,7 +4184,7 @@ async function maybeAutoReplyAi(message, context) {
     if (isSystemGroupJid(jid)) return; // grup sistem/terkonfigurasi tidak dibalas
     // Hanya grup yang diaktifkan manual (,ai group on) yang dibalas.
     let chat = null;
-    try { chat = await state.important?.store?.chat?.('me', jid); } catch { /* store belum siap */ }
+    try { chat = await state.important?.store?.chat?.('me', jid); } catch (error) { logger.debug('AI group chat lookup failed', { jid, error: error?.message }); }
     if (!chat?.aiReply) return;
     // Interval per-grup kalau diset, selain itu pakai default global.
     const lo = chat.aiMin || aiChat.groupMin || 5;
@@ -4195,7 +4197,7 @@ async function maybeAutoReplyAi(message, context) {
   if (!isDirectChatJid(jid)) return; // broadcast/newsletter/status diabaikan
   if (!aiChat.dmEnabled) return;     // balasan DM dimatikan terpisah
   // DM: chat yang di-pause di web UI tidak dibalas (req #8).
-  try { if (await state.important?.store?.isPaused?.('me', jid)) return; } catch { /* store belum siap */ }
+  try { if (await state.important?.store?.isPaused?.('me', jid)) return; } catch (error) { logger.debug('AI isPaused check failed', { jid, error: error?.message }); }
   await state.sock.presenceSubscribe(jid).catch(() => {});
   scheduleAiReply(jid, message, { quoted: null, cooldownMs: AI_COOLDOWN_MS });
 }
