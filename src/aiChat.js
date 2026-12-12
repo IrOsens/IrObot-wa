@@ -18,6 +18,7 @@ const TOTAL_LIMIT = 60;
 const MEMORY_MS = 60 * 60_000;
 const MAX_EXCHANGES = 5;
 const AI_STATE_FILE = path.join(DATA_DIR, 'ai-persona.json');
+const AI_THREADS_FILE = path.join(DATA_DIR, 'ai-threads.json');
 
 // Base system prompt: the AI stands in for the account owner while they are away.
 const BASE_INSTRUCTIONS = [
@@ -224,9 +225,11 @@ function truncate(text) {
 
 // Stateful "auto-reply as me when AFK" service. One instance shared process-wide.
 export class AiChat {
-  constructor(ask = askCodex, { stateFile = AI_STATE_FILE } = {}) {
+  constructor(ask = askCodex, { stateFile = AI_STATE_FILE, threadsFile = AI_THREADS_FILE } = {}) {
     this.ask = ask;
     this.stateFile = stateFile;
+    this.threadsFile = threadsFile;
+    this.threadsSaveTimer = null;
     this.enabled = false;     // sakelar manual utama (dipakai saat tidak ada jadwal)
     this.dmEnabled = true;    // balas DM (bisa dimatikan terpisah dari grup)
     this.stickerReplies = false; // sesekali balas pakai stiker yang pernah dipakai di chat itu
@@ -265,7 +268,34 @@ export class AiChat {
       this.sleep = defaultSleep();
     }
     this.applySchedule();
+    await this.loadThreads();
     return this;
+  }
+
+  // Muat konteks percakapan per chat yang dipersist; buang yang sudah kedaluwarsa.
+  async loadThreads() {
+    try {
+      const data = JSON.parse(await fs.readFile(this.threadsFile, 'utf8'));
+      const now = Date.now();
+      for (const [chat, entry] of Object.entries(data || {})) {
+        if (!entry || now - Number(entry.at) >= MEMORY_MS) continue;
+        const exchanges = Array.isArray(entry.exchanges)
+          ? entry.exchanges.filter((e) => e && typeof e.question === 'string' && typeof e.answer === 'string').slice(-MAX_EXCHANGES)
+          : [];
+        if (exchanges.length) this.history.set(chat, { at: Number(entry.at) || now, exchanges });
+      }
+    } catch { /* belum ada / rusak: mulai kosong */ }
+  }
+
+  scheduleThreadsSave() {
+    if (this.threadsSaveTimer) return;
+    this.threadsSaveTimer = setTimeout(() => { this.threadsSaveTimer = null; this.saveThreads().catch(() => {}); }, 2000);
+    this.threadsSaveTimer.unref?.();
+  }
+
+  async saveThreads() {
+    await fs.mkdir(path.dirname(this.threadsFile), { recursive: true });
+    await fs.writeFile(this.threadsFile, `${JSON.stringify(Object.fromEntries(this.history), null, 0)}\n`);
   }
 
   async save() {
@@ -344,12 +374,15 @@ export class AiChat {
 
   resetChat(chat) {
     this.history.delete(chat);
+    this.scheduleThreadsSave();
   }
 
   expireHistory(now = Date.now()) {
+    let changed = false;
     for (const [id, entry] of this.history) {
-      if (now - entry.at >= MEMORY_MS) this.history.delete(id);
+      if (now - entry.at >= MEMORY_MS) { this.history.delete(id); changed = true; }
     }
+    if (changed) this.scheduleThreadsSave();
   }
 
   remember(chat, question, answer, at = Date.now()) {
@@ -358,6 +391,7 @@ export class AiChat {
     entry.exchanges.push({ question, answer });
     if (entry.exchanges.length > MAX_EXCHANGES) entry.exchanges = entry.exchanges.slice(-MAX_EXCHANGES);
     this.history.set(chat, entry);
+    this.scheduleThreadsSave();
   }
 
   // Produce an auto-reply for an incoming message, or null if the bot should stay silent

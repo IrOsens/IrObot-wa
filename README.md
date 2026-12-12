@@ -137,7 +137,7 @@ systemctl --user disable --now irobot-wa
 - Reminder/task: `,task list|add|loop|repeat|record|pause|stop|resume|del`, `,remindme <teks> -duration <durasi>`
 - Save: `,save`, `,save update`, `,load`, `,load <id|judul>`, `,load del <id|judul>`, `,load rename <id|judul> <judul-baru>`
 - Note/link: `,note list|add|get|del|rename`, `,link list|add|get|del|rename`
-- AI: `,ai <pesan>`, `,ai reset`
+- AI (balas otomatis saat AFK): `,ai on|off`, `,ai` (status), `,ai persona <teks>|clear`, `,ai group on|off` (di dalam grup)
 - Utility: `,info`, `,typing`, `,status`, `,status bot`, `,health`, `,wol`, `,backup`, `,restore`, `,clear`, `,update`, `,pull`, `,restartbot`, `,allow`, `,admin`, `,pause`, `,resume`, `,anticall`, `,changedmsg`, `,statussave`, `,config`, `,webhook`, `,log`, `,net`, `,button`
 - Worker: `,jadibot`, `,jadibot -kode`, `,worker list|info|session|exit|service|default|key`, `,cinta`
 - Session: `,end`, `,cancel`, `,confirm`
@@ -410,15 +410,28 @@ Mirip webhook Discord: service lain melakukan `POST` ke sebuah link rahasia, lal
 - Format body: JSON `{"content":"pesan"}` (alias `text`/`message`), opsional `{"username":"sumber"}` sebagai label tebal; atau `Content-Type: text/plain` dengan teks mentah; atau form `content=...`. `GET` ke link mengembalikan identitas webhook tanpa mengirim apa pun. Pesan dibatasi 4096 karakter dan maksimal 20 pesan per 10 detik.
 - Contoh: `curl -X POST http://minipc.netbird.cloud:8791/hook/<token> -H 'Content-Type: application/json' --data '{"content":"deploy sukses","username":"CI"}'`. Token adalah satu-satunya pengaman, jadi rahasiakan link. Config disimpan di `data/webhook.json` (tidak ikut repo).
 
-## Obrolan AI di WhatsApp
+## AI pengganti-diri saat AFK
 
-- Kirim `,ai jelaskan cara kerja DNS`. Untuk bertanya lanjut, kirim `,ai` diikuti pertanyaan berikutnya. `,ai reset` menghapus konteks pengirim di chat itu.
-- Owner bisa membuka akses bagi pengguna lain dengan `,allow here on` di chat atau grup tujuan. Chat yang sudah dibuka lewat `,allow all on` juga mendapat akses saat fitur AI aktif. Worker yang mengizinkan command default memakai aturan akses publik worker.
-- Bot memakai GPT-6 Luna dengan reasoning rendah lewat Codex CLI yang sudah login ke ChatGPT. Semua permintaan memakai kuota akun ChatGPT yang menjalankan Codex.
-- Bot mengirim teks pertanyaan dan maksimal satu pasang pertanyaan-jawaban sebelumnya ke OpenAI. Konteks disimpan di memori per akun bot, chat, dan pengirim, lalu kedaluwarsa setelah 30 menit.
-- Pertanyaan dibatasi 1.000 karakter dan balasan WhatsApp 900 karakter. Batas pemakaian adalah 5 pertanyaan per pengirim dalam 10 menit dan 20 pertanyaan per jam untuk seluruh bot dan worker.
+Fitur `,ai` menjadikan bot membalas pesan **menggantikan kamu** saat sedang pergi (AFK), dengan gaya chat yang meniru cara kamu menulis. Hanya untuk akun utama (owner); dikontrol dari WhatsApp dan dari web UI `/ai`.
 
-Untuk mengaktifkan fitur, pastikan `codex login status` menunjukkan login ChatGPT pada akun Linux yang akan menjalankan Codex, lalu tambahkan `AI_CODEX_ENABLED=1` ke `.env` dan restart bot. Jika service berjalan sebagai root, set juga `AI_CODEX_USER` ke akun Linux tersebut dan `AI_CODEX_BIN` ke path absolut executable Codex, misalnya `/home/iro/.local/bin/codex`. Service memanggil Codex lewat `runuser` agar memakai login akun tersebut.
+**Perintah (owner/admin):**
+- `,ai on` / `,ai off` — nyalakan/matikan Mode AI. `,ai` tanpa argumen menampilkan status.
+- `,ai persona <teks>` — set instruksi/persona global; `,ai persona` melihat, `,ai persona clear` menghapus.
+- `,ai group on` / `,ai group off` — dijalankan **di dalam grup** untuk mengaktifkan/mematikan balasan AI di grup itu (atau lewat toggle **AI** di tab Saya pada web UI).
+
+**Perilaku:**
+- **DM**: saat Mode AI nyala, AI membalas DM otomatis. Pesan beruntun dalam 5 detik dikumpulkan lalu dibalas sekali; AI menunggu lawan selesai mengetik, menampilkan indikator "mengetik", dan sesekali me-reply (quote) pesan.
+- **Grup**: hanya grup yang diaktifkan manual. Selalu membalas saat di-tag (@mention); selain itu tiap N pesan (interval acak, default 5–10, bisa diatur global atau per-grup). Grup sistem/terkonfigurasi (tujuan logs/errors/changedmsg/saved/backup) dikecualikan.
+- **Teks saja**: media (gambar/video/audio/stiker) tetap tercatat di web UI, tapi AI hanya membaca teks/caption.
+- **Gaya**: huruf kecil, santai, tanda baca longgar, boleh hanya bereaksi; meniru contoh chat kamu per-kontak jika ada. Bisa membalas dengan stiker lama di chat itu (opsional).
+- **Jadwal**: rentang jam aktif-otomatis (boleh beberapa). **Jam tidur** (default 23:00–05:00): tetap membalas tapi terdengar ngantuk dan menempel tanda "- pesan otomatis".
+- **Web UI `/ai`**: toggle Mode AI/DM/stiker, editor persona, jadwal, mode & interval grup, jam tidur, panel konfigurasi bot, tombol restart, dan daftar media `,save`.
+
+**Teknis & batas:**
+- Memakai Codex CLI (model `gpt-6-luna`, reasoning rendah) yang sudah login ChatGPT; semua permintaan memakai kuota akun tersebut. Model bisa diganti lewat `AI_CODEX_MODEL`.
+- Text-only, sandbox ketat (tanpa network/tool). Balasan dibatasi 900 karakter; rate limit per-chat dan global. Konteks percakapan per chat disimpan dan bertahan antar-restart.
+
+Untuk mengaktifkan, pastikan `codex login status` menunjukkan login ChatGPT pada akun Linux yang menjalankan Codex, lalu tambahkan `AI_CODEX_ENABLED=1` ke `.env` dan restart bot. Jika service berjalan sebagai root, set juga `AI_CODEX_USER` ke akun Linux tersebut dan `AI_CODEX_BIN` ke path absolut executable Codex, misalnya `/home/iro/.local/bin/codex`. Service memanggil Codex lewat `runuser` agar memakai login akun tersebut.
 
 ## Fitur yang Bergantung Tool Sistem
 
