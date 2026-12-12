@@ -18,6 +18,7 @@ test('autoReply forwards persona + style, keeps per-chat memory, and truncates t
     return 'Jawaban panjang '.repeat(100); // well over 900 characters
   }, { stateFile: tmpState() });
   ai.enabled = true;
+  ai.sleep = { enabled: false, start: '23:00', end: '05:00', note: '- pesan otomatis' };
   ai.persona = 'santai, suka "wkwk"';
   const chat = '628999@s.whatsapp.net';
 
@@ -36,10 +37,25 @@ test('autoReply forwards persona + style, keeps per-chat memory, and truncates t
   assert.equal(calls[2].previous, undefined);
 });
 
+test('sleep window: appends the auto note and passes a sleeping flag', async () => {
+  let opts = null;
+  const ai = new AiChat(async (q, p, o) => { opts = o; return 'ok tidur dulu ya'; }, { stateFile: tmpState() });
+  ai.enabled = true;
+  ai.sleep = { enabled: true, start: '00:00', end: '23:59', note: '- pesan otomatis' }; // selalu jam tidur
+  const out = await ai.autoReply({ chat: 'z@s.whatsapp.net', text: 'halo' });
+  assert.equal(opts.sleeping, true);
+  assert.equal(out, 'ok tidur dulu ya\n\n- pesan otomatis');
+
+  ai.sleep = { enabled: false, start: '00:00', end: '23:59', note: '- pesan otomatis' };
+  const out2 = await ai.autoReply({ chat: 'z2@s.whatsapp.net', text: 'halo' });
+  assert.equal(out2, 'ok tidur dulu ya');
+});
+
 test('autoReply ignores empty/oversized text and enforces the per-chat limit', async () => {
   let calls = 0;
   const ai = new AiChat(async () => { calls++; return 'ok'; }, { stateFile: tmpState() });
   ai.enabled = true;
+  ai.sleep = { enabled: false, start: '23:00', end: '05:00', note: '- pesan otomatis' };
   const chat = 'c@s.whatsapp.net';
 
   assert.equal(await ai.autoReply({ chat, text: '   ' }), null);

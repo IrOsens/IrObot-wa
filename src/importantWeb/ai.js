@@ -77,6 +77,12 @@ async function load() {
     $('group-min').value = d.groupMin || 5;
     $('group-max').value = d.groupMax || 10;
     $('group-range').style.display = ($('group-mode').value === 'active') ? '' : 'none';
+    const sleep = d.sleep || {};
+    $('sleep-enabled').checked = sleep.enabled !== false;
+    $('sleep-start').value = sleep.start || '23:00';
+    $('sleep-end').value = sleep.end || '05:00';
+    $('sleep-note').value = sleep.note || '- pesan otomatis';
+    $('sleep-now').textContent = d.sleeping ? 'Sekarang: sedang jam tidur 😴' : '';
     schedules = (d.schedules || []).map((s) => ({ start: s.start, end: s.end }));
     renderSchedules();
     const now = d.enabled ? 'AKTIF' : 'nonaktif';
@@ -129,6 +135,23 @@ $('group-mode').addEventListener('change', async (event) => {
   $('group-range').style.display = (event.target.value === 'active') ? '' : 'none';
   try { await api('/api/ai', 'PUT', { groupMode: event.target.value }); toast('Mode grup disimpan.'); }
   catch (error) { if (error.message !== 'unauth') toast(error.message); }
+});
+
+$('save-sleep').addEventListener('click', async () => {
+  const sleep = {
+    enabled: $('sleep-enabled').checked,
+    start: $('sleep-start').value || '23:00',
+    end: $('sleep-end').value || '05:00',
+    note: $('sleep-note').value.trim() || '- pesan otomatis'
+  };
+  try {
+    const d = await api('/api/ai', 'PUT', { sleep });
+    if (d && d.sleep) {
+      $('sleep-start').value = d.sleep.start; $('sleep-end').value = d.sleep.end; $('sleep-note').value = d.sleep.note;
+      $('sleep-now').textContent = d.sleeping ? 'Sekarang: sedang jam tidur 😴' : '';
+    }
+    toast('Jam tidur disimpan.');
+  } catch (error) { if (error.message !== 'unauth') toast(error.message); }
 });
 
 $('save-group-range').addEventListener('click', async () => {

@@ -404,3 +404,9 @@ dialog.settings.wide { width: min(650px, calc(100% - 24px)); }
 /* 'me' tab: gated/encrypted bubbles */
 .bubble.locked { opacity: 0.75; font-style: italic; }
 .bubble.locked .text { color: var(--muted); }
+
+/* AI page: sleep note text input */
+.config-edit input[type="text"] {
+  font: inherit; padding: 6px 8px; border: 1px solid var(--line);
+  border-radius: 8px; background: var(--bg); color: var(--text);
+}

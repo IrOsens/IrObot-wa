@@ -5980,16 +5980,19 @@ async function setupImportant() {
         groupMode: aiChat.groupMode || 'off',
         groupMin: aiChat.groupMin || 5,
         groupMax: aiChat.groupMax || 10,
+        sleep: aiChat.sleep || null,
+        sleeping: aiChat.isSleeping?.() || false,
         schedules: aiChat.schedules || [],
         scheduleActive: aiChat.scheduleActive,
         hasSchedule: (aiChat.schedules || []).length > 0
       }),
-      update: async ({ enabled, dmEnabled, persona, groupMode, groupMin, groupMax, schedules } = {}) => {
+      update: async ({ enabled, dmEnabled, persona, groupMode, groupMin, groupMax, sleep, schedules } = {}) => {
         if (typeof persona === 'string') await aiChat.setPersona(persona);
         if (typeof groupMode === 'string') await aiChat.setGroupMode(groupMode);
         if (groupMin !== undefined || groupMax !== undefined) {
           await aiChat.setGroupRange(groupMin ?? aiChat.groupMin, groupMax ?? aiChat.groupMax);
         }
+        if (sleep !== undefined && sleep && typeof sleep === 'object') await aiChat.setSleep(sleep);
         if (typeof dmEnabled === 'boolean') await aiChat.setDmEnabled(dmEnabled);
         if (typeof stickerReplies === 'boolean') await aiChat.setStickerReplies(stickerReplies);
         if (Array.isArray(schedules)) await aiChat.setSchedules(schedules);

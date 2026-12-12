@@ -63,6 +63,28 @@
   </section>
 
   <section class="ai-card">
+    <h2>Jam tidur</h2>
+    <p class="muted">Pada jam ini AI tetap menjawab, tapi terdengar ngantuk &amp; pamit tidur, dan menempelkan tanda otomatis di bawah pesan.</p>
+    <label class="ai-switch"><input id="sleep-enabled" type="checkbox"> <span>Aktifkan jam tidur</span></label>
+    <div class="config-row" style="margin-top:10px">
+      <span class="config-label">Dari</span>
+      <div class="config-edit">
+        <input id="sleep-start" type="time">
+        <span class="config-ro">sampai</span>
+        <input id="sleep-end" type="time">
+      </div>
+    </div>
+    <div class="config-row" style="margin-top:10px">
+      <span class="config-label">Tanda di bawah pesan</span>
+      <div class="config-edit">
+        <input id="sleep-note" type="text" maxlength="60" style="width:200px" placeholder="- pesan otomatis">
+      </div>
+    </div>
+    <button id="save-sleep" type="button" style="margin-top:10px">Simpan jam tidur</button>
+    <p id="sleep-now" class="muted"></p>
+  </section>
+
+  <section class="ai-card">
     <h2>Jadwal aktif otomatis</h2>
     <p class="muted">Jika ada jadwal, mode AI mengikuti jadwal (sakelar manual diabaikan). Jam format 24. Rentang boleh melewati tengah malam (mis. 22:00–06:00).</p>
     <div id="schedules" class="sched-list"></div>

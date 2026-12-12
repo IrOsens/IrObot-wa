@@ -53,8 +53,17 @@ export function aiChatEnabled() {
   return process.env.AI_CODEX_ENABLED === '1';
 }
 
-function buildInstructions({ persona, style } = {}) {
+function buildInstructions({ persona, style, sleeping } = {}) {
   const parts = [BASE_INSTRUCTIONS];
+  if (sleeping) {
+    parts.push(
+      '\n# It is late night (the owner\'s sleep hours)'
+      + '\nYou are sleepy and about to go to bed. Still answer the message normally and helpfully,'
+      + ' but keep it a touch shorter and naturally wind the chat down: mention you are getting sleepy /'
+      + ' heading to bed / will continue tomorrow, in your own casual words (vary it, do not repeat a fixed phrase).'
+      + ' Do not add any signature yourself; that is handled separately.'
+    );
+  }
   if (persona && persona.trim()) {
     parts.push(`\n# Guideline & persona (ikuti ketat)\n${persona.trim()}`);
   }
@@ -140,6 +149,26 @@ export async function askCodex(question, previous, options = {}) {
 }
 
 // A schedule is { start:"HH:MM", end:"HH:MM", days?:[0-6] } (0=Minggu). end<=start = lewat tengah malam.
+const SLEEP_NOTE_MAX = 60;
+function defaultSleep() {
+  return { enabled: true, start: '23:00', end: '05:00', note: '- pesan otomatis' };
+}
+
+// Jam tidur: enabled + start/end "HH:MM" (boleh lewat tengah malam) + catatan tempel.
+export function sanitizeSleep(value) {
+  const d = defaultSleep();
+  if (!value || typeof value !== 'object') return d;
+  const time = (v, fallback) => (/^([01]\d|2[0-3]):[0-5]\d$/.test(String(v)) ? String(v) : fallback);
+  const note = typeof value.note === 'string' && value.note.trim()
+    ? value.note.trim().slice(0, SLEEP_NOTE_MAX) : d.note;
+  return {
+    enabled: value.enabled !== false,
+    start: time(value.start, d.start),
+    end: time(value.end, d.end),
+    note
+  };
+}
+
 // Ambang cadence grup: integer 1..100, max >= min.
 export function sanitizeGroupRange(min, max) {
   const clamp = (v, d) => {
@@ -206,6 +235,7 @@ export class AiChat {
     this.groupMin = 5;        // ambang bawah cadence grup (mode active)
     this.groupMax = 10;       // ambang atas cadence grup (mode active)
     this.schedules = [];      // rentang jam aktif otomatis
+    this.sleep = defaultSleep(); // jam tidur: tetap jawab tapi ngantuk + tanda "- pesan otomatis"
     this.scheduleActive = false; // status terkini dari jadwal (runtime, tidak dipersist)
     this.history = new Map(); // chat jid -> { at, exchanges: [{ question, answer }] }
     this.pending = new Set();
@@ -222,6 +252,7 @@ export class AiChat {
       this.groupMode = ['off', 'mention', 'active'].includes(data.groupMode) ? data.groupMode : 'off';
       ({ min: this.groupMin, max: this.groupMax } = sanitizeGroupRange(data.groupMin, data.groupMax));
       this.schedules = sanitizeSchedules(data.schedules);
+      this.sleep = sanitizeSleep(data.sleep);
     } catch {
       this.enabled = false;
       this.dmEnabled = true;
@@ -231,6 +262,7 @@ export class AiChat {
       this.groupMin = 5;
       this.groupMax = 10;
       this.schedules = [];
+      this.sleep = defaultSleep();
     }
     this.applySchedule();
     return this;
@@ -239,7 +271,19 @@ export class AiChat {
   async save() {
     await fs.mkdir(path.dirname(this.stateFile), { recursive: true });
     await fs.writeFile(this.stateFile,
-      `${JSON.stringify({ enabled: this.enabled, dmEnabled: this.dmEnabled, stickerReplies: this.stickerReplies, persona: this.persona, groupMode: this.groupMode, groupMin: this.groupMin, groupMax: this.groupMax, schedules: this.schedules }, null, 2)}\n`);
+      `${JSON.stringify({ enabled: this.enabled, dmEnabled: this.dmEnabled, stickerReplies: this.stickerReplies, persona: this.persona, groupMode: this.groupMode, groupMin: this.groupMin, groupMax: this.groupMax, schedules: this.schedules, sleep: this.sleep }, null, 2)}\n`);
+  }
+
+  async setSleep(patch = {}) {
+    this.sleep = sanitizeSleep({ ...this.sleep, ...patch });
+    await this.save();
+    return this.sleep;
+  }
+
+  // Apakah sekarang masuk jam tidur?
+  isSleeping(now = new Date()) {
+    if (!this.sleep?.enabled) return false;
+    return scheduleActiveAt([{ start: this.sleep.start, end: this.sleep.end }], now);
   }
 
   async setGroupRange(min, max) {
@@ -334,10 +378,13 @@ export class AiChat {
     try {
       const prior = this.history.get(chat)?.exchanges;
       const previous = prior && prior.length ? prior.slice() : undefined;
-      const raw = await this.ask(input, previous, { persona: this.persona, style });
+      const sleeping = this.isSleeping();
+      const raw = await this.ask(input, previous, { persona: this.persona, style, sleeping });
       const answer = truncate(raw);
       if (!answer) return null;
       this.remember(chat, input, answer, Date.now());
+      // Jam tidur: tempel tanda pesan otomatis di bawah balasan.
+      if (sleeping && this.sleep?.note) return `${answer}\n\n${this.sleep.note}`;
       return answer;
     } finally {
       this.pending.delete(chat);
