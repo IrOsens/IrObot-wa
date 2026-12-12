@@ -116,6 +116,7 @@ import { CommandAccessStore, PUBLIC_COMMANDS, parseAllowArgs } from './commandAc
 import { BotStateStore } from './botState.js';
 import { ReactionActionStore, reactionIntent } from './reactionActions.js';
 import { RuntimeConfigStore, configKeyList, formatConfigValue } from './runtimeConfig.js';
+import { AI_DM_QUOTE_CHANCE, isDirectChatJid, randRange, isBotMentioned, groupShouldReply } from './aiReply.js';
 import {
   ChangedMessageStore,
   messageIndexKey,
@@ -4138,43 +4139,7 @@ function aiBasicEligible(context) {
   return true;
 }
 
-// DM = bukan grup/komunitas/broadcast/newsletter/status. Mencakup @s.whatsapp.net dan @lid.
-function isDirectChatJid(jid) {
-  if (!jid) return false;
-  return !(jid.endsWith('@g.us') || jid.endsWith('@broadcast') || jid.endsWith('@newsletter')
-    || jid === 'status@broadcast');
-}
-
-// Apakah pesan nge-tag akun utama (mention di grup)?
-function isBotMentioned(message) {
-  const content = unwrapMessage(message.message) || message.message || {};
-  for (const node of Object.values(content)) {
-    const mentioned = node?.contextInfo?.mentionedJid;
-    if (Array.isArray(mentioned) && mentioned.some((jid) => isOwnerAccountJid(jid))) return true;
-  }
-  return false;
-}
-
 const aiGroupCadence = new Map(); // groupJid -> { count, threshold }
-function randRange(lo, hi) {
-  const a = Math.max(1, lo || 5);
-  const b = Math.max(a, hi || 10);
-  return a + Math.floor(Math.random() * (b - a + 1));
-}
-const AI_DM_QUOTE_CHANCE = 0.35; // DM sesekali nge-quote pesan terakhir
-
-// Kembalikan true jika AI harus membalas pesan grup ini sekarang (dan perbarui penghitung).
-// Grup yang diaktifkan (per-grup): selalu balas saat di-tag; selain itu tiap N pesan (acak lo..hi).
-// groupMode 'mention' = hanya saat di-tag. Interval per-grup (lo/hi) default dari setelan global.
-function groupShouldReply(jid, mentioned, lo, hi) {
-  if (mentioned) { aiGroupCadence.set(jid, { count: 0, threshold: randRange(lo, hi) }); return true; }
-  if (aiChat.groupMode === 'mention') return false; // hanya saat di-tag
-  const entry = aiGroupCadence.get(jid) || { count: 0, threshold: randRange(lo, hi) };
-  entry.count += 1;
-  if (entry.count >= entry.threshold) { aiGroupCadence.set(jid, { count: 0, threshold: randRange(lo, hi) }); return true; }
-  aiGroupCadence.set(jid, entry);
-  return false;
-}
 
 async function maybeAutoReplyAi(message, context) {
   const jid = message.key.remoteJid;
@@ -4189,8 +4154,8 @@ async function maybeAutoReplyAi(message, context) {
     // Interval per-grup kalau diset, selain itu pakai default global.
     const lo = chat.aiMin || aiChat.groupMin || 5;
     const hi = chat.aiMax || aiChat.groupMax || 10;
-    const mentioned = isBotMentioned(message);
-    if (!groupShouldReply(jid, mentioned, lo, hi)) return;
+    const mentioned = isBotMentioned(message, isOwnerAccountJid, unwrapMessage);
+    if (!groupShouldReply(aiGroupCadence, jid, mentioned, lo, hi, { mentionOnly: aiChat.groupMode === 'mention' })) return;
     scheduleAiReply(jid, message, { quoted: mentioned ? message : null, cooldownMs: 1500 });
     return;
   }
