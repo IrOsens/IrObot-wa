@@ -95,6 +95,39 @@
   </section>
 
   <section class="ai-card">
+    <h2>Chat (Ollama) — <code>,chat</code></h2>
+    <p class="muted">Model Ollama di PC utama. Tiap <code>,chat</code> adalah percakapan baru (tanpa ingatan). Persona di bawah ini khusus <code>,chat</code> dan digabung dengan persona AI di atas.</p>
+    <label class="ai-switch"><input id="chat-enabled" type="checkbox"> <span>Bot <code>,chat</code> aktif</span></label>
+    <div class="config-row" style="margin-top:10px">
+      <span class="config-label">Host (ip:port)</span>
+      <div class="config-edit"><input id="chat-host" type="text" style="width:240px" placeholder="http://100.116.176.90:11434"></div>
+    </div>
+    <div class="config-row" style="margin-top:10px">
+      <span class="config-label">Model</span>
+      <div class="config-edit"><input id="chat-model" type="text" style="width:240px" placeholder="huihui_ai/qwen3.5-abliterated:4B"></div>
+    </div>
+    <div class="config-row" style="margin-top:10px">
+      <span class="config-label">num_predict</span>
+      <div class="config-edit"><input id="chat-num" type="number" min="1" step="1" style="width:110px"></div>
+    </div>
+    <div class="config-row" style="margin-top:10px">
+      <span class="config-label">temperature</span>
+      <div class="config-edit"><input id="chat-temp" type="number" min="0" max="2" step="0.1" style="width:110px"></div>
+    </div>
+    <label class="ai-switch" style="margin-top:10px"><input id="chat-think" type="checkbox"> <span>Think (mode reasoning)</span></label>
+    <div class="config-row" style="margin-top:10px">
+      <span class="config-label">Opsi lain</span>
+      <div class="config-edit"><input id="chat-options" type="text" style="width:240px" placeholder="top_p=0.9;top_k=40"></div>
+    </div>
+    <p class="muted" style="margin-top:12px">Instruksi / Persona <code>,chat</code> — ini instruksi lengkap yang dikirim ke model. Edit bebas; kosongkan lalu simpan untuk kembali ke default.</p>
+    <textarea id="chat-instruction" rows="10" placeholder="Contoh: gaya santai, kocak, sarkas, pakai 'njir'/'wkwk', bebas ngumpat, jangan formal..."></textarea>
+    <div class="ai-actions">
+      <button id="save-chat" type="button">Simpan chat</button>
+      <button id="reset-chat" type="button" class="danger-btn">Reset ke default</button>
+    </div>
+  </section>
+
+  <section class="ai-card">
     <h2>Konfigurasi bot</h2>
     <p class="muted">Nilai sederhana bisa diubah di sini. Tujuan grup/penyimpanan diatur lewat <code>,setup</code> di WhatsApp.</p>
     <div id="config-list" class="config-list"></div>

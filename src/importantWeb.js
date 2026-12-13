@@ -145,12 +145,13 @@ async function sendBinary(req, res, buffer, { fileName = '', download = false } 
 // The Web UI for workers with the "important" service. Listens only on the private VPN
 // addresses (Tailscale and NetBird), never on the LAN or public interfaces.
 export class ImportantWeb {
-  constructor({ auth, store, workers, ai = null, config = null, control = null, saved = null, port = 8790, host = '', logger = null, resolveHost = vpnHosts, exportSticker = null }) {
+  constructor({ auth, store, workers, ai = null, chat = null, config = null, control = null, saved = null, port = 8790, host = '', logger = null, resolveHost = vpnHosts, exportSticker = null }) {
     this.exportSticker = exportSticker;
     this.auth = auth;
     this.store = store;
     this.workers = workers;
     this.ai = ai;
+    this.chat = chat;
     this.config = config;
     this.control = control;
     this.saved = saved;
@@ -322,6 +323,22 @@ export class ImportantWeb {
         const body = await readJson(req);
         await this.ai.update(body || {});
         json(res, 200, { ok: true, ...this.ai.get() });
+        return;
+      }
+      json(res, 405, { error: 'Method tidak didukung' });
+      return;
+    }
+    if (pathname === '/api/chatcfg') {
+      if (!this.chat) { json(res, 404, { error: 'Chat config tidak tersedia.' }); return; }
+      if (req.method === 'GET') { json(res, 200, this.chat.get()); return; }
+      if (req.method === 'PUT') {
+        const body = await readJson(req);
+        try {
+          await this.chat.update(body || {});
+          json(res, 200, { ok: true, ...this.chat.get() });
+        } catch (error) {
+          json(res, 400, { error: error.message || 'Gagal menyimpan.' });
+        }
         return;
       }
       json(res, 405, { error: 'Method tidak didukung' });

@@ -10,8 +10,10 @@ import { ErrorReporter } from './errorReporter.js';
 import { reviveValue, sendRecordedEntries, visibleRecordedEntries } from './recordedMessages.js';
 import { makeTextSticker, parseTextSticker } from './textSticker.js';
 import { AiChat, aiChatEnabled } from './aiChat.js';
+import { OllamaChat, formatConfig as formatOllamaConfig, splitMessage } from './ollamaChat.js';
 import os from 'node:os';
 import fs from 'node:fs/promises';
+import sharp from 'sharp';
 import path from 'node:path';
 import dns from 'node:dns/promises';
 import pino from 'pino';
@@ -333,6 +335,7 @@ class ViewOnceCache {
 
 const workerScope = new AsyncLocalStorage();
 const aiChat = new AiChat();
+const ollamaChat = new OllamaChat();
 // Tipe config yang aman diubah dari web UI (scalar). Tujuan/path diatur lewat ,setup.
 const AI_WEB_EDITABLE_CONFIG = new Set(['boolean', 'time', 'positiveInteger', 'positiveNumber']);
 
@@ -588,7 +591,10 @@ const HELP_SECTIONS = [
   },
   {
     title: 'AI',
-    items: [{ name: 'ai', text: ',ai Balas DM otomatis saat AFK' }]
+    items: [
+      { name: 'ai', text: ',ai Balas DM otomatis saat AFK' },
+      { name: 'chat', text: ',chat    Tanya model Ollama (bisa baca gambar/stiker)' }
+    ]
   },
   {
     title: 'Reminder',
@@ -4000,6 +4006,117 @@ function aiStatusText() {
 
 // ,ai on|off|status — admin/owner only. Auto-reply itself is triggered on incoming DMs,
 // not by this command (see maybeAutoReplyAi).
+// Jaga indikator "mengetik…" tetap tampil selama menunggu jawaban model (bisa lama).
+async function withTypingIndicator(jid, fn) {
+  let active = true;
+  await state.sock.sendPresenceUpdate('composing', jid).catch(() => {});
+  const keep = setInterval(() => {
+    if (active) state.sock.sendPresenceUpdate('composing', jid).catch(() => {});
+  }, 8000);
+  keep.unref?.();
+  try {
+    return await fn();
+  } finally {
+    active = false;
+    clearInterval(keep);
+    await state.sock.sendPresenceUpdate('paused', jid).catch(() => {});
+  }
+}
+
+// Ambil gambar dari pesan ,chat atau pesan yang di-reply (gambar/stiker), untuk vision.
+// Dinormalisasi jadi PNG base64 supaya model vision menerimanya.
+async function collectChatImages(message) {
+  const media = await downloadQuotedOrOwnMedia(state.sock, message, 'ollama-chat').catch((error) => {
+    logger.debug('chat image download failed', { error: error?.message });
+    return null;
+  });
+  if (!media?.path) return [];
+  const isImageLike = media.type === 'imageMessage' || media.type === 'stickerMessage'
+    || /^image\//i.test(media.mimetype || '');
+  if (!isImageLike) return [];
+  try {
+    const png = await sharp(media.path, { animated: false }).png().toBuffer();
+    return [png.toString('base64')];
+  } catch (error) {
+    logger.debug('chat image convert failed', { error: error?.message });
+    try {
+      const raw = await fs.readFile(media.path);
+      return [raw.toString('base64')];
+    } catch {
+      return [];
+    }
+  }
+}
+
+async function handleOllamaChat(message, command, context) {
+  const jid = message.key.remoteJid;
+  const canConfigure = context.isOwner || context.isAdmin;
+  const { flags, rest } = readCommandFlags(command.rawArgs, {
+    values: ['model', 'ip', 'host', 'role', 'num', 'temp', 'opt'],
+    switches: ['think', 'nothink', 'reset', 'status', 'config', 'on', 'off']
+  });
+
+  const text = rest.trim();
+  const images = await collectChatImages(message);
+  const asking = Boolean(text || images.length);
+
+  // -think / -nothink: kalau ada pertanyaan, jadi override SEKALI itu saja (tidak disimpan);
+  // kalau tanpa pertanyaan, jadi pengaturan tersimpan.
+  let thinkOverride;
+  if (flags.think) thinkOverride = true;
+  else if (flags.nothink) thinkOverride = false;
+  const configFlags = { ...flags };
+  if (asking) { delete configFlags.think; delete configFlags.nothink; }
+
+  const hasConfigFlag = ['model', 'ip', 'host', 'role', 'num', 'temp', 'opt', 'think', 'nothink', 'reset', 'on', 'off']
+    .some((key) => configFlags[key] !== undefined);
+
+  if (hasConfigFlag) {
+    if (!canConfigure) throw new UserInputError('Hanya owner/admin yang bisa mengubah pengaturan ,chat.');
+    const changes = await ollamaChat.setConfig(configFlags);
+    const summary = changes.length ? changes.map((c) => `• ${c}`).join('\n') : '(tidak ada yang berubah)';
+    if (!asking) {
+      await sendBotMessage(jid, { text: `✅ Pengaturan ,chat diperbarui:\n${summary}\n\n${formatOllamaConfig(ollamaChat.config)}` }, { quoted: message });
+      return;
+    }
+  }
+
+  if ((flags.status || flags.config) && !asking) {
+    await sendBotMessage(jid, { text: formatOllamaConfig(ollamaChat.config) }, { quoted: message });
+    return;
+  }
+
+  if (!asking) {
+    await sendBotMessage(jid, {
+      text: [
+        `💬 *${COMMAND_PREFIX}chat <teks>* — tanya model Ollama di PC utama.`,
+        'Reply gambar/stiker + ,chat untuk vision. Tiap ,chat chat baru (tanpa ingatan).',
+        'Pakai -think / -nothink untuk nyalakan/matikan "mikir" di pertanyaan itu.',
+        '',
+        'Flag (owner/admin): -on/-off, -model, -ip, -role, -num, -temp, -think/-nothink, -opt "k=v;k=v", -reset, -status',
+        'Persona & on/off juga bisa diatur di Web UI (halaman AI).'
+      ].join('\n')
+    }, { quoted: message });
+    return;
+  }
+
+  // Saat OFF, owner/admin tetap bisa pakai; orang lain diabaikan diam-diam.
+  if (!ollamaChat.isEnabled() && !canConfigure) return;
+
+  try {
+    // Berbagi persona dengan fitur ,ai supaya gayanya konsisten (santai & nggak kaku).
+    const persona = aiChat.persona?.trim() || '';
+    const answer = await withTypingIndicator(jid, () => ollamaChat.ask({ text, images, persona, think: thinkOverride }));
+    // Pesan panjang dipecah jadi beberapa bagian berurutan supaya tidak terpotong di WhatsApp.
+    const parts = splitMessage(answer);
+    for (let i = 0; i < parts.length; i++) {
+      await sendBotMessage(jid, { text: parts[i] }, i === 0 ? { quoted: message } : {});
+    }
+  } catch (error) {
+    await sendBotMessage(jid, { text: `⚠️ ${error?.message || 'Gagal menghubungi model.'}` }, { quoted: message });
+  }
+}
+
 async function handleAiChat(message, command, context) {
   const jid = message.key.remoteJid;
   const sub = (command.args[0] || '').toLowerCase();
@@ -4219,6 +4336,9 @@ async function handleCommand(message, command, context = commandContext(message)
       break;
     case 'ai':
       await handleAiChat(message, command, context);
+      break;
+    case 'chat':
+      await handleOllamaChat(message, command, context);
       break;
     case 'status':
       if ((command.args[0] || '').toLowerCase() === 'bot') await handleStatusBot(jid);
@@ -5949,6 +6069,34 @@ async function setupImportant() {
         if (typeof enabled === 'boolean') await aiChat.setEnabled(enabled);
       }
     },
+    chat: {
+      get: () => {
+        const c = ollamaChat.config;
+        return {
+          enabled: c.enabled !== false,
+          host: c.host,
+          model: c.model,
+          instruction: c.instruction || '',
+          think: Boolean(c.think),
+          num_predict: c.options?.num_predict ?? '',
+          temperature: c.options?.temperature ?? '',
+          options: Object.entries(c.options || {}).map(([k, v]) => `${k}=${v}`).join(';')
+        };
+      },
+      update: async (body = {}) => {
+        const flags = {};
+        if (body.reset) flags.reset = true;
+        if (typeof body.enabled === 'boolean') { if (body.enabled) flags.on = true; else flags.off = true; }
+        if (typeof body.model === 'string' && body.model.trim()) flags.model = body.model.trim();
+        if (typeof body.host === 'string' && body.host.trim()) flags.ip = body.host.trim();
+        if (typeof body.instruction === 'string') flags.instruction = body.instruction.trim() ? body.instruction : 'default';
+        if (body.num_predict !== undefined && body.num_predict !== '' && body.num_predict !== null) flags.num = body.num_predict;
+        if (body.temperature !== undefined && body.temperature !== '' && body.temperature !== null) flags.temp = body.temperature;
+        if (typeof body.think === 'boolean') flags.think = body.think ? 'on' : 'off';
+        if (typeof body.options === 'string' && body.options.trim()) flags.opt = body.options;
+        await ollamaChat.setConfig(flags);
+      }
+    },
     config: {
       list: () => configKeyList().map((def) => ({
         key: def.key,
@@ -6449,6 +6597,7 @@ async function main() {
   state.commandAccess = new CommandAccessStore();
   await state.commandAccess.load();
   await aiChat.load();
+  await ollamaChat.load();
   // Jadwal jam aktif otomatis: cek tiap menit, flip mode AI sesuai rentang.
   setInterval(() => aiChat.applySchedule(), 60_000).unref();
   state.botState = new BotStateStore();

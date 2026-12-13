@@ -88,6 +88,7 @@ async function load() {
     const now = d.enabled ? 'AKTIF' : 'nonaktif';
     $('status-note').textContent = (d.hasSchedule ? 'Dikendalikan jadwal. ' : '')
       + 'Status sekarang: ' + now + '.';
+    await loadChatConfig();
     await loadConfig();
     await loadSaved();
   } catch (error) {
@@ -166,6 +167,46 @@ $('save-group-range').addEventListener('click', async () => {
 
 $('save-persona').addEventListener('click', async () => {
   try { await api('/api/ai', 'PUT', { persona: $('persona').value }); toast('Persona disimpan.'); }
+  catch (error) { if (error.message !== 'unauth') toast(error.message); }
+});
+
+async function loadChatConfig() {
+  let d;
+  try { d = await api('/api/chatcfg'); }
+  catch (error) { if (error.message !== 'unauth') toast(error.message); return; }
+  $('chat-enabled').checked = d.enabled !== false;
+  $('chat-host').value = d.host || '';
+  $('chat-model').value = d.model || '';
+  $('chat-instruction').value = d.instruction || '';
+  $('chat-think').checked = Boolean(d.think);
+  $('chat-num').value = d.num_predict ?? '';
+  $('chat-temp').value = d.temperature ?? '';
+  $('chat-options').value = d.options || '';
+}
+
+$('chat-enabled').addEventListener('change', async (event) => {
+  try { await api('/api/chatcfg', 'PUT', { enabled: event.target.checked }); toast(event.target.checked ? 'Bot ,chat dinyalakan.' : 'Bot ,chat dimatikan.'); }
+  catch (error) { if (error.message !== 'unauth') toast(error.message); }
+});
+
+$('save-chat').addEventListener('click', async () => {
+  const body = {
+    enabled: $('chat-enabled').checked,
+    host: $('chat-host').value,
+    model: $('chat-model').value,
+    instruction: $('chat-instruction').value,
+    think: $('chat-think').checked,
+    num_predict: $('chat-num').value,
+    temperature: $('chat-temp').value,
+    options: $('chat-options').value
+  };
+  try { await api('/api/chatcfg', 'PUT', body); await loadChatConfig(); toast('Pengaturan chat disimpan.'); }
+  catch (error) { if (error.message !== 'unauth') toast(error.message); }
+});
+
+$('reset-chat').addEventListener('click', async () => {
+  if (!window.confirm('Reset semua pengaturan ,chat ke default?')) return;
+  try { await api('/api/chatcfg', 'PUT', { reset: true }); await loadChatConfig(); toast('Direset ke default.'); }
   catch (error) { if (error.message !== 'unauth') toast(error.message); }
 });
 
