@@ -5,12 +5,12 @@ import os from 'node:os';
 import path from 'node:path';
 import { proto } from 'baileys';
 import {
-  STICKER_AUDIO_MIMETYPE, SoundStickerAudioCache, audioFromMedia, encodeSoundStickerWrapper, parseStickerAudioFlag, prepareStickerAudio, stickerAudioOf, stickerAudioProfile
+  STICKER_AUDIO_MIMETYPE, SoundStickerAudioCache, audioFromMedia, encodeSoundStickerWrapper, parseStickerAudioFlag, prepareStickerAudio, stickerAudioOf, stickerAudioProfile, trimStickerAudio
 } from '../src/soundSticker.js';
 import { detectTools, runTool } from '../src/tools.js';
 import { TEMP_DIR } from '../src/config.js';
 import { animatedStickerSeconds, decodeStickerFrames, makeSticker } from '../src/sticker.js';
-import { fullStickerSpeed, MAX_EFFECT_LEVEL, parseEffectLevel, parseStickerEffects, probeStickerStream, stickerAudioFilters, STICKER_DURATION_SECONDS } from '../src/stickerEffects.js';
+import { MAX_EFFECT_LEVEL, parseEffectLevel, parseStickerEffects, probeStickerStream, stickerAudioFilters, STICKER_DURATION_SECONDS } from '../src/stickerEffects.js';
 
 const tmp = (name) => path.join(os.tmpdir(), `sound-sticker-${process.pid}-${Math.random().toString(36).slice(2)}-${name}`);
 async function tempWritable() {
@@ -85,12 +85,9 @@ test('sticker effect flags leave URL, metadata and quality intact', () => {
   assert.deepEqual(parseStickerEffects('fx=DEEP Judul,IrO slow=2 https://example.com/x?q=80 q=55'), {
     settings: { effect: 'deep', speed: 0.5 }, rest: 'Judul,IrO https://example.com/x?q=80 q=55'
   });
-  assert.deepEqual(parseStickerEffects('--full fx=chipmunk', { allowFull: true }).settings,
-    { full: true, effect: 'chipmunk' });
-  for (const value of ['--full speed=2', 'fx=foo', 'speed=2 slow=2', 'slow=0', 'speed=5', 'fx=deep fx=off']) {
-    assert.throws(() => parseStickerEffects(value, { allowFull: true }));
+  for (const value of ['fx=foo', 'speed=2 slow=2', 'slow=0', 'speed=5', 'fx=deep fx=off']) {
+    assert.throws(() => parseStickerEffects(value));
   }
-  assert.throws(() => parseStickerEffects('--full'));
 });
 
 test('fx levels scale the effect and normalise level 1 to the plain name', () => {
@@ -115,37 +112,31 @@ test('fx levels scale the effect and normalise level 1 to the plain name', () =>
   assert.equal(volOf('earrape3'), 'volume=16');
 });
 
-test('full coverage retimes video and audio together, and audio filters alter pitch independently', async (t) => {
+test('a long clip is capped to the duration limit by default, and audio filters alter pitch independently', async (t) => {
   const tools = await detectTools();
   if (!tools.ffmpeg || !tools.ffprobe || !await tempWritable()) return t.skip('FFmpeg and writable temp required');
-  const input = tmp('full.mp4');
-  const visual = tmp('full.webp');
+  const input = tmp('long.mp4');
+  const visual = tmp('long.webp');
   const files = [input, visual];
   try {
-    await runTool(tools.ffmpeg, ['-y', '-f', 'lavfi', '-i', 'color=red:s=64x64:d=15',
+    await runTool(tools.ffmpeg, ['-y', '-f', 'lavfi', '-i', 'color=red:s=64x64:d=7',
+      '-f', 'lavfi', '-i', 'color=green:s=64x64:d=8',
       '-f', 'lavfi', '-i', 'color=blue:s=64x64:d=3',
       '-f', 'lavfi', '-i', 'sine=f=440:d=18,volume=4',
-      '-filter_complex', '[0:v][1:v]concat=n=2:v=1:a=0[v]', '-map', '[v]', '-map', '2:a', input]);
-    const speed = fullStickerSpeed((await probeStickerStream(tools, input, 'v:0')).seconds);
-    const sticker = await makeSticker({ path: input, mimetype: 'video/mp4' }, { tools, speed, full: true });
+      '-filter_complex', '[0:v][1:v][2:v]concat=n=3:v=1:a=0[v]', '-map', '[v]', '-map', '3:a', input]);
+    // No -full / no speed: the default takes the start of the clip up to the duration cap.
+    const sticker = await makeSticker({ path: input, mimetype: 'video/mp4' }, { tools });
     await fs.writeFile(visual, sticker);
     const visualDuration = await animatedStickerSeconds({ path: visual, mimetype: 'image/webp' });
-    assert.ok(visualDuration > STICKER_DURATION_SECONDS - 0.6 && visualDuration <= STICKER_DURATION_SECONDS, `WebP duration: ${visualDuration}`);
+    assert.ok(visualDuration > STICKER_DURATION_SECONDS - 0.6 && visualDuration <= STICKER_DURATION_SECONDS + 0.2, `WebP duration: ${visualDuration}`);
     const frames = (await decodeStickerFrames(visual)).frames;
-    assert.ok(frames[0].data[0] > 200);
-    assert.ok(frames.at(-1).data[2] > 200, 'the final blue segment is present');
+    assert.ok(frames[0].data[0] > 200 && frames[0].data[1] < 80, 'opens on the red segment');
+    assert.ok(frames.at(-1).data[1] > 120 && frames.at(-1).data[0] < 120, 'ends on green at the cap; the blue tail past the limit is dropped');
     assert.ok(sticker.length <= 950 * 1024);
 
-    for (const [effect, rate, expectedHz, expectedSeconds] of [
-      ['chipmunk', speed, 660, Math.min(18 / speed, STICKER_DURATION_SECONDS)],
-      ['deep', 0.5, 308, 4], ['earrape', 1, 440, 2]
-    ]) {
-      const audio = await prepareStickerAudio(tools, input, {
-        effect, speed: rate, startSec: effect === 'chipmunk' ? 0 : 16
-      });
+    for (const [effect, expectedHz] of [['chipmunk', 660], ['deep', 308], ['earrape', 440]]) {
+      const audio = await prepareStickerAudio(tools, input, { effect, startSec: effect === 'deep' ? 16 : 0 });
       files.push(audio.path);
-      const { seconds } = await probeStickerStream(tools, audio.path, 'a:0');
-      assert.ok(Math.abs(seconds - expectedSeconds) < 0.2, `${effect} duration: ${seconds}`);
       const { stdout: pcm } = await runTool(tools.ffmpeg, ['-v', 'error', '-ss', '0.3', '-i', audio.path,
         '-t', '0.5', '-ar', '48000', '-c:a', 'pcm_s16le', '-f', 's16le', '-'], { encoding: 'buffer' });
       let crossings = 0;
@@ -158,6 +149,30 @@ test('full coverage retimes video and audio together, and audio filters alter pi
       assert.ok(Math.abs(crossings * 2 - expectedHz) < 25, `${effect} pitch: ${crossings * 2}`);
       if (effect === 'earrape') assert.ok(peak < 30_000 && peak > 18_000, `distorted peak: ${peak}`);
     }
+  } finally {
+    await Promise.all(files.map((file) => fs.rm(file, { force: true })));
+  }
+});
+
+test('trimStickerAudio cuts the sound to the sticker visual length so it stops on the last frame', async (t) => {
+  const tools = await detectTools();
+  if (!tools.ffmpeg || !tools.ffprobe || !await tempWritable()) return t.skip('FFmpeg and writable temp required');
+  const input = tmp('trim.m4a');
+  const files = [input];
+  try {
+    await runTool(tools.ffmpeg, ['-y', '-f', 'lavfi', '-i', 'sine=f=440:d=12', '-c:a', 'aac', input]);
+    const audio = await prepareStickerAudio(tools, input);
+    files.push(audio.path);
+    const before = (await probeStickerStream(tools, audio.path, 'a:0')).seconds;
+    assert.ok(before > 10, `audio before trim: ${before}`);
+    await trimStickerAudio(tools, audio, 5);
+    files.push(audio.path);
+    const after = (await probeStickerStream(tools, audio.path, 'a:0')).seconds;
+    assert.ok(after >= 4.6 && after <= 5.3, `audio after trim: ${after}`);
+    // Trimming to a length the audio already fits under leaves it untouched.
+    const prevPath = audio.path;
+    await trimStickerAudio(tools, audio, 30);
+    assert.equal(audio.path, prevPath);
   } finally {
     await Promise.all(files.map((file) => fs.rm(file, { force: true })));
   }

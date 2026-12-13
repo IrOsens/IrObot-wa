@@ -83,9 +83,7 @@ test(',s reads an encrypted Important attachment for the owner and registered ad
     await run({ id: 'stranger', fromMe: false, remoteJid: stranger }, `,s ${url}`);
     await run({ id: 'group', fromMe: false, remoteJid: '1@g.us', participant: admin }, `,s ${url}`);
     await run({ id: 'external-dm', fromMe: true, remoteJid: stranger }, `,s ${url}`);
-    await run({ id: 'full', fromMe: false, remoteJid: stranger }, ',s --full');
     assert.deepEqual(sent.filter(({ sticker }) => sticker).map(({ jid }) => jid), [owner, '222@lid']);
-    assert.match(sent.findLast(({ jid }) => jid === stranger).text, /--full.*admin bot/);
   } finally {
     Object.assign(state, previous);
     await fs.rm(dir, { recursive: true, force: true });

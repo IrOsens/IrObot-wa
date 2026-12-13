@@ -30,17 +30,15 @@ function effectPitch(name, level) {
   return null;
 }
 
-export function parseStickerEffects(input, { allowFull = false } = {}) {
+export function parseStickerEffects(input) {
   const { flags, positional } = readCommandFlags(input, {
-    values: ['fx', 'speed', 'slow'], switches: ['full'], legacyEquals: ['fx', 'speed', 'slow']
+    values: ['fx', 'speed', 'slow'], legacyEquals: ['fx', 'speed', 'slow']
   });
-  if (flags.full && !allowFull) throw new UserInputError('Pakai -full saat membuat stiker dengan ,s.');
   return { settings: stickerEffectSettings(flags), rest: positional.map(({ raw }) => raw).join(' ') };
 }
 
 export function stickerEffectSettings(flags) {
   const settings = {};
-  if (flags.full) settings.full = true;
   if (flags.fx !== undefined) {
     const { name, level } = parseEffectLevel(flags.fx);
     if (!name || level > MAX_EFFECT_LEVEL) {
@@ -50,7 +48,6 @@ export function stickerEffectSettings(flags) {
   }
   const value = flags.speed ?? flags.slow;
   if (value !== undefined) {
-    if (flags.full) throw new UserInputError('-full menghitung kecepatan otomatis. Hapus -speed atau -slow.');
     const factor = Number(value);
     if ((flags.speed !== undefined && flags.slow !== undefined) ||
         !/^(?:\d+(?:\.\d+)?|\.\d+)$/.test(value) || factor < 1 || factor > 4) {
@@ -89,10 +86,4 @@ export async function probeStickerStream(tools, file, stream) {
   const { streams, format } = JSON.parse(stdout);
   if (!streams?.length) return null;
   return { seconds: [streams[0].duration, format?.duration].map(Number).find((value) => Number.isFinite(value) && value > 0) || null };
-}
-
-export function fullStickerSpeed(seconds) {
-  if (!Number.isFinite(seconds) || seconds <= 0) throw new UserInputError('Durasi media tidak terbaca untuk -full.');
-  // Leave room for the final WebP frame at the lowest encoder frame rate.
-  return seconds > STICKER_DURATION_SECONDS ? seconds / (STICKER_DURATION_SECONDS - 0.2) : 1;
 }

@@ -97,7 +97,7 @@ export async function applyStickerMetadata(input, {
   return image.save(null);
 }
 
-export async function makeSticker(media, { author, title, tools, quality = 100, animated, speed = 1, full = false, startSec = 0, endSec }) {
+export async function makeSticker(media, { author, title, tools, quality = 100, animated, speed = 1, startSec = 0, endSec }) {
   animated ??= await isAnimatedMedia(media);
   const metadata = { author, title };
   if (media.type === 'stickerMessage' && isWebpMedia(media) && quality === 100 && speed === 1 && !startSec && endSec === undefined) {
@@ -126,7 +126,7 @@ export async function makeSticker(media, { author, title, tools, quality = 100, 
       temp.push(rawSticker);
       if (animated) await renderAnimatedStickerWebp(media, rawSticker, tools, {
         ...preset, speed, startSec,
-        durationSeconds: Math.min(full || speed !== 1 || startSec || endSec !== undefined ? STICKER_DURATION_SECONDS : preset.durationSeconds,
+        durationSeconds: Math.min(speed !== 1 || startSec || endSec !== undefined ? STICKER_DURATION_SECONDS : preset.durationSeconds,
           endSec === undefined ? Infinity : (endSec - startSec) / speed)
       });
       else await renderStaticStickerWebp(media, rawSticker, preset);
@@ -142,7 +142,6 @@ export async function makeSticker(media, { author, title, tools, quality = 100, 
   }
 
   if (Number.isFinite(smallestOversize)) {
-    if (full) throw new UserInputError('Stiker durasi penuh masih terlalu besar untuk WhatsApp. Coba -q 50 atau sumber yang lebih kecil.');
     throw new Error(`Sticker hasil konversi masih terlalu besar (${formatStickerBytes(smallestOversize)}). Coba URL/media yang lebih pendek atau lebih kecil.`);
   }
   throw lastError || new Error('Sticker gagal dibuat.');
@@ -1364,14 +1363,13 @@ export function parseStickerArgs(input, options = {}) {
 export function parseStickerCommand(input, defaults) {
   const { flags, positional } = readCommandFlags(input, {
     values: ['author', 'title', 'q', 'fx', 'speed', 'slow', 'start', 'end'],
-    switches: ['audio', 'full'], aliases: { '-a': 'audio' }, legacyEquals: ['q', 'fx', 'speed', 'slow'],
+    switches: ['audio'], aliases: { '-a': 'audio' }, legacyEquals: ['q', 'fx', 'speed', 'slow'],
     strict: true
   });
   const urlToken = positional.find(({ value }) => /^https?:\/\//i.test(value));
   const legacy = urlToken && positional.find((token) =>
     token !== urlToken && !token.quoted && clipStartFromArgs(token.value).word);
   const range = parseMediaRange(flags, legacy ? clipStartFromArgs(legacy.value).startSec : undefined);
-  if (flags.full && range) throw new UserInputError('-full tidak bisa digabung dengan -start atau -end.');
   const text = positional.filter((token) => token !== urlToken && token !== legacy).map(({ value }) => value).join(' ');
   const settings = stickerEffectSettings(flags);
   return {

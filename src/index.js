@@ -74,7 +74,7 @@ import {
   saveBufferToTemp
 } from './media.js';
 import { animatedStickerSeconds, crushStickerBuffer, detectBlackBars, isAnimatedMedia, makeSmemeSticker, makeSticker, parseSmemeArgs, parseStickerCommand, parseQualityValue, reverseSticker, stickerBufferSeconds, stickerToAudioVideo, stickerToDownload } from './sticker.js';
-import { fullStickerSpeed, stickerEffectSettings, probeStickerStream, STICKER_DURATION_SECONDS } from './stickerEffects.js';
+import { stickerEffectSettings, probeStickerStream, STICKER_DURATION_SECONDS } from './stickerEffects.js';
 import {
   SoundStickerAudioCache, audioFromMedia, downloadStickerAudio, isAudioSourceMedia, prepareStickerAudio, sendSoundSticker, stickerAudioOf, trimStickerAudio
 } from './soundSticker.js';
@@ -673,7 +673,7 @@ const HELP_DETAILS = {
     'Efek audio: -fx chipmunk, -fx deep, -fx earrape, atau -fx off. Level 2–5 membuat efek lebih kuat, misalnya -fx deep4. Contoh: ,s -audio -fx chipmunk -q 80.',
     '-speed 2 mempercepat animasi dan audionya, -slow 2 memperlambat. Faktor 1–4.',
     'Potong media dengan -start 1:05 dan/atau -end 1:12. Keduanya posisi pada sumber.',
-    'Owner/admin bot: ,s -full -audio mempercepat sumber dari awal hingga akhir agar muat dalam 10 detik.',
+    'Stiker beraudio otomatis berhenti pas di frame terakhir animasinya (audio disinkronkan).',
     'Link media arsip Important tersedia untuk owner di chat sendiri dan admin bot lewat DM.'
   ],
   smeme: ['Format: ,smeme -up <teks atas> -bottom <teks bawah>', 'Bisa salah satu saja: ,smeme -up <teks> atau ,smeme -bottom <teks> (format lama up/down tetap jalan).', 'Kualitas: tambah -q 1-99 (atau angka di akhir) untuk menurunkan bitrate gambar dan audio; 99 bagus, 1 hancur.', 'Audio stiker beraudio tetap ikut.'],
@@ -1452,9 +1452,6 @@ async function handleSticker(message, command, context) {
   const { url, range, audio, options } = parseStickerCommand(command.rawArgs, {
     defaultAuthor: DEFAULT_STICKER_AUTHOR, defaultTitle: null
   });
-  if (options.full && !context.isOwner && !isStickerAdmin(message, context) && !context.canFullSticker) {
-    throw new UserInputError('-full (alias --full) hanya tersedia untuk owner atau admin bot.');
-  }
   const withAudio = audio || Boolean(options.effect);
   const archived = importantStickerLink(url);
   if (archived && !canUseArchivedSticker(message, context)) {
@@ -1474,7 +1471,7 @@ async function handleSticker(message, command, context) {
             await cleanupFiles([audio.path]);
           }
         }
-        return withStickerLinkAudio(url, { range, full: options.full, speed: options.speed }, (audioSource) =>
+        return withStickerLinkAudio(url, { range, speed: options.speed }, (audioSource) =>
           makeStickerFromSource(jid, media, options, { audioSource }));
       });
     }
@@ -1518,13 +1515,6 @@ async function handleSticker(message, command, context) {
           clip.crop = await detectBlackBars(state.tools, clip.path);
           await makeStickerFromSource(jid, clip, options, { withAudio, range: clipRange });
         };
-        if (options.full) {
-          return withSocialDownload(state.tools, url, { sticker: true }, async ({ files }) => {
-            const video = files.find((file) => file.kind === 'video');
-            if (!video) throw new UserInputError('Link ini tidak punya video untuk -full.');
-            await convert({ ...video, type: 'videoMessage' });
-          });
-        }
         return withSocialClip(state.tools, url, stickerSocialSection(range, options.speed), (clip) =>
           convert(clip, range ? { startSec: 0, endSec: range.endSec === undefined ? undefined : mediaRangeLength(range) } : null));
       });
@@ -1582,14 +1572,14 @@ async function makeStickerFromSource(jid, media, options, {
   let audio = null;
   try {
     const animated = await isAnimatedMedia(media);
-    let speed = options.speed ?? 1;
+    const speed = options.speed ?? 1;
     let audioInput = audioSource || (fromVideo ? { ...media, ...range } : null);
-    if (fromSticker && !audioInput && (options.full || range)) {
+    if (fromSticker && !audioInput && range) {
       downloadedAudio = await downloadStickerAudio(state.sock, media);
       if (!downloadedAudio) throw new UserInputError('Audio stiker tidak bisa diunduh.');
       audioInput = { ...downloadedAudio, ...range };
     }
-    const audioStream = audioInput && (tools.ffprobe || options.full)
+    const audioStream = audioInput && tools.ffprobe
       ? await probeStickerStream(tools, audioInput.path, 'a:0')
       : null;
     if (audioInput && tools.ffprobe && !audioStream) {
@@ -1598,18 +1588,6 @@ async function makeStickerFromSource(jid, media, options, {
     }
     if (audioInput) mediaRangeLength(audioInput, audioStream?.seconds);
     if (range && !animated && !audioInput) throw new UserInputError('-start dan -end memerlukan media bergerak atau audio.');
-    if (options.full) {
-      const visual = animated
-        ? await animatedStickerSeconds(media) ?? (await probeStickerStream(tools, media.path, 'v:0'))?.seconds
-        : 0;
-      if ((animated && !visual) || (audioInput && !audioStream?.seconds)) {
-        throw new UserInputError('Durasi media tidak terbaca untuk -full.');
-      }
-      if (!visual && !audioInput && !optionalAudio) {
-        throw new UserInputError('-full perlu media bergerak atau audio.');
-      }
-      if (visual || audioStream) speed = fullStickerSpeed(Math.max(visual || 0, audioStream?.seconds || 0));
-    }
     if (range && animated && range.startSec) {
       const seconds = await animatedStickerSeconds(media) ??
         (tools.ffprobe && (await probeStickerStream(tools, media.path, 'v:0'))?.seconds);
@@ -1639,7 +1617,7 @@ function isVideoSourceMedia(media) {
   return media?.type !== 'stickerMessage' && /^video\//i.test(media?.mimetype || '');
 }
 
-async function withStickerLinkAudio(url, { range, full = false, speed = 1 } = {}, use) {
+async function withStickerLinkAudio(url, { range, speed = 1 } = {}, use) {
   const useFull = (media) => use({ ...media, ...range });
   const instagram = instagramPostUrl(url);
   if (instagram) {
@@ -1651,9 +1629,6 @@ async function withStickerLinkAudio(url, { range, full = false, speed = 1 } = {}
     });
   }
   if (isSocialUrl(url)) {
-    if (full) {
-      return withSocialDownload(state.tools, url, { sticker: true, audioOnly: true }, ({ files }) => useFull(files[0]));
-    }
     return withSocialAudio(state.tools, url, stickerSocialSection(range, speed), (media) =>
       use({ ...media, startSec: 0, endSec: range?.endSec === undefined ? undefined : mediaRangeLength(range) }));
   }
@@ -5671,7 +5646,6 @@ async function runWorkerCommand(runtime, worker, message, command, { actorJid, v
   } else {
     await handleCommand(message, command, {
       actorJid, isOwner: false, isAdmin: false,
-      canFullSticker: (viaAdmin && message.key.fromMe) || Boolean(ownerState.commandAccess?.isAdmin(actorJid)),
       publicOpen: publicUser, workerPublic: publicUser
     });
   }
