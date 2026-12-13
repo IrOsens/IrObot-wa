@@ -200,6 +200,35 @@ export async function degradeStickerAudio(tools, audio, quality) {
   return degraded;
 }
 
+// Cuts already-prepared sticker audio down to the sticker's real visual length so the sound stops
+// on the last animated frame instead of playing past a frozen picture. No filters/effects re-applied
+// (they are already baked in), and the Opus stream is copied (not re-encoded) so any -q degradation
+// and the small size are preserved; the cut lands on a ~20ms packet boundary, close enough to sync.
+// Mutates the audio object in place (new file, old removed) and returns it. A no-op for a still
+// sticker (maxSeconds null) or when the audio already fits.
+export async function trimStickerAudio(tools, audio, maxSeconds) {
+  if (!audio?.path || !tools?.ffmpeg) return audio;
+  if (!(Number.isFinite(maxSeconds) && maxSeconds > 0)) return audio;
+  const current = await audioSeconds(tools, audio.path);
+  // audioSeconds rounds up to whole seconds; only trim when clearly longer than the visual.
+  if (current != null && current <= Math.ceil(maxSeconds)) return audio;
+  const output = makeTempPath('sticker-audio', '.ogg');
+  try {
+    await runTool(tools.ffmpeg, [
+      '-y', '-i', audio.path, '-t', maxSeconds.toFixed(3),
+      '-vn', '-map', '0:a:0', '-c:a', 'copy',
+      '-map_metadata', '-1', '-f', 'ogg', output
+    ], { timeout: 60_000 });
+    await cleanupFiles([audio.path]);
+    audio.path = output;
+    audio.seconds = await audioSeconds(tools, output);
+    return audio;
+  } catch (error) {
+    await cleanupFiles([output]);
+    throw error;
+  }
+}
+
 export async function prepareStickerAudio(tools, inputPath, { maxMs = AUDIO_MAX_MS, quality = 100, effect, speed = 1, startSec = 0, endSec } = {}) {
   if (!tools?.ffmpeg) throw new UserInputError('FFmpeg diperlukan untuk stiker beraudio.');
   if (!(await hasAudioStream(tools, inputPath)) && tools.ffprobe) throw new UserInputError('Media tidak memiliki audio.');

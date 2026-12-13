@@ -1206,6 +1206,21 @@ export async function animatedStickerSeconds(media) {
   return image.frames?.reduce((sum, frame) => sum + normalizeFrameDelay(frame.delay), 0) / 1000 || null;
 }
 
+// Total play time (seconds) of a finished animated sticker buffer, summing its real frame delays.
+// Returns null for a still sticker (no frames to time). Used to sync a sound sticker's audio to
+// the exact length the encoder produced, which the byte-budget fallbacks can make shorter than the cap.
+export async function stickerBufferSeconds(buffer) {
+  try {
+    const image = new webp.Image();
+    await image.load(buffer);
+    if (!image.hasAnim || !image.frames?.length) return null;
+    const ms = image.frames.reduce((sum, frame) => sum + normalizeFrameDelay(frame.delay), 0);
+    return ms > 0 ? ms / 1000 : null;
+  } catch {
+    return null;
+  }
+}
+
 export async function decodeStickerFrames(inputPath) {
   if (await isAnimatedWebpPath(inputPath)) {
     return decodeAnimatedWebpFrames(inputPath, { maxDurationMs: Number.MAX_SAFE_INTEGER });

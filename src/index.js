@@ -73,10 +73,10 @@ import {
   quotedMediaNode,
   saveBufferToTemp
 } from './media.js';
-import { animatedStickerSeconds, crushStickerBuffer, detectBlackBars, isAnimatedMedia, makeSmemeSticker, makeSticker, parseSmemeArgs, parseStickerCommand, parseQualityValue, reverseSticker, stickerToAudioVideo, stickerToDownload } from './sticker.js';
+import { animatedStickerSeconds, crushStickerBuffer, detectBlackBars, isAnimatedMedia, makeSmemeSticker, makeSticker, parseSmemeArgs, parseStickerCommand, parseQualityValue, reverseSticker, stickerBufferSeconds, stickerToAudioVideo, stickerToDownload } from './sticker.js';
 import { fullStickerSpeed, stickerEffectSettings, probeStickerStream, STICKER_DURATION_SECONDS } from './stickerEffects.js';
 import {
-  SoundStickerAudioCache, audioFromMedia, downloadStickerAudio, isAudioSourceMedia, prepareStickerAudio, sendSoundSticker, stickerAudioOf
+  SoundStickerAudioCache, audioFromMedia, downloadStickerAudio, isAudioSourceMedia, prepareStickerAudio, sendSoundSticker, stickerAudioOf, trimStickerAudio
 } from './soundSticker.js';
 import { QrSessions, downloadQrIcon, makeQrCode, parseQrArgs } from './qr.js';
 import { TaskRecorder, TaskScheduler, createTask, formatTaskList, formatWib, listTasks, parseTaskRecordingArgs, taskCommandArgs, updateTaskState } from './tasks.js';
@@ -488,6 +488,15 @@ async function sendBotMessage(jid, content, { plain = false, ...options } = {}) 
 // Sends a sticker; with audio it becomes a WhatsApp sound sticker. strict=false falls back to a silent sticker.
 async function sendStickerResult(jid, sticker, { isAnimated = false, audio = null, strict = false } = {}) {
   if (!audio?.path) return sendBotMessage(jid, { sticker, mimetype: 'image/webp', isAnimated: isAnimated || undefined });
+  // Sync the sound to the animation: trim the audio to the sticker's real frame length so it stops
+  // on the last frame instead of playing on past a frozen (or looping) picture. A still sticker has
+  // no frame length, so its audio plays in full.
+  if (isAnimated) {
+    const visualSeconds = await stickerBufferSeconds(sticker).catch(() => null);
+    if (visualSeconds) await trimStickerAudio(state.tools, audio, visualSeconds).catch(async (error) => {
+      await logger.warn('Sound sticker audio trim failed; sending untrimmed', { error: error?.message });
+    });
+  }
   const messageId = generateMessageIDV2(ownUserJid());
   rememberOwnOutput({ key: { id: messageId } });
   try {
