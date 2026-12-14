@@ -5,6 +5,15 @@ const el = (tag, className, text) => {
   if (text != null) node.textContent = text;
   return node;
 };
+// Line icon (24×24, stroked) from constant path markup.
+const icon = (paths) => {
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  svg.setAttribute('viewBox', '0 0 24 24');
+  svg.setAttribute('class', 'i');
+  svg.setAttribute('aria-hidden', 'true');
+  svg.innerHTML = paths;
+  return svg;
+};
 
 const state = {
   workers: [],
@@ -751,11 +760,13 @@ function renderMessage(message, { first, group }) {
   meta.append(document.createTextNode(fmtTime.format(new Date(message.ts))));
   if (showText) bubble.querySelector('.text').append(meta);
   else bubble.append(meta);
-  const replyButton = el('button', 'reply-btn', '↩');
+  const replyButton = el('button', 'reply-btn');
+  replyButton.append(icon('<path d="m9 17-5-5 5-5"/><path d="M20 18v-2a4 4 0 0 0-4-4H4"/>'));
   replyButton.type = 'button';
   replyButton.title = 'Balas';
   replyButton.setAttribute('aria-label', 'Balas pesan ini');
   replyButton.addEventListener('click', () => setReply(message));
+  row.replyTo = () => setReply(message);
   bubble.append(replyButton);
   row.append(bubble);
   const reactions = Object.entries(message.reactions || {});
@@ -1262,18 +1273,37 @@ function resetComposer() {
   composeStatus('');
 }
 
-function showComposeLog(lines, errors) {
+// Instruction media (the stimpa canvas) comes back here instead of going to the chat: download it,
+// edit it, then send the result with 📎 while the session is open.
+function showComposeLog(lines, errors, media = []) {
   const all = [...lines];
   for (const error of errors) if (!all.includes(error)) all.push(error);
   $('compose-log-body').textContent = all.join('\n\n');
-  $('compose-log').hidden = !all.length;
+  const box = $('compose-log-media');
+  box.textContent = '';
+  media.forEach((item, index) => {
+    const url = `data:${item.mimetype};base64,${item.data}`;
+    const figure = el('figure', 'compose-log-figure');
+    const img = el('img');
+    img.src = url;
+    img.alt = item.caption || 'Gambar dari bot';
+    const link = el('a', 'btn-plain', 'Unduh gambar');
+    link.href = url;
+    link.download = `irobot-${index + 1}.${(item.mimetype.split('/')[1] || 'png').replace('jpeg', 'jpg')}`;
+    figure.append(img, el('figcaption', '', 'Unduh, edit, lalu kirim hasilnya lewat 📎 di sini (tanpa crop).'), link);
+    box.append(figure);
+  });
+  $('compose-log').hidden = !all.length && !media.length;
   $('compose-log').classList.toggle('error', errors.length > 0);
 }
 
+// Measured only while visible: on a hidden chat view scrollHeight is 0, which used to pin the
+// box at its padding height (text cut off and covered by the status line below).
 function autoGrow() {
   const box = $('compose-text');
-  box.style.height = 'auto';
-  box.style.height = `${Math.min(box.scrollHeight, 160)}px`;
+  box.style.height = '';
+  if (!box.offsetParent || !box.value) return;
+  box.style.height = `${Math.min(box.scrollHeight + 2, 160)}px`;
 }
 
 async function sendCompose() {
@@ -1304,8 +1334,9 @@ async function sendCompose() {
     autoGrow();
     clearReply();
     clearFile();
-    showComposeLog(result.log || [], result.errors || []);
-    if (!result.ok) composeStatus(`❌ Gagal: ${(result.errors || [])[0] || 'command gagal'} — tidak ada yang terkirim.`, { error: true });
+    showComposeLog(result.log || [], result.errors || [], result.media || []);
+    if (!result.ok) composeStatus(`❌ Gagal: ${(result.errors || [])[0] || 'command gagal'}. Tidak ada yang terkirim.`, { error: true });
+    else if (result.session) composeStatus(result.sent?.length ? `✅ Diterima sesi ${result.session}, ${result.sent.length} hasil terkirim.` : `✅ Diterima sesi ${result.session}. Tidak dikirim ke chat.`);
     else if (result.command) composeStatus(result.sent?.length ? `✅ ${result.sent.length} hasil terkirim.` : '✅ Selesai (tidak ada hasil untuk dikirim).');
     else composeStatus('');
     refreshLiveMessages().catch(() => {});
@@ -1335,3 +1366,41 @@ $('compose-input-file').addEventListener('change', (event) => {
 $('compose-reply-cancel').addEventListener('click', clearReply);
 $('compose-file-cancel').addEventListener('click', clearFile);
 $('compose-log-close').addEventListener('click', () => { $('compose-log').hidden = true; });
+
+// Touch: swipe a message to the right to reply to it, like the WhatsApp app.
+(() => {
+  const pane = $('messages');
+  const THRESHOLD = 56;
+  let drag = null;
+  pane.addEventListener('touchstart', (event) => {
+    const row = event.target.closest('.msg');
+    drag = row?.replyTo && event.touches.length === 1
+      ? { row, x: event.touches[0].clientX, y: event.touches[0].clientY, dx: 0, active: false }
+      : null;
+  }, { passive: true });
+  pane.addEventListener('touchmove', (event) => {
+    if (!drag) return;
+    const dx = event.touches[0].clientX - drag.x;
+    const dy = event.touches[0].clientY - drag.y;
+    if (!drag.active) {
+      if (Math.abs(dy) > 10 && Math.abs(dy) > Math.abs(dx)) { drag = null; return; }
+      if (dx < 12) return;
+      drag.active = true;
+      drag.row.classList.add('swiping');
+    }
+    drag.dx = Math.max(0, Math.min(dx - 12, 80));
+    drag.row.style.transform = `translateX(${drag.dx}px)`;
+    drag.row.classList.toggle('swipe-ready', drag.dx >= THRESHOLD);
+  }, { passive: true });
+  const finish = () => {
+    if (!drag) return;
+    const { row, dx, active } = drag;
+    drag = null;
+    if (!active) return;
+    row.classList.remove('swiping', 'swipe-ready');
+    row.style.transform = '';
+    if (dx >= THRESHOLD) row.replyTo();
+  };
+  pane.addEventListener('touchend', finish);
+  pane.addEventListener('touchcancel', finish);
+})();

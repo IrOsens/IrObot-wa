@@ -4,150 +4,167 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="robots" content="noindex, nofollow">
-<meta name="theme-color" content="#008069">
-<title>IrOBot · AI</title>
+<meta name="theme-color" content="#008069" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#202c33" media="(prefers-color-scheme: dark)">
+<meta name="mobile-web-app-capable" content="yes">
+<title>IrOBot · Pengaturan AI</title>
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="icon" href="/icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
 <link rel="stylesheet" href="/style.css">
 </head>
-<body>
+<body class="page-body-bg">
 <section id="login" class="login" hidden>
   <form id="login-form" class="login-card" autocomplete="off">
+    <img class="login-logo" src="/icon.svg" alt="" width="64" height="64">
     <h1>Pengaturan AI</h1>
     <p>Masukkan key dari <code>,worker key</code> di WhatsApp.</p>
     <label for="login-key">Key</label>
     <input id="login-key" name="key" type="password" placeholder="XXXX-XXXX-XXXX-XXXX-XXXX-XXXX" spellcheck="false" autocapitalize="characters" required>
-    <button type="submit">Buka</button>
+    <button type="submit">Masuk</button>
     <p id="login-error" class="error" role="alert"></p>
   </form>
 </section>
 
-<main id="panel" class="ai-panel" hidden>
-  <header class="ai-head">
-    <h1>Pengaturan AI</h1>
-    <span class="status-links"><a class="ai-link" href="/">← Log chat</a> · <a class="ai-link" href="/status">Status</a></span>
+<div id="panel" class="page" hidden>
+  <header class="appbar">
+    <a href="/" class="icon-btn appbar-back" title="Kembali ke log chat" aria-label="Kembali ke log chat"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="m12 19-7-7 7-7"/><path d="M19 12H5"/></svg></a>
+    <div class="appbar-title"><h1>Pengaturan AI</h1></div>
+    <nav class="top-nav" aria-label="Navigasi">
+      <a href="/" class="nav-item"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M7.9 20A9 9 0 1 0 4 16.1L2 22Z"/></svg><span>Log chat</span></a>
+      <a href="/ai" class="nav-item" aria-current="page"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 8V4H8"/><rect x="4" y="8" width="16" height="12" rx="2"/><path d="M2 14h2M20 14h2M15 13v2M9 13v2"/></svg><span>AI</span></a>
+      <a href="/status" class="nav-item"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 3v16a2 2 0 0 0 2 2h16"/><path d="M18 17V9M13 17V5M8 17v-3"/></svg><span>Dashboard</span></a>
+    </nav>
   </header>
-  <p id="unavailable" class="error" hidden>Fitur AI belum diaktifkan di server (AI_CODEX_ENABLED belum di-set).</p>
+  <div class="page-wrap with-index">
+    <nav class="section-index" aria-label="Bagian halaman">
+      <a href="#afk">Balas otomatis</a><a href="#persona-sec">Persona</a><a href="#group">Grup</a><a href="#sleep">Jam tidur</a><a href="#schedule">Jadwal</a><a href="#ask">Tanya AI</a><a href="#config">Konfigurasi</a><a href="#saved-sec">Tersimpan</a><a href="#control">Kontrol</a>
+    </nav>
+    <main class="sections">
+      <p id="unavailable" class="notice bad" hidden>Balas otomatis belum bisa dipakai: <code>AI_CODEX_ENABLED</code> belum di-set di server.</p>
 
-  <section class="ai-card">
-    <h2>Status AFK</h2>
-    <label class="ai-switch"><input id="enabled" type="checkbox"> <span>Mode AI aktif (sakelar utama)</span></label>
-    <label class="ai-switch"><input id="dm-enabled" type="checkbox"> <span>Balas DM pribadi</span></label>
-    <label class="ai-switch"><input id="sticker-replies" type="checkbox"> <span>Sesekali balas pakai stiker lama di chat itu</span></label>
-    <p id="status-note" class="muted"></p>
-  </section>
+      <section id="afk" class="group">
+        <h2>Balas otomatis (AFK)</h2>
+        <p class="group-desc">Saat aktif, AI (Codex) membalas chat masuk atas namamu, meniru gaya chatmu per kontak.</p>
+        <div class="rows">
+          <label class="set-row row-main"><span class="row-text"><strong>Mode AI aktif</strong><small id="status-note"></small></span><input id="enabled" class="toggle" type="checkbox"></label>
+          <label class="set-row"><span class="row-text"><strong>Balas DM pribadi</strong><small>Chat pribadi ikut dibalas, bukan hanya grup yang diaktifkan.</small></span><input id="dm-enabled" class="toggle" type="checkbox"></label>
+          <label class="set-row"><span class="row-text"><strong>Sesekali balas pakai stiker</strong><small>Memakai stiker lama yang pernah dikirim di chat itu.</small></span><input id="sticker-replies" class="toggle" type="checkbox"></label>
+        </div>
+      </section>
 
-  <section class="ai-card">
-    <h2>Instruksi / Persona</h2>
-    <p class="muted">Panduan gaya &amp; aturan untuk AI. AI juga meniru gaya chatmu per-kontak dari riwayat.</p>
-    <textarea id="persona" rows="6" placeholder="Contoh: santai, pakai 'wkwk', jangan formal, balas singkat, jangan janji ketemuan..."></textarea>
-    <button id="save-persona" type="button">Simpan persona</button>
-  </section>
+      <section id="persona-sec" class="group">
+        <h2>Persona</h2>
+        <p class="group-desc">Gaya dan aturan untuk balas otomatis. Gaya chatmu per kontak tetap ditiru dari riwayat.</p>
+        <div class="rows pad">
+          <label class="sr-only" for="persona">Persona</label>
+          <textarea id="persona" class="field" rows="6" placeholder="Contoh: santai, pakai 'wkwk', jangan formal, balas singkat, jangan janji ketemuan"></textarea>
+          <div class="group-actions"><button id="save-persona" type="button" class="btn">Simpan persona</button></div>
+        </div>
+      </section>
 
-  <section class="ai-card">
-    <h2>Balasan di grup</h2>
-    <p class="muted">Aktifkan AI per-grup lewat toggle <strong>AI</strong> di sebelah toggle Log pada grup itu (di tab Saya), atau ketik <code>,ai group on</code> di grup. Grup aktif akan dibalas selama Mode AI nyala.</p>
-    <select id="group-mode" class="ai-select">
-      <option value="active">Balas saat di-tag ATAU tiap N pesan</option>
-      <option value="mention">Hanya saat di-tag (@mention)</option>
-    </select>
-    <div id="group-range" class="config-row" style="margin-top:12px">
-      <span class="config-label">Default interval (acak) antara</span>
-      <div class="config-edit">
-        <input id="group-min" type="number" min="1" max="100" step="1">
-        <span class="config-ro">s/d</span>
-        <input id="group-max" type="number" min="1" max="100" step="1">
-        <span class="config-ro">pesan</span>
-        <button id="save-group-range" type="button">Simpan</button>
-      </div>
-    </div>
-    <p class="muted">Tag (@mention) selalu diprioritaskan. Interval di sini jadi default; tiap grup bisa punya interval sendiri di tab Saya.</p>
-  </section>
+      <section id="group" class="group">
+        <h2>Balasan di grup</h2>
+        <p class="group-desc">Nyalakan AI per grup lewat sakelar <strong>AI</strong> di header chat grup (tab Saya), atau ketik <code>,ai group on</code> di grup itu.</p>
+        <div class="rows">
+          <div class="set-row"><label class="row-text" for="group-mode"><strong>Kapan membalas</strong><small>Tag (@mention) selalu dibalas lebih dulu.</small></label>
+            <select id="group-mode" class="field">
+              <option value="active">Saat di-tag atau tiap beberapa pesan</option>
+              <option value="mention">Hanya saat di-tag</option>
+            </select>
+          </div>
+          <div id="group-range" class="set-row">
+            <span class="row-text"><strong>Interval default</strong><small>Dipilih acak di rentang ini. Tiap grup bisa punya interval sendiri.</small></span>
+            <span class="row-control">
+              <input id="group-min" class="field num" type="number" min="1" max="100" step="1" aria-label="Minimal pesan">
+              <span class="unit">–</span>
+              <input id="group-max" class="field num" type="number" min="1" max="100" step="1" aria-label="Maksimal pesan">
+              <span class="unit">pesan</span>
+              <button id="save-group-range" type="button" class="btn ghost sm">Simpan</button>
+            </span>
+          </div>
+        </div>
+      </section>
 
-  <section class="ai-card">
-    <h2>Jam tidur</h2>
-    <p class="muted">Pada jam ini AI tetap menjawab, tapi terdengar ngantuk &amp; pamit tidur, dan menempelkan tanda otomatis di bawah pesan.</p>
-    <label class="ai-switch"><input id="sleep-enabled" type="checkbox"> <span>Aktifkan jam tidur</span></label>
-    <div class="config-row" style="margin-top:10px">
-      <span class="config-label">Dari</span>
-      <div class="config-edit">
-        <input id="sleep-start" type="time">
-        <span class="config-ro">sampai</span>
-        <input id="sleep-end" type="time">
-      </div>
-    </div>
-    <div class="config-row" style="margin-top:10px">
-      <span class="config-label">Tanda di bawah pesan</span>
-      <div class="config-edit">
-        <input id="sleep-note" type="text" maxlength="60" style="width:200px" placeholder="- pesan otomatis">
-      </div>
-    </div>
-    <button id="save-sleep" type="button" style="margin-top:10px">Simpan jam tidur</button>
-    <p id="sleep-now" class="muted"></p>
-  </section>
+      <section id="sleep" class="group">
+        <h2>Jam tidur</h2>
+        <p class="group-desc">Di jam ini AI tetap membalas, tapi terdengar ngantuk dan pamit tidur, lalu menambahkan tanda di bawah pesan.</p>
+        <div class="rows">
+          <label class="set-row"><span class="row-text"><strong>Pakai jam tidur</strong><small id="sleep-now"></small></span><input id="sleep-enabled" class="toggle" type="checkbox"></label>
+          <div class="set-row"><span class="row-text"><strong>Rentang jam</strong></span>
+            <span class="row-control"><input id="sleep-start" class="field" type="time" aria-label="Mulai"><span class="unit">sampai</span><input id="sleep-end" class="field" type="time" aria-label="Selesai"></span>
+          </div>
+          <div class="set-row"><label class="row-text" for="sleep-note"><strong>Tanda di bawah pesan</strong></label>
+            <input id="sleep-note" class="field" type="text" maxlength="60" placeholder="- pesan otomatis">
+          </div>
+          <div class="group-actions pad"><button id="save-sleep" type="button" class="btn">Simpan jam tidur</button></div>
+        </div>
+      </section>
 
-  <section class="ai-card">
-    <h2>Jadwal aktif otomatis</h2>
-    <p class="muted">Jika ada jadwal, mode AI mengikuti jadwal (sakelar manual diabaikan). Jam format 24. Rentang boleh melewati tengah malam (mis. 22:00–06:00).</p>
-    <div id="schedules" class="sched-list"></div>
-    <div class="ai-actions">
-      <button id="add-schedule" type="button">+ Tambah jadwal</button>
-      <button id="save-schedules" type="button">Simpan jadwal</button>
-    </div>
-  </section>
+      <section id="schedule" class="group">
+        <h2>Jadwal aktif otomatis</h2>
+        <p class="group-desc">Kalau ada jadwal, mode AI mengikuti jadwal dan sakelar manual diabaikan. Rentang boleh melewati tengah malam, mis. 22:00–06:00.</p>
+        <div class="rows pad">
+          <div id="schedules" class="sched-list"></div>
+          <div class="group-actions">
+            <button id="add-schedule" type="button" class="btn ghost">Tambah jadwal</button>
+            <button id="save-schedules" type="button" class="btn">Simpan jadwal</button>
+          </div>
+        </div>
+      </section>
 
-  <section class="ai-card">
-    <h2>Tanya AI (Ollama) — <code>,ai &lt;teks&gt;</code></h2>
-    <p class="muted">Model Ollama di PC utama. Tiap <code>,ai &lt;teks&gt;</code> (alias <code>,chat</code>) adalah pertanyaan baru. Persona di bawah ini khusus tanya-jawab dan digabung dengan persona AI di atas.</p>
-    <label class="ai-switch"><input id="chat-enabled" type="checkbox"> <span>Tanya <code>,ai</code> untuk publik aktif</span></label>
-    <div class="config-row" style="margin-top:10px">
-      <span class="config-label">Host (ip:port)</span>
-      <div class="config-edit"><input id="chat-host" type="text" style="width:240px" placeholder="http://100.116.176.90:11434"></div>
-    </div>
-    <div class="config-row" style="margin-top:10px">
-      <span class="config-label">Model</span>
-      <div class="config-edit"><input id="chat-model" type="text" style="width:240px" placeholder="huihui_ai/qwen3.5-abliterated:4B"></div>
-    </div>
-    <div class="config-row" style="margin-top:10px">
-      <span class="config-label">num_predict</span>
-      <div class="config-edit"><input id="chat-num" type="number" min="1" step="1" style="width:110px"></div>
-    </div>
-    <div class="config-row" style="margin-top:10px">
-      <span class="config-label">temperature</span>
-      <div class="config-edit"><input id="chat-temp" type="number" min="0" max="2" step="0.1" style="width:110px"></div>
-    </div>
-    <label class="ai-switch" style="margin-top:10px"><input id="chat-think" type="checkbox"> <span>Think (mode reasoning)</span></label>
-    <div class="config-row" style="margin-top:10px">
-      <span class="config-label">Opsi lain</span>
-      <div class="config-edit"><input id="chat-options" type="text" style="width:240px" placeholder="top_p=0.9;top_k=40"></div>
-    </div>
-    <p class="muted" style="margin-top:12px">Instruksi / Persona tanya-jawab — ini instruksi lengkap yang dikirim ke model. Edit bebas; kosongkan lalu simpan untuk kembali ke default.</p>
-    <textarea id="chat-instruction" rows="10" placeholder="Contoh: gaya santai, kocak, sarkas, pakai 'njir'/'wkwk', bebas ngumpat, jangan formal..."></textarea>
-    <div class="ai-actions">
-      <button id="save-chat" type="button">Simpan chat</button>
-      <button id="reset-chat" type="button" class="danger-btn">Reset ke default</button>
-    </div>
-  </section>
+      <section id="ask" class="group">
+        <h2>Tanya AI (Ollama)</h2>
+        <p class="group-desc">Model di PC utama yang menjawab <code>,ai &lt;teks&gt;</code> (alias <code>,chat</code>). Tiap pertanyaan berdiri sendiri.</p>
+        <div class="rows">
+          <label class="set-row"><span class="row-text"><strong>Terbuka untuk publik</strong><small>Orang lain di chat yang diizinkan (<code>,allow</code>) bisa bertanya.</small></span><input id="chat-enabled" class="toggle" type="checkbox"></label>
+          <label class="set-row"><span class="row-text"><strong>Mode reasoning (think)</strong><small>Jawaban lebih matang tapi lebih lambat.</small></span><input id="chat-think" class="toggle" type="checkbox"></label>
+          <div class="fields-grid pad">
+            <label class="full">Host <input id="chat-host" class="field" type="text" placeholder="http://100.116.176.90:11434" spellcheck="false"></label>
+            <label class="full">Model <input id="chat-model" class="field" type="text" placeholder="huihui_ai/qwen3.5-abliterated:4B" spellcheck="false"></label>
+            <label>Panjang jawaban maks. <small>num_predict</small><input id="chat-num" class="field" type="number" min="1" step="1"></label>
+            <label>Kreativitas <small>temperature, 0–2</small><input id="chat-temp" class="field" type="number" min="0" max="2" step="0.1"></label>
+            <label class="full">Opsi lain <small>format kunci=nilai; dipisah titik koma</small><input id="chat-options" class="field" type="text" placeholder="top_p=0.9;top_k=40" spellcheck="false"></label>
+            <label class="full">Instruksi tanya-jawab <small>Dikirim utuh ke model dan digabung dengan persona di atas. Kosongkan lalu simpan untuk kembali ke default.</small>
+              <textarea id="chat-instruction" class="field" rows="8" placeholder="Contoh: gaya santai, kocak, pakai 'njir'/'wkwk', jangan formal"></textarea></label>
+          </div>
+          <div class="group-actions pad">
+            <button id="reset-chat" type="button" class="btn danger-ghost">Pakai default</button>
+            <button id="save-chat" type="button" class="btn">Simpan tanya AI</button>
+          </div>
+        </div>
+      </section>
 
-  <section class="ai-card">
-    <h2>Konfigurasi bot</h2>
-    <p class="muted">Nilai sederhana bisa diubah di sini. Tujuan grup/penyimpanan diatur lewat <code>,setup</code> di WhatsApp.</p>
-    <div id="config-list" class="config-list"></div>
-  </section>
+      <section id="config" class="group">
+        <h2>Konfigurasi bot</h2>
+        <p class="group-desc">Nilai sederhana bisa diubah di sini. Tujuan grup dan penyimpanan diatur lewat <code>,setup</code> di WhatsApp.</p>
+        <div id="config-list" class="rows"></div>
+      </section>
 
-  <section class="ai-card">
-    <h2>Media tersimpan (<code>,save</code>)</h2>
-    <p class="muted">"Kirim ke saya" mengirim isinya ke DM akun utama.</p>
-    <div id="saved-list" class="config-list"></div>
-  </section>
+      <section id="saved-sec" class="group">
+        <h2>Media tersimpan</h2>
+        <p class="group-desc">Simpanan dari <code>,save</code>. Kirim ke saya mengirim isinya ke DM akun utama.</p>
+        <div id="saved-list" class="rows"></div>
+      </section>
 
-  <section class="ai-card">
-    <h2>Kontrol</h2>
-    <button id="restart-bot" type="button" class="danger-btn">Restart bot</button>
-    <p class="muted">Bot keluar dengan aman lalu dinyalakan ulang oleh supervisor (beberapa detik).</p>
-  </section>
+      <section id="control" class="group">
+        <h2>Kontrol</h2>
+        <div class="rows">
+          <div class="set-row"><span class="row-text"><strong>Restart bot</strong><small>Bot menyimpan data, keluar, lalu dinyalakan ulang oleh systemd dalam beberapa detik.</small></span>
+            <button id="restart-bot" type="button" class="btn danger">Restart</button></div>
+        </div>
+      </section>
+    </main>
+  </div>
+  <nav class="bottom-nav" aria-label="Navigasi">
+    <a href="/" class="nav-item"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M7.9 20A9 9 0 1 0 4 16.1L2 22Z"/></svg><span>Log chat</span></a>
+      <a href="/ai" class="nav-item" aria-current="page"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 8V4H8"/><rect x="4" y="8" width="16" height="12" rx="2"/><path d="M2 14h2M20 14h2M15 13v2M9 13v2"/></svg><span>AI</span></a>
+      <a href="/status" class="nav-item"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 3v16a2 2 0 0 0 2 2h16"/><path d="M18 17V9M13 17V5M8 17v-3"/></svg><span>Dashboard</span></a>
+  </nav>
+  <p id="saved" class="toast" role="status" hidden></p>
+</div>
 
-  <p id="saved" class="ai-toast" role="status" hidden></p>
-</main>
-
+<script src="/pwa.js"></script>
 <script src="/ai.js"></script>
 </body>
 </html>

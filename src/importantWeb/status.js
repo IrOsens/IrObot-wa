@@ -3,6 +3,7 @@ const HEADERS = { 'x-requested-with': 'iw', 'content-type': 'application/json' }
 const REFRESH_MS = 10_000;
 const $ = (id) => document.getElementById(id);
 const fmtTime = new Intl.DateTimeFormat('id-ID', { dateStyle: 'medium', timeStyle: 'short', timeZone: 'Asia/Jakarta' });
+const fmtClock = new Intl.DateTimeFormat('id-ID', { timeStyle: 'medium', timeZone: 'Asia/Jakarta' });
 let current = null;
 let timer = null;
 
@@ -45,125 +46,162 @@ function fmtWhen(ts) {
   return ts ? fmtTime.format(new Date(ts)) : 'belum ada';
 }
 
+const el = (tag, className, text) => {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text != null) node.textContent = text;
+  return node;
+};
+const ICONS = {
+  ok: '<path d="M20 6 9 17l-5-5"/>',
+  warn: '<path d="M12 9v4M12 17h.01"/><path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0Z"/>',
+  bad: '<circle cx="12" cy="12" r="10"/><path d="m15 9-6 6M9 9l6 6"/>'
+};
+function icon(paths) {
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  svg.setAttribute('viewBox', '0 0 24 24');
+  svg.setAttribute('class', 'i');
+  svg.setAttribute('aria-hidden', 'true');
+  svg.innerHTML = paths;
+  return svg;
+}
+
 function kv(id, rows) {
   const box = $(id);
   box.textContent = '';
   for (const [label, value, tone] of rows) {
-    const dt = document.createElement('dt');
-    dt.textContent = label;
-    const dd = document.createElement('dd');
-    dd.textContent = value;
-    if (tone) dd.className = tone;
-    box.append(dt, dd);
+    const row = el('div', 'kv-row');
+    const dd = el('dd', tone ? `tone-${tone}` : '', value);
+    row.append(el('dt', '', label), dd);
+    box.append(row);
   }
+}
+
+function meter(label, detail, percent, sub) {
+  const row = el('div', 'meter');
+  const head = el('div', 'meter-head');
+  head.append(el('strong', '', label), el('span', '', detail));
+  const track = el('div', 'meter-track');
+  track.setAttribute('role', 'meter');
+  track.setAttribute('aria-label', label);
+  track.setAttribute('aria-valuemin', '0');
+  track.setAttribute('aria-valuemax', '100');
+  track.setAttribute('aria-valuenow', String(percent));
+  const fill = el('span', percent >= 90 ? 'bad' : percent >= 80 ? 'warn' : '');
+  fill.style.width = `${Math.max(2, percent)}%`;
+  track.append(fill);
+  row.append(head, track);
+  if (sub) row.append(el('small', '', sub));
+  return row;
+}
+
+const HOUR = 3_600_000;
+
+// What needs attention, worst first. The band at the top says it in one sentence.
+function findIssues(data) {
+  const issues = [];
+  if (!data.bot.enabled) issues.push(['warn', 'Bot sedang di-pause. Command dan otomatisasi berhenti.']);
+  for (const account of data.accounts) {
+    if (!account.connected) issues.push([account.id === 'me' ? 'bad' : 'warn', `${account.name} tidak terhubung ke WhatsApp.`]);
+  }
+  for (const disk of data.disks) {
+    if (disk.missing) { issues.push(['warn', `Disk ${disk.label} tidak terbaca.`]); continue; }
+    const percent = Math.round((disk.used / disk.size) * 100);
+    if (percent >= 90) issues.push(['bad', `Disk ${disk.label} ${percent}% penuh, sisa ${bytes(disk.free)}.`]);
+    else if (percent >= 80) issues.push(['warn', `Disk ${disk.label} ${percent}% penuh.`]);
+  }
+  const auth = data.backups.auth;
+  if (!auth?.last) issues.push(['warn', 'Belum ada backup sesi WhatsApp. Tekan Backup sesi sekarang.']);
+  else if (data.now - auth.last.at > 36 * HOUR) issues.push(['warn', `Backup sesi terakhir ${fmtWhen(auth.last.at)}, lebih dari sehari lalu.`]);
+  if (data.ai.ollamaHost && !data.ai.ollamaUp) issues.push(['warn', 'Ollama di PC utama tidak terjangkau, jadi ,ai tidak bisa menjawab.']);
+  const errors = data.errors.recent.filter((item) => item.level === 'error' && data.now - Date.parse(item.time) < HOUR).length;
+  if (errors) issues.push(['warn', `${errors} error di log dalam satu jam terakhir. Lihat daftar di bawah.`]);
+  const rank = { bad: 0, warn: 1 };
+  return issues.sort((a, b) => rank[a[0]] - rank[b[0]]);
+}
+
+function renderVerdict(data) {
+  const issues = findIssues(data);
+  const tone = issues.some(([level]) => level === 'bad') ? 'bad' : issues.length ? 'warn' : 'ok';
+  $('verdict').className = `verdict tone-${tone}`;
+  $('verdict-icon').replaceChildren(icon(ICONS[tone]));
+  $('verdict-title').textContent = issues.length ? `${issues.length} hal perlu dicek` : 'Semua berjalan normal';
+  const online = data.accounts.filter((account) => account.connected).length;
+  $('verdict-sub').textContent = `${data.bot.enabled ? 'Bot aktif' : 'Bot di-pause'} ${duration(data.bot.uptime)}, ${online} dari ${data.accounts.length} akun terhubung.`;
+  $('verdict-issues').replaceChildren(...issues.map(([level, text]) => el('li', level, text)));
 }
 
 function render(data) {
   current = data;
-  $('updated').textContent = `Diperbarui ${fmtTime.format(new Date(data.now))} · otomatis tiap 10 detik`;
+  $('updated').textContent = `Diperbarui ${fmtClock.format(new Date(data.now))}`;
+  renderVerdict(data);
+
+  $('accounts').replaceChildren(...data.accounts.map((account) => {
+    const li = el('li', `account ${account.connected ? 'online' : 'offline'}`);
+    const initials = (account.name || '?').split(/\s+/).map((word) => word[0]).join('').slice(0, 2).toUpperCase();
+    const text = el('span', 'row-text');
+    text.append(el('strong', '', account.name), el('small', '', [account.phone ? `+${account.phone}` : '', account.id === 'me' ? 'akun utama' : `worker ${account.id}, ${account.service || 'tanpa layanan'}`].filter(Boolean).join(', ')));
+    li.append(el('span', 'avatar-sm', initials), text, el('span', `pill ${account.connected ? 'ok' : 'bad'}`, account.connected ? 'Online' : 'Offline'));
+    return li;
+  }));
+
   kv('bot', [
     ['Status', data.bot.enabled ? 'Aktif' : 'Di-pause', data.bot.enabled ? 'ok' : 'warn'],
-    ['Uptime', duration(data.bot.uptime)],
-    ['Node', data.bot.node],
+    ['Berjalan', duration(data.bot.uptime)],
+    ['Node.js', data.bot.node],
     ['PID', String(data.bot.pid)]
   ]);
-  $('toggle-bot').textContent = data.bot.enabled ? 'Pause bot' : 'Resume bot';
+  $('toggle-bot').textContent = data.bot.enabled ? 'Pause bot' : 'Lanjutkan bot';
 
   const usedMem = data.system.totalMem - data.system.freeMem;
-  kv('system', [
-    ['Memori bot', `${bytes(data.system.rss)} (heap ${bytes(data.system.heap)})`],
-    ['RAM server', `${bytes(usedMem)} / ${bytes(data.system.totalMem)}`],
-    ['Load', `${data.system.load.map((n) => n.toFixed(2)).join(' · ')} (${data.system.cpus} CPU)`],
-    ['Uptime server', duration(data.system.hostUptime)]
-  ]);
+  const load = data.system.load[0] / Math.max(1, data.system.cpus);
+  $('system').replaceChildren(
+    meter('RAM server', `${bytes(usedMem)} dari ${bytes(data.system.totalMem)}`, Math.round((usedMem / data.system.totalMem) * 100), `Bot memakai ${bytes(data.system.rss)}`),
+    meter('Beban CPU', `${Math.round(load * 100)}%`, Math.min(100, Math.round(load * 100)), `Rata-rata 1, 5, 15 menit: ${data.system.load.map((n) => n.toFixed(2)).join(', ')} di ${data.system.cpus} CPU`),
+    (() => { const row = el('dl', 'kv'); const inner = el('div', 'kv-row'); inner.append(el('dt', '', 'Server menyala'), el('dd', '', duration(data.system.hostUptime))); row.append(inner); return row; })()
+  );
 
-  const disks = $('disks');
-  disks.textContent = '';
-  for (const disk of data.disks) {
-    const row = document.createElement('div');
-    row.className = 'disk';
-    const head = document.createElement('div');
-    head.className = 'disk-head';
-    const name = document.createElement('strong');
-    name.textContent = disk.label;
-    const info = document.createElement('span');
-    info.textContent = disk.missing ? 'tidak terbaca' : `${bytes(disk.used)} / ${bytes(disk.size)} · sisa ${bytes(disk.free)}`;
-    head.append(name, info);
-    const bar = document.createElement('div');
-    bar.className = 'bar';
-    const fill = document.createElement('span');
-    const percent = disk.missing ? 0 : Math.round((disk.used / disk.size) * 100);
-    fill.style.width = `${percent}%`;
-    if (percent >= 90) fill.className = 'danger';
-    else if (percent >= 75) fill.className = 'warn';
-    bar.append(fill);
-    const where = document.createElement('small');
-    where.className = 'muted';
-    where.textContent = disk.path;
-    row.append(head, bar, where);
-    disks.append(row);
-  }
+  $('disks').replaceChildren(...data.disks.map((disk) => {
+    if (disk.missing) return meter(disk.label, 'tidak terbaca', 0, disk.path);
+    return meter(disk.label, `sisa ${bytes(disk.free)} dari ${bytes(disk.size)}`, Math.round((disk.used / disk.size) * 100), disk.path);
+  }));
 
   const auth = data.backups.auth;
   kv('backups', [
-    ['Data terakhir', data.backups.data ? `${fmtWhen(data.backups.data.at)} (${data.backups.data.files.length} file)` : 'belum sejak bot nyala'],
-    ['Auth terakhir', auth?.last ? `${fmtWhen(auth.last.at)} · ${bytes(auth.last.size)}` : 'belum ada', auth?.last ? '' : 'warn'],
-    ['Salinan auth', auth ? `${auth.count} di ${auth.dir || '(folder belum diset)'}` : '-']
+    ['Backup data', data.backups.data ? `${fmtWhen(data.backups.data.at)}, ${data.backups.data.files.length} file` : 'belum sejak bot menyala'],
+    ['Backup sesi', auth?.last ? `${fmtWhen(auth.last.at)}, ${bytes(auth.last.size)}` : 'belum ada', auth?.last ? '' : 'warn'],
+    ['Salinan sesi', auth ? `${auth.count} arsip` : '-'],
+    ['Folder', auth?.dir || 'belum diset']
   ]);
 
   kv('ai', [
-    ['AFK (Codex)', data.ai.afk === null ? 'tidak tersedia' : data.ai.afk ? 'AKTIF' : 'nonaktif', data.ai.afk ? 'ok' : ''],
-    ['Ollama', data.ai.ollamaUp ? 'terhubung' : 'tidak terjangkau', data.ai.ollamaUp ? 'ok' : 'warn'],
+    ['Balas otomatis', data.ai.afk === null ? 'tidak tersedia' : data.ai.afk ? 'Aktif' : 'Mati', data.ai.afk ? 'ok' : ''],
+    ['Ollama', data.ai.ollamaUp ? 'Terhubung' : 'Tidak terjangkau', data.ai.ollamaUp ? 'ok' : 'warn'],
     ['Model', data.ai.ollamaModel || '-'],
     ['Host', data.ai.ollamaHost || '-']
   ]);
 
-  const tools = $('tools');
-  tools.textContent = '';
-  for (const [name, ok] of Object.entries(data.tools)) {
-    const chip = document.createElement('span');
-    chip.className = `chip ${ok ? 'ok' : 'off'}`;
-    chip.textContent = `${ok ? '✓' : '✗'} ${name}`;
-    tools.append(chip);
-  }
+  $('tools').replaceChildren(...Object.entries(data.tools).map(([name, ok]) => {
+    const chip = el('li', `chip ${ok ? 'ok' : 'off'}`);
+    chip.append(icon(ok ? ICONS.ok : '<path d="M18 6 6 18M6 6l12 12"/>'), document.createTextNode(name));
+    chip.title = ok ? `${name} terpasang` : `${name} tidak ditemukan`;
+    return chip;
+  }));
 
-  const accounts = $('accounts');
-  accounts.textContent = '';
-  for (const account of data.accounts) {
-    const card = document.createElement('div');
-    card.className = `account ${account.connected ? 'online' : 'offline'}`;
-    const title = document.createElement('strong');
-    title.textContent = account.name;
-    const phone = document.createElement('span');
-    phone.textContent = account.phone ? `+${account.phone}` : '-';
-    const meta = document.createElement('small');
-    meta.textContent = [account.connected ? '● online' : '○ offline', account.service, account.status].filter(Boolean).join(' · ');
-    card.append(title, phone, meta);
-    accounts.append(card);
-  }
-
-  $('error-count').textContent = data.errors.pending ? `(${data.errors.pending} belum terkirim ke grup error)` : '';
+  $('error-count').textContent = data.errors.pending ? `${data.errors.pending} belum terkirim ke grup error` : '';
   const list = $('errors');
-  list.textContent = '';
   if (!data.errors.recent.length) {
-    const empty = document.createElement('li');
-    empty.className = 'muted';
-    empty.textContent = 'Tidak ada error/peringatan di log hari ini.';
-    list.append(empty);
+    list.replaceChildren(el('li', 'empty-note', 'Tidak ada error atau peringatan di log hari ini.'));
+    return;
   }
-  for (const item of data.errors.recent) {
-    const li = document.createElement('li');
-    li.className = item.level;
-    const head = document.createElement('div');
-    head.textContent = `${fmtWhen(item.time)} · ${item.level.toUpperCase()} · ${item.message}`;
-    li.append(head);
-    if (item.detail) {
-      const detail = document.createElement('small');
-      detail.textContent = item.detail;
-      li.append(detail);
-    }
-    list.append(li);
-  }
+  list.replaceChildren(...data.errors.recent.map((item) => {
+    const li = el('li', `problem level-${item.level}`);
+    const head = el('div', 'problem-head');
+    head.append(el('span', `pill ${item.level === 'error' ? 'bad' : 'warn'}`, item.level === 'error' ? 'Error' : 'Peringatan'), el('time', '', fmtWhen(item.time)));
+    li.append(head, el('p', '', item.message));
+    if (item.detail) li.append(el('small', '', item.detail));
+    return li;
+  }));
 }
 
 async function load() {
@@ -174,6 +212,11 @@ async function load() {
   } catch (error) {
     if (error.message === 'unauth') return;
     $('updated').textContent = `Gagal memuat: ${error.message}`;
+    if (!current) {
+      $('verdict').className = 'verdict tone-bad';
+      $('verdict-title').textContent = 'Server bot tidak menjawab';
+      $('verdict-sub').textContent = 'Coba lagi beberapa detik lagi. Kalau tetap gagal, cek service irobot-wa di server.';
+    }
     showPanel();
   }
   timer = setTimeout(load, REFRESH_MS);
@@ -194,9 +237,10 @@ async function action(name, button) {
 
 $('toggle-bot').addEventListener('click', (event) => {
   const pausing = current?.bot.enabled;
-  if (pausing && !window.confirm('Pause bot? Command dan otomatisasi berhenti sampai di-resume.')) return;
+  if (pausing && !window.confirm('Pause bot? Command dan otomatisasi berhenti sampai dilanjutkan.')) return;
   action(pausing ? 'pause' : 'resume', event.currentTarget);
 });
+$('refresh').addEventListener('click', () => load());
 $('backup-auth').addEventListener('click', (event) => action('backup-auth', event.currentTarget));
 $('restart-bot').addEventListener('click', async (event) => {
   const button = event.currentTarget;

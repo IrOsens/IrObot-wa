@@ -569,3 +569,62 @@ test('Web UI compose and status routes pass payloads through and require login',
     await web.stop();
   }
 });
+
+test('Web UI is installable: manifest, icons and service worker are served without login', async () => {
+  const { store } = await makeStore();
+  const dir = await tempDir();
+  const auth = await new ImportantAuth(path.join(dir, 'auth.json')).load();
+  const key = await auth.createKey();
+  const web = new ImportantWeb({
+    auth, store, port: 0, host: '127.0.0.1',
+    workers: { isImportant: () => true, list: async () => [], avatar: async () => null, retention: () => false, setRetention: async () => {} }
+  });
+  await web.start();
+  const { port } = web.server.address();
+  const base = `http://127.0.0.1:${port}`;
+  try {
+    const manifestRes = await fetch(`${base}/manifest.webmanifest`);
+    assert.equal(manifestRes.status, 200);
+    assert.match(manifestRes.headers.get('content-type'), /manifest\+json/);
+    const manifest = await manifestRes.json();
+    assert.equal(manifest.display, 'standalone');
+    assert.equal(manifest.start_url, '/');
+    for (const iconEntry of manifest.icons) {
+      const res = await fetch(base + iconEntry.src);
+      assert.equal(res.status, 200, iconEntry.src);
+      assert.equal(res.headers.get('content-type'), iconEntry.type);
+    }
+    assert.ok(manifest.icons.some((item) => item.purpose === 'maskable' && item.sizes === '512x512'));
+    const sw = await fetch(`${base}/sw.js`);
+    assert.equal(sw.status, 200);
+    assert.match(sw.headers.get('content-type'), /javascript/);
+    assert.match(await sw.text(), /startsWith\('\/api\/'\)/, 'the service worker must leave /api/ alone');
+    for (const page of ['/', '/ai', '/status']) {
+      const html = await (await fetch(base + page)).text();
+      assert.match(html, /rel="manifest"/, page);
+      assert.doesNotMatch(html, /\sstyle="/, `${page}: inline style attributes are blocked by the CSP`);
+    }
+
+    // Behind an HTTPS proxy (tailscale serve) the browser sends an https Origin for the same host.
+    const login = await fetch(`${base}/api/login`, {
+      method: 'POST',
+      headers: { 'X-Requested-With': 'iw', 'Content-Type': 'application/json', Origin: `https://127.0.0.1:${port}` },
+      body: JSON.stringify({ key })
+    });
+    assert.equal(login.status, 200);
+    const foreign = await fetch(`${base}/api/login`, {
+      method: 'POST',
+      headers: { 'X-Requested-With': 'iw', 'Content-Type': 'application/json', Origin: 'https://evil.example' },
+      body: JSON.stringify({ key })
+    });
+    assert.equal(foreign.status, 403);
+    const proxied = await fetch(`${base}/api/login`, {
+      method: 'POST',
+      headers: { 'X-Requested-With': 'iw', 'Content-Type': 'application/json', Origin: 'https://minipc.example.ts.net', 'X-Forwarded-Host': 'minipc.example.ts.net' },
+      body: JSON.stringify({ key })
+    });
+    assert.equal(proxied.status, 200);
+  } finally {
+    await web.stop();
+  }
+});

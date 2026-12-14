@@ -17,7 +17,15 @@ const STATIC_FILES = {
   '/ai.js': ['ai.js', 'text/javascript; charset=utf-8'],
   '/status': ['status.html', 'text/html; charset=utf-8'],
   '/status.html': ['status.html', 'text/html; charset=utf-8'],
-  '/status.js': ['status.js', 'text/javascript; charset=utf-8']
+  '/status.js': ['status.js', 'text/javascript; charset=utf-8'],
+  '/pwa.js': ['pwa.js', 'text/javascript; charset=utf-8'],
+  '/sw.js': ['sw.js', 'text/javascript; charset=utf-8'],
+  '/manifest.webmanifest': ['manifest.webmanifest', 'application/manifest+json; charset=utf-8'],
+  '/icon.svg': ['icon.svg', 'image/svg+xml'],
+  '/icon-192.png': ['icon-192.png', 'image/png'],
+  '/icon-512.png': ['icon-512.png', 'image/png'],
+  '/icon-maskable.png': ['icon-maskable.png', 'image/png'],
+  '/apple-touch-icon.png': ['apple-touch-icon.png', 'image/png']
 };
 const COOKIE = 'iw_session';
 const SECURITY_HEADERS = {
@@ -293,13 +301,16 @@ export class ImportantWeb {
       send(res, 200, this.static.get(file), { 'Content-Type': type });
       return;
     }
-    if (pathname === '/favicon.ico') { res.writeHead(204, SECURITY_HEADERS); res.end(); return; }
+    if (pathname === '/favicon.ico') { send(res, 200, this.static.get('icon-192.png'), { 'Content-Type': 'image/png' }); return; }
     if (!pathname.startsWith('/api/')) { json(res, 404, { error: 'Not found' }); return; }
 
     // Writes must come from this page (blocks cross-site form posts on top of SameSite).
     if (req.method !== 'GET') {
       const origin = req.headers.origin;
-      if (origin && origin !== `http://${req.headers.host}`) { json(res, 403, { error: 'Origin ditolak' }); return; }
+      // https and the forwarded host too: the page may come through an HTTPS proxy (tailscale serve)
+      // for the home-screen app. Cross-site requests are still stopped by the custom header below.
+      const hosts = [req.headers.host, req.headers['x-forwarded-host']].filter(Boolean);
+      if (origin && !hosts.some((host) => origin === `http://${host}` || origin === `https://${host}`)) { json(res, 403, { error: 'Origin ditolak' }); return; }
       if (req.headers['x-requested-with'] !== 'iw') { json(res, 403, { error: 'Header tidak valid' }); return; }
     }
 

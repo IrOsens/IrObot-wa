@@ -4,79 +4,110 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="robots" content="noindex, nofollow">
-<meta name="theme-color" content="#008069">
-<title>IrOBot · Status</title>
+<meta name="theme-color" content="#008069" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#202c33" media="(prefers-color-scheme: dark)">
+<meta name="mobile-web-app-capable" content="yes">
+<title>IrOBot · Dashboard</title>
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="icon" href="/icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
 <link rel="stylesheet" href="/style.css">
 </head>
-<body>
+<body class="page-body-bg">
 <section id="login" class="login" hidden>
   <form id="login-form" class="login-card" autocomplete="off">
-    <h1>Status bot</h1>
+    <img class="login-logo" src="/icon.svg" alt="" width="64" height="64">
+    <h1>Dashboard</h1>
     <p>Masukkan key dari <code>,worker key</code> di WhatsApp.</p>
     <label for="login-key">Key</label>
     <input id="login-key" name="key" type="password" placeholder="XXXX-XXXX-XXXX-XXXX-XXXX-XXXX" spellcheck="false" autocapitalize="characters" required>
-    <button type="submit">Buka</button>
+    <button type="submit">Masuk</button>
     <p id="login-error" class="error" role="alert"></p>
   </form>
 </section>
 
-<main id="panel" class="ai-panel status-panel" hidden>
-  <header class="ai-head">
-    <h1>Status bot</h1>
-    <span class="status-links"><a class="ai-link" href="/">← Log chat</a> · <a class="ai-link" href="/ai">AI</a></span>
+<div id="panel" class="page" hidden>
+  <header class="appbar">
+    <a href="/" class="icon-btn appbar-back" title="Kembali ke log chat" aria-label="Kembali ke log chat"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="m12 19-7-7 7-7"/><path d="M19 12H5"/></svg></a>
+    <div class="appbar-title"><h1>Dashboard</h1><p id="updated" class="appbar-sub" role="status"></p></div>
+    <nav class="top-nav" aria-label="Navigasi">
+      <a href="/" class="nav-item"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M7.9 20A9 9 0 1 0 4 16.1L2 22Z"/></svg><span>Log chat</span></a>
+      <a href="/ai" class="nav-item"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 8V4H8"/><rect x="4" y="8" width="16" height="12" rx="2"/><path d="M2 14h2M20 14h2M15 13v2M9 13v2"/></svg><span>AI</span></a>
+      <a href="/status" class="nav-item" aria-current="page"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 3v16a2 2 0 0 0 2 2h16"/><path d="M18 17V9M13 17V5M8 17v-3"/></svg><span>Dashboard</span></a>
+    </nav>
+    <button id="refresh" type="button" class="icon-btn appbar-refresh" title="Muat ulang" aria-label="Muat ulang"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12a9 9 0 0 1 15.7-6L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-15.7 6L3 16"/><path d="M8 16H3v5"/></svg></button>
   </header>
-  <p id="updated" class="muted" role="status"></p>
-
-  <div class="status-grid">
-    <section class="ai-card">
-      <h2>Bot</h2>
-      <dl id="bot" class="kv"></dl>
-      <div class="status-actions">
-        <button id="toggle-bot" type="button"></button>
-        <button id="restart-bot" type="button" class="danger-btn">Restart bot</button>
+  <section id="verdict" class="verdict" aria-live="polite">
+    <div class="verdict-inner">
+      <span id="verdict-icon" class="verdict-icon" aria-hidden="true"></span>
+      <div>
+        <h2 id="verdict-title">Memuat status…</h2>
+        <p id="verdict-sub"></p>
+        <ul id="verdict-issues" class="verdict-issues"></ul>
       </div>
-    </section>
+    </div>
+  </section>
+  <div class="page-wrap">
+    <main class="dash">
+      <section class="group">
+        <h2>Akun WhatsApp</h2>
+        <ul id="accounts" class="rows plain"></ul>
+      </section>
 
-    <section class="ai-card">
-      <h2>Sistem</h2>
-      <dl id="system" class="kv"></dl>
-    </section>
+      <section class="group">
+        <h2>Bot</h2>
+        <div class="rows">
+          <dl id="bot" class="kv"></dl>
+          <div class="group-actions pad">
+            <button id="toggle-bot" type="button" class="btn ghost"></button>
+            <button id="restart-bot" type="button" class="btn danger">Restart bot</button>
+          </div>
+        </div>
+      </section>
 
-    <section class="ai-card">
-      <h2>Penyimpanan</h2>
-      <div id="disks"></div>
-    </section>
+      <section class="group">
+        <h2>Server</h2>
+        <div id="system" class="rows"></div>
+      </section>
 
-    <section class="ai-card">
-      <h2>Backup</h2>
-      <dl id="backups" class="kv"></dl>
-      <div class="status-actions"><button id="backup-auth" type="button">Backup auth sekarang</button></div>
-    </section>
+      <section class="group">
+        <h2>Penyimpanan</h2>
+        <div id="disks" class="rows"></div>
+      </section>
 
-    <section class="ai-card">
-      <h2>AI</h2>
-      <dl id="ai" class="kv"></dl>
-    </section>
+      <section class="group">
+        <h2>Backup</h2>
+        <div class="rows">
+          <dl id="backups" class="kv"></dl>
+          <div class="group-actions pad"><button id="backup-auth" type="button" class="btn">Backup sesi sekarang</button></div>
+        </div>
+      </section>
 
-    <section class="ai-card">
-      <h2>Tool sistem</h2>
-      <div id="tools" class="chips"></div>
-    </section>
+      <section class="group">
+        <h2>AI</h2>
+        <div class="rows"><dl id="ai" class="kv"></dl></div>
+      </section>
+
+      <section class="group">
+        <h2>Tool sistem</h2>
+        <div class="rows pad"><ul id="tools" class="chips"></ul></div>
+      </section>
+
+      <section class="group span">
+        <h2>Error dan peringatan terbaru <small id="error-count"></small></h2>
+        <ol id="errors" class="rows plain problems"></ol>
+      </section>
+    </main>
   </div>
+  <nav class="bottom-nav" aria-label="Navigasi">
+    <a href="/" class="nav-item"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M7.9 20A9 9 0 1 0 4 16.1L2 22Z"/></svg><span>Log chat</span></a>
+      <a href="/ai" class="nav-item"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 8V4H8"/><rect x="4" y="8" width="16" height="12" rx="2"/><path d="M2 14h2M20 14h2M15 13v2M9 13v2"/></svg><span>AI</span></a>
+      <a href="/status" class="nav-item" aria-current="page"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 3v16a2 2 0 0 0 2 2h16"/><path d="M18 17V9M13 17V5M8 17v-3"/></svg><span>Dashboard</span></a>
+  </nav>
+  <p id="saved" class="toast" role="status" hidden></p>
+</div>
 
-  <section class="ai-card">
-    <h2>Akun WhatsApp</h2>
-    <div id="accounts" class="accounts"></div>
-  </section>
-
-  <section class="ai-card">
-    <h2>Error &amp; peringatan terbaru <small id="error-count" class="muted"></small></h2>
-    <ol id="errors" class="problems"></ol>
-  </section>
-
-  <p id="saved" class="ai-toast" role="status" hidden></p>
-</main>
-
+<script src="/pwa.js"></script>
 <script src="/status.js"></script>
 </body>
 </html>

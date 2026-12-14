@@ -3,6 +3,12 @@ const HEADERS = { 'x-requested-with': 'iw', 'content-type': 'application/json' }
 let schedules = [];
 
 const $ = (id) => document.getElementById(id);
+const el = (tag, className, text) => {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text != null) node.textContent = text;
+  return node;
+};
 
 async function api(path, method = 'GET', body) {
   const res = await fetch(path, {
@@ -33,29 +39,26 @@ function renderSchedules() {
   const box = $('schedules');
   box.textContent = '';
   if (!schedules.length) {
-    const empty = document.createElement('p');
-    empty.className = 'muted';
-    empty.textContent = 'Belum ada jadwal — mode AI dikontrol sakelar manual.';
-    box.append(empty);
+    box.append(el('p', 'empty-note', 'Belum ada jadwal. Mode AI mengikuti sakelar manual.'));
   }
   schedules.forEach((item, index) => {
     const row = document.createElement('div');
     row.className = 'sched-row';
-    const start = document.createElement('input');
+    const start = el('input', 'field');
     start.type = 'time';
+    start.setAttribute('aria-label', `Jadwal ${index + 1} mulai`);
     start.value = item.start;
     start.addEventListener('change', () => { schedules[index].start = start.value; });
     const sep = document.createElement('span');
     sep.className = 'sched-sep';
     sep.textContent = '–';
-    const end = document.createElement('input');
+    const end = el('input', 'field');
     end.type = 'time';
+    end.setAttribute('aria-label', `Jadwal ${index + 1} selesai`);
     end.value = item.end;
     end.addEventListener('change', () => { schedules[index].end = end.value; });
-    const del = document.createElement('button');
+    const del = el('button', 'btn danger-ghost sm', 'Hapus');
     del.type = 'button';
-    del.className = 'sched-del';
-    del.textContent = '✕';
     del.setAttribute('aria-label', 'Hapus jadwal');
     del.addEventListener('click', () => { schedules.splice(index, 1); renderSchedules(); });
     row.append(start, sep, end, del);
@@ -76,18 +79,17 @@ async function load() {
     $('group-mode').value = (d.groupMode === 'mention') ? 'mention' : 'active';
     $('group-min').value = d.groupMin || 5;
     $('group-max').value = d.groupMax || 10;
-    $('group-range').style.display = ($('group-mode').value === 'active') ? '' : 'none';
+    $('group-range').hidden = $('group-mode').value !== 'active';
     const sleep = d.sleep || {};
     $('sleep-enabled').checked = sleep.enabled !== false;
     $('sleep-start').value = sleep.start || '23:00';
     $('sleep-end').value = sleep.end || '05:00';
     $('sleep-note').value = sleep.note || '- pesan otomatis';
-    $('sleep-now').textContent = d.sleeping ? 'Sekarang: sedang jam tidur 😴' : '';
+    $('sleep-now').textContent = d.sleeping ? 'Sekarang sedang jam tidur.' : '';
     schedules = (d.schedules || []).map((s) => ({ start: s.start, end: s.end }));
     renderSchedules();
-    const now = d.enabled ? 'AKTIF' : 'nonaktif';
-    $('status-note').textContent = (d.hasSchedule ? 'Dikendalikan jadwal. ' : '')
-      + 'Status sekarang: ' + now + '.';
+    $('status-note').textContent = `${d.hasSchedule ? 'Diatur jadwal di bawah. ' : ''}Sekarang ${d.enabled ? 'sedang membalas' : 'mati'}.`;
+    $('afk').classList.toggle('is-on', Boolean(d.enabled));
     await loadChatConfig();
     await loadConfig();
     await loadSaved();
@@ -133,7 +135,7 @@ $('sticker-replies').addEventListener('change', async (event) => {
 });
 
 $('group-mode').addEventListener('change', async (event) => {
-  $('group-range').style.display = (event.target.value === 'active') ? '' : 'none';
+  $('group-range').hidden = event.target.value !== 'active';
   try { await api('/api/ai', 'PUT', { groupMode: event.target.value }); toast('Mode grup disimpan.'); }
   catch (error) { if (error.message !== 'unauth') toast(error.message); }
 });
@@ -149,7 +151,7 @@ $('save-sleep').addEventListener('click', async () => {
     const d = await api('/api/ai', 'PUT', { sleep });
     if (d && d.sleep) {
       $('sleep-start').value = d.sleep.start; $('sleep-end').value = d.sleep.end; $('sleep-note').value = d.sleep.note;
-      $('sleep-now').textContent = d.sleeping ? 'Sekarang: sedang jam tidur 😴' : '';
+      $('sleep-now').textContent = d.sleeping ? 'Sekarang sedang jam tidur.' : '';
     }
     toast('Jam tidur disimpan.');
   } catch (error) { if (error.message !== 'unauth') toast(error.message); }
@@ -217,46 +219,39 @@ async function loadConfig() {
   try { ({ items } = await api('/api/config')); }
   catch (error) { if (error.message !== 'unauth') toast(error.message); return; }
   items.forEach((item) => {
-    const row = document.createElement('div');
-    row.className = 'config-row';
-    const label = document.createElement('label');
-    label.className = 'config-label';
-    label.textContent = item.label || item.key;
-    row.append(label);
+    const row = el(item.type === 'boolean' && item.editable ? 'label' : 'div', 'set-row');
+    const text = el('span', 'row-text');
+    text.append(el('strong', '', item.label || item.key));
+    row.append(text);
     if (!item.editable) {
-      const ro = document.createElement('span');
-      ro.className = 'config-ro';
-      ro.textContent = `${item.value} · via ,setup`;
-      row.append(ro);
+      text.append(el('small', '', 'Diubah lewat ,setup di WhatsApp.'));
+      row.append(el('span', 'row-value', item.value));
       box.append(row);
       return;
     }
-    const wrap = document.createElement('div');
-    wrap.className = 'config-edit';
-    let input;
+    const persist = async (value) => {
+      try { await api('/api/config', 'PUT', { key: item.key, value }); toast(`${item.label || item.key} disimpan.`); }
+      catch (error) { if (error.message !== 'unauth') toast(error.message); }
+    };
+    // A switch saves on change like the other switches on this page; values need an explicit save.
     if (item.type === 'boolean') {
-      input = document.createElement('input');
+      const input = el('input', 'toggle');
       input.type = 'checkbox';
       input.checked = item.value === 'true';
-    } else if (item.type === 'time') {
-      input = document.createElement('input');
-      input.type = 'time';
-      input.value = item.value;
-    } else {
-      input = document.createElement('input');
-      input.type = 'number';
-      input.step = 'any';
-      input.min = '0';
-      input.value = item.value;
+      input.addEventListener('change', () => persist(input.checked ? 'true' : 'false'));
+      row.append(input);
+      box.append(row);
+      return;
     }
-    const save = document.createElement('button');
+    const wrap = el('span', 'row-control');
+    const input = el('input', item.type === 'time' ? 'field' : 'field num');
+    input.type = item.type === 'time' ? 'time' : 'number';
+    if (input.type === 'number') { input.step = 'any'; input.min = '0'; }
+    input.value = item.value;
+    input.setAttribute('aria-label', item.label || item.key);
+    const save = el('button', 'btn ghost sm', 'Simpan');
     save.type = 'button';
-    save.textContent = 'Simpan';
-    save.addEventListener('click', async () => {
-      const value = item.type === 'boolean' ? (input.checked ? 'true' : 'false') : input.value;
-      try { await api('/api/config', 'PUT', { key: item.key, value }); toast(`${item.key} disimpan.`); }
-      catch (error) { if (error.message !== 'unauth') toast(error.message); }
-    });
+    save.addEventListener('click', () => persist(input.value));
     wrap.append(input, save);
     row.append(wrap);
     box.append(row);
@@ -270,31 +265,22 @@ async function loadSaved() {
   try { ({ items } = await api('/api/saved')); }
   catch (error) { if (error.message !== 'unauth') toast(error.message); return; }
   if (!items.length) {
-    const empty = document.createElement('p');
-    empty.className = 'config-ro';
-    empty.textContent = 'Belum ada media tersimpan.';
-    box.append(empty);
+    box.append(el('p', 'empty-note', 'Belum ada. Balas media di WhatsApp dengan ,save <nama> untuk menyimpannya.'));
     return;
   }
   items.forEach((item) => {
-    const row = document.createElement('div');
-    row.className = 'config-row';
-    const label = document.createElement('span');
-    label.className = 'config-label';
-    label.textContent = `#${item.id} · ${item.title} (${item.count} item)`;
-    const wrap = document.createElement('div');
-    wrap.className = 'config-edit';
-    const send = document.createElement('button');
+    const row = el('div', 'set-row');
+    const label = el('span', 'row-text');
+    label.append(el('strong', '', item.title), el('small', '', `#${item.id}, ${item.count} item`));
+    const wrap = el('span', 'row-control');
+    const send = el('button', 'btn ghost sm', 'Kirim ke saya');
     send.type = 'button';
-    send.textContent = 'Kirim ke saya';
     send.addEventListener('click', async () => {
       try { await api(`/api/saved/${encodeURIComponent(item.id)}/send`, 'POST', {}); toast(`"${item.title}" dikirim.`); }
       catch (error) { if (error.message !== 'unauth') toast(error.message); }
     });
-    const del = document.createElement('button');
+    const del = el('button', 'btn danger-ghost sm', 'Hapus');
     del.type = 'button';
-    del.className = 'danger-btn';
-    del.textContent = 'Hapus';
     del.addEventListener('click', async () => {
       if (!window.confirm(`Hapus save "${item.title}"?`)) return;
       try { await api(`/api/saved/${encodeURIComponent(item.id)}`, 'DELETE'); toast('Dihapus.'); loadSaved(); }
@@ -323,3 +309,20 @@ $('save-schedules').addEventListener('click', async () => {
 });
 
 load();
+
+// Section index: mark the section being read (chips on phone, side list on desktop).
+(() => {
+  const links = [...document.querySelectorAll('.section-index a')];
+  const byId = new Map(links.map((link) => [link.getAttribute('href').slice(1), link]));
+  const observer = new IntersectionObserver((entries) => {
+    for (const entry of entries) {
+      if (!entry.isIntersecting) continue;
+      links.forEach((link) => link.removeAttribute('aria-current'));
+      const link = byId.get(entry.target.id);
+      if (!link) continue;
+      link.setAttribute('aria-current', 'true');
+      link.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    }
+  }, { rootMargin: '-35% 0px -60% 0px' });
+  for (const id of byId.keys()) { const section = $(id); if (section) observer.observe(section); }
+})();
