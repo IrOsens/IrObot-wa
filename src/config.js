@@ -56,7 +56,10 @@ export const DEFAULT_APP_CONFIG = {
   backup: {
     partSizeMb: 45,
     autoDaily: true,
-    dailyTimeWib: '00:00'
+    dailyTimeWib: '00:00',
+    // Where daily WhatsApp-session (auth) archives go. Empty = <storage.root>/auth-backup.
+    authDir: '',
+    authKeep: 14
   },
   destinations: {
     logs: 'logs',

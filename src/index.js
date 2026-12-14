@@ -31,6 +31,7 @@ import makeWASocket, {
   useMultiFileAuthState
 } from 'baileys';
 import {
+  APP_CONFIG,
   AUTH_DIR,
   ANTICALL_FILE,
   BOT_STATE_FILE,
@@ -114,6 +115,7 @@ import { handleLinkCommand, handleNoteCommand, listLinks, listNotes } from './no
 import { ReminderScheduler, parseDurationMs, createReminder, formatCountdown, listReminders } from './reminders.js';
 import { handleWolCommand, listWol } from './wol.js';
 import { DailyBackupScheduler, sendDataBackupToWhatsApp, createDataBackupFiles } from './backup.js';
+import { AUTH_BACKUP_KEEP, createAuthBackup, listAuthBackups } from './authBackup.js';
 import { RestoreSessions } from './restore.js';
 import { PendingConfirmStore } from './confirm.js';
 import { CommandAccessStore, PUBLIC_COMMANDS, parseAllowArgs } from './commandAccess.js';
@@ -732,7 +734,7 @@ const HELP_DETAILS = {
     ',statussave setup — pilih tujuan grup atau server',
     'Lanjutan: ,statussave active [kontak] [-page <nomor>] untuk daftar metadata; ,statussave dump <id-status>|all <kontak> untuk arsip manual.',
     'Menampilkan status tidak mengubah tujuan arsip. Hanya status aktif yang diterima bot yang tersedia.'],
-  backup: ['Format: ,backup', 'Backup data/ ke satu tujuan aktif. Pilih grup/server dengan ,setup backup.'],
+  backup: ['Format: ,backup', 'Backup data/ ke satu tujuan aktif. Pilih grup/server dengan ,setup backup.', ',backup auth: arsipkan sesi login WhatsApp (auth owner + semua worker) ke <storage.root>/auth-backup. Otomatis tiap hari bersama backup harian, simpan 14 terakhir.'],
   restore: ['Format: ,restore atau ,restore save', ',restore memulihkan seluruh data/. ,restore save hanya memulihkan koleksi save.', 'Kirim ZIP/semua part, lalu ,end. Pada restore save pilih semua atau beberapa save dengan angka; 0 kembali. Pilih timpa/gabung lalu ,confirm.'],
   anticall: ['Listening: ,anticall new, kirim teks/media/VN/lokasi, lalu ,end atau ✅/👍/❤️. Batal: ,cancel atau ❌/👎/❎.', 'Format: ,anticall', 'Format: ,anticall new|on|off', 'Format: ,anticall except list|add|del <nomor|id>'],
   allow: ['Format: ,allow here on|off', 'Format: ,allow all on|off', 'Legacy true|false tetap didukung.', 'Di worker hanya ,allow here on|off, maksimal 2 chat. Satu grup hanya bisa dibuka satu worker; allow here bot admin selalu didahulukan.'],
@@ -3520,7 +3522,36 @@ async function handleClear(jid) {
   await sendText(jid, botText('Temp dibersihkan.'));
 }
 
-async function handleBackup(jid) {
+function authBackupDir() {
+  const configured = String(APP_CONFIG.backup?.authDir || '').trim();
+  if (configured) return configured;
+  const root = String(state.runtimeConfig?.get('storage.root') || '').trim();
+  return root ? path.join(root, 'auth-backup') : '';
+}
+
+async function runAuthBackup() {
+  const dir = authBackupDir();
+  if (!dir) throw new UserInputError('Folder backup auth belum diset: isi storage.root (,setup root <path>) atau backup.authDir di config.');
+  const keep = Math.max(1, Number(APP_CONFIG.backup?.authKeep) || AUTH_BACKUP_KEEP);
+  const result = await createAuthBackup({ rootDir: ROOT_DIR, dir, keep });
+  ownerState.lastAuthBackup = { name: result.name, size: result.size, at: Date.now(), dir };
+  await logger.info('Auth backup created', { file: result.file, size: result.size, removed: result.removed.length });
+  return result;
+}
+
+async function authBackupStatus() {
+  const dir = authBackupDir();
+  const items = dir ? await listAuthBackups(dir) : [];
+  const last = items.at(-1);
+  return { dir: dir || null, count: items.length, last: last ? { name: last.name, size: last.size, at: last.time } : null };
+}
+
+async function handleBackup(jid, command = { args: [] }) {
+  if ((command.args[0] || '').toLowerCase() === 'auth') {
+    const result = await runAuthBackup();
+    await sendText(jid, botText(`Backup auth selesai: ${result.name} (${formatBytes(result.size)})\nFolder: ${path.dirname(result.file)}\nSimpan ${Math.max(1, Number(APP_CONFIG.backup?.authKeep) || AUTH_BACKUP_KEEP)} terakhir.`));
+    return;
+  }
   storageTarget('backup');
   await sendText(jid, botText('Membuat backup data/...'));
   const files = await runConfiguredBackup();
@@ -4548,7 +4579,7 @@ async function handleCommand(message, command, context = commandContext(message)
       }
       break;
     case 'backup':
-      await handleBackup(jid);
+      await handleBackup(jid, command);
       break;
     case 'log':
       await handleLog(jid, command);
@@ -6718,7 +6749,11 @@ async function main() {
   await state.typing.load();
   state.backupScheduler = new DailyBackupScheduler(
     logger,
-    async () => { try { return await runConfiguredBackup(); } catch (error) { await handleFailure(error); throw error; } },
+    async () => {
+      // Session archives go to local disk only, so they run even if the WhatsApp backup fails.
+      const authTask = runAuthBackup().catch((error) => handleFailure(error));
+      try { return await runConfiguredBackup(); } catch (error) { await handleFailure(error); throw error; } finally { await authTask; }
+    },
     {
       shouldRun: () => state.connected && state.runtimeConfig.isBackupAutoDaily(),
       dailyTimeWib: () => state.runtimeConfig.dailyBackupTimeWib()
