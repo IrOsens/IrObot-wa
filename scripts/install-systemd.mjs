@@ -91,7 +91,11 @@ async function canUsePasswordlessSudo() {
   return result.ok;
 }
 
+// npm next to the node running this script comes first: under sudo, root's PATH often lacks a
+// user-installed npm (e.g. ~/.local/bin), and a wrong path makes the service fail to start.
 async function resolveNpmPath() {
+  const sibling = path.join(path.dirname(process.execPath), 'npm');
+  if (await pathExists(sibling)) return sibling;
   const result = await runCapture('sh', ['-lc', 'command -v npm']);
   return result.stdout.trim() || '/usr/bin/npm';
 }
