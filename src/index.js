@@ -111,7 +111,7 @@ import { handleLinkCommand, handleNoteCommand, listLinks, listNotes } from './no
 import { ReminderScheduler, parseDurationMs, createReminder, formatCountdown, listReminders } from './reminders.js';
 import { handleWolCommand, listWol } from './wol.js';
 import { DailyBackupScheduler, sendDataBackupToWhatsApp, createDataBackupFiles } from './backup.js';
-import { AUTH_BACKUP_KEEP, createAuthBackup, listAuthBackups } from './authBackup.js';
+import { AUTH_BACKUP_KEEP } from './authBackup.js';
 import { ChatDirectory, ViewOnceCache, normalizeLookupText, sameActor } from './chatDirectory.js';
 import {
   aiChat, createSoundStickerCache, isBotEnabled, isSystemGroupJid, ollamaChat, ownUserJid, ownerState, runAsOwner, state,
@@ -121,8 +121,9 @@ import {
   botSender, editText, isIgnoredOwnOutput, rememberSoundSticker, sendBotMessage, sendStickerResult, sendText
 } from './messaging.js';
 import { handleAi } from './commands/ai.js';
+import { collectDashboardStatus, handleServerInfo, runAuthBackup } from './commands/system.js';
 import {
-  TEXT_RESULT_COMMANDS, WEB_UPLOAD_MAX_BYTES, buildSyntheticMessage, contentForUpload, isWebSynthetic, keyFromEvent,
+  TEXT_RESULT_COMMANDS, WEB_SESSION_INPUT, WEB_UPLOAD_MAX_BYTES, buildSyntheticMessage, contentForUpload, isWebSynthetic, keyFromEvent,
   newSyntheticId, protoFromEvent, uploadNode
 } from './webCompose.js';
 import { RestoreSessions } from './restore.js';
@@ -638,101 +639,6 @@ async function handleStatus(jid) {
     `Process RAM: RSS ${formatBytes(mem.rss)}, heap ${formatBytes(mem.heapUsed)}/${formatBytes(mem.heapTotal)}`,
     `Time: ${new Date().toLocaleString()}`
   ].join('\n'));
-}
-
-async function handleServerInfo(jid) {
-  const mem = process.memoryUsage();
-  const disk = await getDiskInfo(ROOT_DIR);
-  const cpus = os.cpus();
-  const cpuModel = cpus[0]?.model || 'unknown';
-  const cpuSpeed = cpus[0]?.speed ? `${cpus[0].speed} MHz` : 'unknown';
-  const totalMem = os.totalmem();
-  const freeMem = os.freemem();
-  const usedMem = totalMem - freeMem;
-  const networkLines = formatNetworkInterfaces();
-  const user = safeUserInfo();
-  const diskLines = disk
-    ? [
-        `Disk source: ${disk.source}`,
-        `Disk total: ${formatBytes(disk.size)}`,
-        `Disk used: ${formatBytes(disk.used)} (${formatPercent(disk.used, disk.size)})`,
-        `Disk free: ${formatBytes(disk.free)} (${formatPercent(disk.free, disk.size)})`
-      ]
-    : ['Disk: unavailable'];
-
-  await sendText(jid, [
-    'Server info:',
-    '',
-    'System:',
-    `Hostname: ${os.hostname()}`,
-    `Platform: ${process.platform} ${process.arch}`,
-    `OS: ${os.type()} ${os.release()}`,
-    `OS version: ${typeof os.version === 'function' ? os.version() : 'unavailable'}`,
-    `Machine: ${typeof os.machine === 'function' ? os.machine() : process.arch}`,
-    `User: ${user}`,
-    `Time: ${new Date().toLocaleString()}`,
-    `Timezone offset: UTC${formatTimezoneOffset(new Date().getTimezoneOffset())}`,
-    `Uptime OS: ${formatDuration(os.uptime())}`,
-    '',
-    'CPU:',
-    `Model: ${cpuModel}`,
-    `Cores: ${cpus.length || 'unknown'}`,
-    `Speed: ${cpuSpeed}`,
-    `Load avg: ${getLoadAverageText()}`,
-    '',
-    'Memory:',
-    `RAM total: ${formatBytes(totalMem)}`,
-    `RAM used: ${formatBytes(usedMem)} (${formatPercent(usedMem, totalMem)})`,
-    `RAM free: ${formatBytes(freeMem)} (${formatPercent(freeMem, totalMem)})`,
-    `Process RSS: ${formatBytes(mem.rss)}`,
-    `Process heap: ${formatBytes(mem.heapUsed)} / ${formatBytes(mem.heapTotal)}`,
-    `Process external: ${formatBytes(mem.external)}`,
-    '',
-    'Storage:',
-    ...diskLines,
-    '',
-    'Runtime:',
-    `Bot: ${isBotEnabled() ? 'on' : 'off'}`,
-    `PID: ${process.pid}`,
-    `Node: ${process.version}`,
-    `Exec path: ${process.execPath}`,
-    `Working dir: ${process.cwd()}`,
-    `Project dir: ${ROOT_DIR}`,
-    `Bot uptime: ${formatDuration(process.uptime())}`,
-    '',
-    'Network:',
-    ...networkLines
-  ].join('\n'));
-}
-
-function safeUserInfo() {
-  try {
-    const info = os.userInfo();
-    return info.username || 'unknown';
-  } catch {
-    return 'unknown';
-  }
-}
-
-function formatPercent(value, total) {
-  if (!Number.isFinite(value) || !Number.isFinite(total) || total <= 0) return 'unknown';
-  return `${((value / total) * 100).toFixed(1)}%`;
-}
-
-function formatTimezoneOffset(offsetMinutes) {
-  const sign = offsetMinutes <= 0 ? '+' : '-';
-  const absolute = Math.abs(offsetMinutes);
-  const hours = String(Math.floor(absolute / 60)).padStart(2, '0');
-  const minutes = String(absolute % 60).padStart(2, '0');
-  return `${sign}${hours}:${minutes}`;
-}
-
-function formatNetworkInterfaces() {
-  const entries = Object.entries(os.networkInterfaces() || {})
-    .flatMap(([name, items]) => (items || [])
-      .filter((item) => !item.internal)
-      .map((item) => `${name}: ${item.family} ${item.address}${item.mac ? `, mac ${item.mac}` : ''}`));
-  return entries.length ? entries.slice(0, 12) : ['No external interface found'];
 }
 
 async function handleStatusBot(jid) {
@@ -2357,7 +2263,7 @@ async function handleStimpa(message, command, actorJid) {
       });
     if (audio) await state.stimpaSessions.setAudio(jid, audio, { replaced: Boolean(audioUrl) });
     session.sourceAudio = Boolean(audio && !audioUrl);
-    await sendBotMessage(jid, { image: preview, mimetype: 'image/png', caption: '🖌️ *Kanvas stimpa*\nEdit gambar ini di WhatsApp, lalu kirim hasilnya _tanpa crop_.' });
+    await sendBotMessage(jid, { image: preview, mimetype: 'image/png', caption: '🖌️ *Kanvas stimpa*\nEdit gambar ini di WhatsApp, lalu kirim hasilnya _tanpa crop_.' }, { webPrompt: true });
     const sent = await sendText(jid, formatStimpaSession(session));
     registerSessionPrompt(sent.key, jid, actorJid);
   } catch (error) {
@@ -3150,30 +3056,6 @@ async function handleClear(jid) {
   if (hasAnyTempSession()) throw new UserInputError('Tidak bisa clear temp saat ada sesi save/anticall/PDF/QR/restore aktif.');
   await cleanupStartupTemp();
   await sendText(jid, botText('Temp dibersihkan.'));
-}
-
-function authBackupDir() {
-  const configured = String(APP_CONFIG.backup?.authDir || '').trim();
-  if (configured) return configured;
-  const root = String(state.runtimeConfig?.get('storage.root') || '').trim();
-  return root ? path.join(root, 'auth-backup') : '';
-}
-
-async function runAuthBackup() {
-  const dir = authBackupDir();
-  if (!dir) throw new UserInputError('Folder backup auth belum diset: isi storage.root (,setup root <path>) atau backup.authDir di config.');
-  const keep = Math.max(1, Number(APP_CONFIG.backup?.authKeep) || AUTH_BACKUP_KEEP);
-  const result = await createAuthBackup({ rootDir: ROOT_DIR, dir, keep });
-  ownerState.lastAuthBackup = { name: result.name, size: result.size, at: Date.now(), dir };
-  await logger.info('Auth backup created', { file: result.file, size: result.size, removed: result.removed.length });
-  return result;
-}
-
-async function authBackupStatus() {
-  const dir = authBackupDir();
-  const items = dir ? await listAuthBackups(dir) : [];
-  const last = items.at(-1);
-  return { dir: dir || null, count: items.length, last: last ? { name: last.name, size: last.size, at: last.time } : null };
 }
 
 async function handleBackup(jid, command = { args: [] }) {
@@ -5823,86 +5705,7 @@ async function runImportantRetention() {
   }
 }
 
-// ---------- Web UI status dashboard ----------
-// The disks the bot writes to: project, storage root (statussave/backups), Important archive.
-function dashboardDisks() {
-  const entries = [['Project', ROOT_DIR], ['Storage', state.runtimeConfig?.get('storage.root')], ['Important', state.important?.store?.root || IMPORTANT_ROOT]];
-  const seen = new Set();
-  return entries.filter(([, target]) => target && !seen.has(target) && seen.add(target));
-}
-
-async function collectDashboardStatus() {
-  const now = Date.now();
-  const mem = process.memoryUsage();
-  const disks = await Promise.all(dashboardDisks().map(async ([label, target]) => {
-    const disk = await getDiskInfo(target).catch(() => null);
-    return disk ? { label, path: target, size: disk.size, used: disk.used, free: disk.free } : { label, path: target, missing: true };
-  }));
-  const accounts = [{
-    id: 'me',
-    name: 'Akun utama',
-    phone: (ownUserJid() || '').split('@')[0],
-    connected: Boolean(ownerState.connected),
-    service: 'owner'
-  }, ...(state.workerStore?.list() || []).map((worker) => ({
-    id: worker.id,
-    name: worker.name || `Worker ${worker.id}`,
-    phone: worker.phone || '',
-    connected: Boolean(workerRuntimes.get(worker.id)?.connection?.connected),
-    status: worker.status,
-    service: worker.service || null
-  }))];
-  const [authBackup, recentErrors, ollama] = await Promise.all([
-    authBackupStatus().catch(() => null),
-    recentLogProblems(20).catch(() => []),
-    pingOllama().catch(() => false)
-  ]);
-  return {
-    now,
-    bot: { enabled: isBotEnabled(), uptime: process.uptime(), pid: process.pid, node: process.version },
-    system: {
-      rss: mem.rss, heap: mem.heapUsed, load: os.loadavg(), cpus: os.cpus().length,
-      totalMem: os.totalmem(), freeMem: os.freemem(), hostUptime: os.uptime()
-    },
-    disks,
-    accounts,
-    backups: { data: ownerState.lastDataBackup || null, auth: authBackup },
-    errors: { pending: ownerState.errorReporter?.items?.length || 0, recent: recentErrors },
-    tools: Object.fromEntries(Object.entries(ownerState.tools || {}).map(([key, value]) => [key, Boolean(value)])),
-    ai: {
-      afk: aiChatEnabled() ? aiChat.isEnabled() : null,
-      ollamaHost: ollamaChat.config?.host || '',
-      ollamaModel: ollamaChat.config?.model || '',
-      ollamaUp: ollama
-    }
-  };
-}
-
-// Newest warn/error lines of today's log (JSON lines written by src/logger.js).
-async function recentLogProblems(limit) {
-  const files = (await fs.readdir(LOG_DIR).catch(() => [])).filter((name) => /^bot-\d{4}-\d{2}-\d{2}\.log$/.test(name)).sort();
-  const latest = files.at(-1);
-  if (!latest) return [];
-  const text = await fs.readFile(path.join(LOG_DIR, latest), 'utf8');
-  const problems = [];
-  const lines = text.split('\n');
-  for (let index = lines.length - 1; index >= 0 && problems.length < limit; index -= 1) {
-    if (!lines[index].includes('"level":"error"') && !lines[index].includes('"level":"warn"')) continue;
-    try {
-      const entry = JSON.parse(lines[index]);
-      problems.push({ time: entry.time, level: entry.level, message: entry.message, detail: String(entry.meta?.error || '').slice(0, 300) });
-    } catch { /* partial line */ }
-  }
-  return problems;
-}
-
-async function pingOllama() {
-  const host = String(ollamaChat.config?.host || '').replace(/\/+$/, '');
-  if (!host) return false;
-  const response = await fetch(`${host}/api/tags`, { signal: AbortSignal.timeout(2500) });
-  return response.ok;
-}
-
+// Web UI dashboard buttons (the data itself comes from src/commands/system.js).
 async function dashboardAction(action) {
   if (action === 'backup-auth') {
     const result = await runAuthBackup();
@@ -5934,8 +5737,12 @@ async function composeFromWeb(workerId, chatJid, { text = '', quotedId = null, u
     const quotedEvent = quotedId ? await findStoredMessage(workerId, jid, String(quotedId)) : null;
     if (quotedId && !quotedEvent) throw new UserInputError('Pesan yang dibalas tidak ditemukan di arsip.');
     const command = parseCommand(body);
+    // During a session that takes bot input (the edited stimpa canvas, QR/video/PDF items, a restore
+    // file) a plain message or upload from the web feeds that session instead of going out for real.
+    const session = command ? null : activeSessionType(jid);
+    const feedsSession = WEB_SESSION_INPUT.has(session);
 
-    if (!command) {
+    if (!command && !feedsSession) {
       const content = upload?.buffer?.length
         ? contentForUpload({ ...upload, caption: body })
         : { text: body };
@@ -5948,7 +5755,7 @@ async function composeFromWeb(workerId, chatJid, { text = '', quotedId = null, u
     let quoted = null;
     if (quotedEvent) {
       const mediaRef = quotedEvent.media?.id ? await preloadArchiveMedia(workerId, quotedEvent.media.id) : null;
-      if (quotedEvent.media && !mediaRef && command.name !== 'ai' && command.name !== 'chat') {
+      if (quotedEvent.media && !mediaRef && !TEXT_RESULT_COMMANDS.has(command?.name)) {
         throw new UserInputError('Media pesan itu tidak tersimpan di arsip, jadi tidak bisa dipakai command dari web.');
       }
       const audioRef = quotedEvent.media?.audioId ? await preloadArchiveMedia(workerId, quotedEvent.media.audioId) : null;
@@ -5960,15 +5767,16 @@ async function composeFromWeb(workerId, chatJid, { text = '', quotedId = null, u
     const ctx = {
       syntheticId,
       heldIds: new Set(),
-      textResults: TEXT_RESULT_COMMANDS.has(command.name),
+      textResults: TEXT_RESULT_COMMANDS.has(command?.name),
       quotedTarget: quotedEvent ? { key: keyFromEvent(quotedEvent, jid, ownUserJid()), message: protoFromEvent(quotedEvent) } : null,
       log: [],
+      media: [],
       errors: [],
       sent: []
     };
     const event = { type: 'notify', messages: [message], web: true };
     await webContext.run(ctx, () => (runtime ? onWorkerMessageUpsert(runtime, event) : onMessageUpsert(event)));
-    return { ok: !ctx.errors.length, command: command.name, sent: ctx.sent, log: ctx.log, errors: ctx.errors };
+    return { ok: !ctx.errors.length, command: command?.name || null, session: feedsSession ? session : null, sent: ctx.sent, log: ctx.log, media: ctx.media, errors: ctx.errors };
   });
 }
 

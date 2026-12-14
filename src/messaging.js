@@ -4,7 +4,7 @@ import { mediaNode } from './media.js';
 import { ownUserJid, state, webContext, workerScope } from './runtime.js';
 import { stickerBufferSeconds } from './sticker.js';
 import { sendSoundSticker, trimStickerAudio } from './soundSticker.js';
-import { looksLikeError, outgoingText, rewriteQuotedOption, webOutputPolicy } from './webCompose.js';
+import { WEB_PROMPT_MEDIA_MAX_BYTES, looksLikeError, outgoingText, rewriteQuotedOption, webOutputPolicy } from './webCompose.js';
 
 // Every message the bot sends goes through sendBotMessage: it adds the admin header in worker
 // admin sessions, remembers the id so the echo isn't handled as a command, and in Web UI silent
@@ -28,10 +28,12 @@ export function withAdminHeader(content) {
   return content;
 }
 
-export async function sendBotMessage(jid, content, { plain = false, ...options } = {}) {
+// webPrompt: media that is part of the bot's instructions (the stimpa canvas) rather than a result;
+// from the Web UI it goes to the log there, not to the chat.
+export async function sendBotMessage(jid, content, { plain = false, webPrompt = false, ...options } = {}) {
   const web = webContext.getStore();
   if (web) {
-    if (webOutputPolicy(content, web) === 'hold') return holdWebOutput(web, jid, content);
+    if (webPrompt || webOutputPolicy(content, web) === 'hold') return holdWebOutput(web, jid, content);
     options = rewriteQuotedOption(options, web);
   }
   const messageId = options.messageId || generateMessageIDV2(ownUserJid());
@@ -51,6 +53,10 @@ export function holdWebOutput(web, jid, content) {
   if (text) {
     web.log.push(text);
     if (looksLikeError(text)) web.errors.push(text);
+  }
+  const image = content?.image;
+  if (Buffer.isBuffer(image) && image.length <= WEB_PROMPT_MEDIA_MAX_BYTES && web.media) {
+    web.media.push({ mimetype: content.mimetype || 'image/png', data: image.toString('base64'), caption: text || '' });
   }
   return { key: { remoteJid: jid, fromMe: true, id }, message: { conversation: text }, held: true };
 }

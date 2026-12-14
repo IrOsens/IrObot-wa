@@ -9,6 +9,10 @@ import {
 import { extractQuotedMessage } from '../src/text.js';
 import { mediaNode, preloadedMediaBuffer, registerPreloadedMedia } from '../src/media.js';
 import { collectDashboardStatus, composeFromWeb, state } from '../src/index.js';
+import { StimpaSessions } from '../src/stimpa.js';
+import { workerRuntimes } from '../src/runtime.js';
+import { ChatDirectory, ViewOnceCache } from '../src/chatDirectory.js';
+import { ReplyLimiter } from '../src/workerServices.js';
 
 const ctx = (extra = {}) => ({ syntheticId: 'WEBCMD1', heldIds: new Set(['WEBHELD1']), textResults: false, ...extra });
 
@@ -65,12 +69,14 @@ test('uploads map to the right WhatsApp content', () => {
 
 async function withFakeAccount(stored, run) {
   await fs.mkdir(path.join(process.cwd(), 'temp'), { recursive: true });
-  const sessionKeys = ['pdfSessions', 'toVideoSessions', 'stimpaSessions', 'qrSessions', 'restoreSessions', 'saveRecorder', 'taskRecorder', 'anticall'];
+  const sessionKeys = ['pdfSessions', 'toVideoSessions', 'stimpaSessions', 'qrSessions', 'restoreSessions', 'saveRecorder', 'taskRecorder', 'anticall', 'cintaRecorder', 'reactionActions'];
+  // An idle session store: every lookup answers "nothing here" (the bot is not started in tests).
+  const idle = () => new Proxy({}, { get: (_target, prop) => (prop === 'sessions' ? new Map() : prop === 'then' ? undefined : () => (prop === 'isActor' ? true : null)) });
   const original = { sock: state.sock, connected: state.connected, important: state.important, commandAccess: state.commandAccess };
   state.commandAccess ??= { canUseAs: (_name, _jid, _actor, { owner } = {}) => Boolean(owner), isAdmin: () => false, isOpen: () => false };
   for (const key of sessionKeys) {
     original[key] = state[key];
-    state[key] ??= { has: () => false, get: () => null };
+    state[key] ??= idle();
   }
   const sent = [];
   state.sock = {
@@ -129,4 +135,96 @@ test('dashboard status collects every section without a live connection', async 
   assert.equal(status.accounts[0].id, 'me');
   assert.ok(status.disks.length >= 1);
   assert.equal(typeof status.bot.uptime, 'number');
+});
+
+test('web ,stimpa keeps the canvas in the web log, takes the edit from an upload and sends only the sticker', async () => {
+  const webp = await sharp({ create: { width: 64, height: 64, channels: 4, background: '#3a7' } }).webp().toBuffer();
+  const jid = 'stimpatest@g.us';
+  const stored = {
+    events: [{ id: 'ST1', chat: jid, fromMe: false, sender: '62811@s.whatsapp.net', kind: 'sticker', text: '', media: { id: 'st1', mimetype: 'image/webp', width: 64, height: 64 } }],
+    media: { st1: webp }
+  };
+  await withFakeAccount(stored, async (sent) => {
+    const originalSessions = state.stimpaSessions;
+    const originalPrompts = state.sessionPrompts;
+    state.stimpaSessions = new StimpaSessions();
+    state.sessionPrompts ??= new Map();
+    try {
+      const started = await composeFromWeb('me', jid, { text: ',stimpa', quotedId: 'ST1' });
+      assert.equal(started.ok, true, JSON.stringify(started.errors));
+      assert.equal(sent.length, 0, 'neither the canvas nor the instructions reach the chat');
+      assert.equal(started.media.length, 1, 'the canvas comes back to the web log');
+      assert.ok(state.stimpaSessions.has(jid));
+
+      const canvas = Buffer.from(started.media[0].data, 'base64');
+      const { width, height } = await sharp(canvas).metadata();
+      const dot = await sharp({ create: { width: 10, height: 10, channels: 4, background: '#f00' } }).png().toBuffer();
+      const edited = await sharp(canvas).composite([{ input: dot, left: Math.floor(width / 2), top: Math.floor(height / 2) }]).png().toBuffer();
+      const fed = await composeFromWeb('me', jid, { upload: { buffer: edited, mimetype: 'image/png', fileName: 'edit.png' } });
+      assert.equal(fed.ok, true, JSON.stringify(fed.errors));
+      assert.equal(fed.session, 'stimpa');
+      assert.equal(sent.length, 0, 'the edited canvas is session input, not a chat message');
+
+      const ended = await composeFromWeb('me', jid, { text: ',end' });
+      assert.equal(ended.ok, true, JSON.stringify(ended.errors));
+      assert.equal(sent.length, 1, `only the sticker is sent, got ${JSON.stringify(sent.map((item) => Object.keys(item.content)))}`);
+      assert.ok(sent[0].content.sticker);
+      assert.equal(state.stimpaSessions.has(jid), false);
+    } finally {
+      if (state.stimpaSessions.has(jid)) await state.stimpaSessions.cancel(jid).catch(() => {});
+      state.stimpaSessions = originalSessions;
+      state.sessionPrompts = originalPrompts;
+    }
+  });
+});
+
+test('a worker tab sends as that worker: plain text for real, a command with only its result', async () => {
+  const png = await sharp({ create: { width: 40, height: 30, channels: 3, background: '#00f' } }).png().toBuffer();
+  const jid = 'workertest@g.us';
+  const stored = {
+    events: [{ id: 'IMGW', chat: jid, fromMe: false, sender: '62811@s.whatsapp.net', kind: 'image', text: '', media: { id: 'mw', mimetype: 'image/png', width: 40, height: 30 } }],
+    media: { mw: png }
+  };
+  await withFakeAccount(stored, async (ownerSent) => {
+    const workerSent = [];
+    const idle = () => new Proxy({}, { get: (_target, prop) => (prop === 'sessions' ? new Map() : prop === 'then' ? undefined : () => (prop === 'isActor' ? true : null)) });
+    const runtime = {
+      workerId: 7,
+      limiter: new ReplyLimiter(),
+      scope: {
+        workerId: 7,
+        state: {
+          sock: {
+            user: { id: '62833333333@s.whatsapp.net' },
+            sendMessage: async (to, content, options = {}) => { workerSent.push({ to, content, options }); return { key: { remoteJid: to, id: `W${workerSent.length}`, fromMe: true } }; },
+            sendPresenceUpdate: async () => {}
+          },
+          connected: true,
+          chatDirectory: new ChatDirectory(),
+          viewOnceCache: new ViewOnceCache(),
+          sessionPrompts: new Map(),
+          ignoredOwnMessageIds: new Set(),
+          ...Object.fromEntries(['pdfSessions', 'toVideoSessions', 'stimpaSessions', 'qrSessions', 'restoreSessions', 'saveRecorder', 'taskRecorder', 'anticall', 'cintaRecorder', 'reactionActions', 'confirmStore'].map((key) => [key, idle()])),
+          commandAccess: { canUseAs: () => true, isAdmin: () => false, isOpen: () => false }
+        }
+      }
+    };
+    const originalStore = state.workerStore;
+    state.workerStore = { get: (id) => (id === 7 ? { id: 7, phone: '62833333333', service: 'important', allowDefaultCommands: true } : null) };
+    workerRuntimes.set(7, runtime);
+    try {
+      const text = await composeFromWeb(7, jid, { text: 'halo dari worker' });
+      assert.equal(text.ok, true);
+      assert.deepEqual(workerSent.map((item) => item.content), [{ text: 'halo dari worker' }]);
+
+      const command = await composeFromWeb(7, jid, { text: ',s', quotedId: 'IMGW' });
+      assert.equal(command.ok, true, JSON.stringify(command.errors));
+      assert.equal(workerSent.length, 2, `only the sticker follows, got ${JSON.stringify(workerSent.map((item) => Object.keys(item.content)))}`);
+      assert.ok(workerSent[1].content.sticker);
+      assert.equal(ownerSent.length, 0, 'nothing goes out from the main account');
+    } finally {
+      workerRuntimes.delete(7);
+      state.workerStore = originalStore;
+    }
+  });
 });
