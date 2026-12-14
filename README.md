@@ -188,8 +188,7 @@ Operasional:
 - `,allow here on|off` membuka/menutup akses publik di chat/grup tempat command dikirim.
 - `,allow all on|off` membuka/menutup akses publik di semua chat/grup.
 - Legacy `true|false` tetap didukung untuk `,allow`.
-- Akses publik biasa berlaku untuk `,help`, `,s`, `,smeme`, `,resend`, `,qr`, dan legacy `,rs`.
-- `,tovideo` juga tersedia pada chat yang diberi akses publik.
+- Akses publik berlaku untuk `,help`, `,s`, `,stext`, `,smeme`, `,sb`, `,m`, `,resend`/`,rs`, `,qr`, `,tovideo`, `,stimpa`, `,dl`/`,yt`/`,ig`/`,tt`, `,ai`/`,chat`, dan `,jadibot` (balasan `,allow` menampilkan daftar ini).
 - `,help` dinamis: publik hanya melihat command publik, admin tambahan melihat command yang boleh dia pakai, owner melihat semuanya. `,help <command|prefix>` menampilkan detail atau kandidat command.
 - `,admin list|add|del <nomor|id>` mengelola admin tambahan. Hanya owner/session WhatsApp yang bisa menjalankannya.
 - Admin tambahan hanya aktif saat akses publik chat/all terbuka, dan tetap tidak bisa memakai command server/security seperti `,admin`, `,pause`, `,worker`, `,backup`, `,restore`, `,update`, dan `,restartbot`.
@@ -342,7 +341,7 @@ Command owner:
 - `,worker session <id|nomor>`: masuk sesi worker. Setelah itu command yang diketik admin di chat mana pun (pribadi atau grup) dijalankan dengan konteks worker (service, command, dan data worker). Balasan tetap dikirim dari akun utama dan diberi tanda status di baris paling atas, misalnya `Admin sebagai Worker #2 - +62811...`. Command akun utama lain (`,pause`, `,backup`, dll.) tidak tersedia selama sesi. Keluar dengan `,worker exit` setelah sesi rekam/PDF/dll. yang sedang berjalan selesai (`,end`) atau dibatalkan (`,cancel`).
 - `,worker service list`: daftar service yang tersedia.
 - `,worker service <id|nomor> <nama|off>`: pasang atau lepas service.
-- `,worker default <id|nomor> on|off`: izinkan command default untuk worker yang memakai service.
+- `,worker default <id|nomor> on|off`: izinkan command default untuk worker yang memakai service. Bisa juga lewat Web UI: ⚙️ Pengaturan → Service worker → centang **Cmd default**.
 - `,worker key`: buat key login Web UI service `important` (ditampilkan sekali). `,worker key reset` membuat key baru dan mengeluarkan semua login lama.
 
 Command worker (diketik dari akun worker sendiri, misalnya di chat "Pesan ke diri sendiri"):
@@ -351,6 +350,8 @@ Command worker (diketik dari akun worker sendiri, misalnya di chat "Pesan ke dir
 - `,help` di worker dikirim sebagai GIF dengan daftar command sebagai caption (GIF di-cache di `data/worker-help.mp4`). `,status` worker hanya menampilkan koneksi dan nomor, tanpa info service.
 - Dengan service: hanya `,help`, `,status`, command service, dan kontrol sesi, kecuali owner mengaktifkan `,worker default`.
 - Pesan dari orang lain ke nomor worker tidak menjalankan command; hanya service (misalnya `cinta`) yang membalas.
+- `,allow here on` dari worker membuka chat itu untuk orang lain dengan `,help` + command default yang sama (`,s`, `,sb`, `,m`, `,dl`, `,ai`, …). Worker dengan service hanya membukanya kalau command default-nya aktif.
+- Di grup yang dibuka worker: kalau akun utama juga anggota grup itu (online, bot tidak di-pause), **akun utama yang menjawab** dan worker diam. Kalau akun utama tidak ada di grup, worker yang menjawab. Command yang diketik dari nomor worker/akun utama sendiri tetap dijawab bot itu sendiri.
 
 Service `cinta`:
 

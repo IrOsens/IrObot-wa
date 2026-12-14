@@ -621,11 +621,15 @@ test('worker allow here opens a group to one bot only, with the admin bot allow 
     });
     const toWorker = ({ runtime }, message) => workerScope.run(runtime.scope, () => onWorkerMessageUpsert(runtime, { type: 'notify', messages: [message] }));
     const toAdmin = (message) => onMessageUpsert({ messages: [message] });
+    // The admin bot learns it is in the group from the message itself; these checks are about a
+    // group the main account is not in, so that is forgotten again afterwards.
     const everyone = async (message) => {
       await toWorker(first, message);
       await toWorker(second, message);
       await toAdmin(message);
+      state.groups.delete(group);
     };
+    state.groups.delete(group);
 
     await toWorker(first, groupMessage(',allow here on', { fromMe: true }));
     assert.match(first.sent.at(-1).content.text, /Akses publik worker di chat ini: aktif/);
@@ -655,6 +659,20 @@ test('worker allow here opens a group to one bot only, with the admin bot allow 
     await everyone(groupMessage(',backup'));
     assert.deepEqual(counts(), before, 'non public commands are not answered for other people');
 
+    // The main account is in the group too: it answers, with the commands the worker opened.
+    await state.commandAccess.setAll(false);
+    state.groups.set(group, { id: group });
+    before = counts();
+    await toWorker(first, groupMessage(',help'));
+    await toWorker(second, groupMessage(',help'));
+    const shared = groupMessage(',help');
+    await toWorker(first, shared);
+    await toAdmin(shared);
+    assert.equal(first.sent.length, before[0], 'the worker stays quiet when the main account is in the group');
+    assert.equal(ownerSent.length, before[2] + 1, 'the main account answers for the worker');
+    state.groups.delete(group);
+    await state.commandAccess.setAll(true);
+
     await state.commandAccess.setHere(group, true);
     before = counts();
     await everyone(groupMessage(',help'));
@@ -680,6 +698,7 @@ test('worker allow here opens a group to one bot only, with the admin bot allow 
   } finally {
     Object.assign(WORKER_COMMAND_DELAY_MS, { min: 1000, max: 2500 });
     workerRuntimes.clear();
+    state.groups.delete(group);
     Object.assign(state, previous);
     await fs.rm(dir, { recursive: true, force: true });
   }

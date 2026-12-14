@@ -4,7 +4,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { NotifyLimiter, matchTrigger, normalizeNotifyMode, parseTriggers, shouldNotify } from '../src/notifications.js';
-import { RECORDING_SERVICES, findWorkerService, recordsChats, workerCommandAllowed } from '../src/workerServices.js';
+import { RECORDING_SERVICES, WORKER_DEFAULT_COMMANDS, findWorkerService, recordsChats, workerCommandAllowed, workerPublicCommandAllowed } from '../src/workerServices.js';
 import { ReminderScheduler } from '../src/reminders.js';
 import { BotStateStore } from '../src/botState.js';
 import { emitOwnUpsert } from '../src/messaging.js';
@@ -120,4 +120,14 @@ test('emitOwnUpsert re-emits a relayed message as an append upsert', () => {
   emitOwnUpsert(message, sock);
   emitOwnUpsert({ key: {} }, sock);
   assert.deepEqual(events, [['messages.upsert', { type: 'append', messages: [message] }]]);
+});
+
+test('allow here on a worker opens the same commands as its default-command setting', () => {
+  for (const name of WORKER_DEFAULT_COMMANDS) {
+    assert.equal(workerPublicCommandAllowed({ service: null }, name), true, `${name}: no service, always on`);
+    assert.equal(workerPublicCommandAllowed({ service: 'important', allowDefaultCommands: true }, name), true, `${name}: default on`);
+    assert.equal(workerPublicCommandAllowed({ service: 'important', allowDefaultCommands: false }, name), false, `${name}: default off`);
+  }
+  assert.equal(workerPublicCommandAllowed({ service: 'important' }, 'help'), true);
+  assert.equal(workerPublicCommandAllowed({ service: null }, 'backup'), false);
 });

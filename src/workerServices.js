@@ -5,8 +5,10 @@ export const WORKER_DEFAULT_COMMANDS = new Set([
   's', 'stext', 'smeme', 'rs', 'resend', 'qr', 'topdf', 'tovideo', 'stimpa', 'toimg', 'dl', 'yt', 'ig', 'tt', 'sb', 'm', 'ai', 'chat'
 ]);
 
-// Commands other people may use in a chat the worker operator opened with ,allow here on.
-export const WORKER_PUBLIC_COMMANDS = new Set(['help', 's', 'sb', 'm', 'stext', 'smeme', 'rs', 'resend', 'qr', 'tovideo', 'stimpa', 'dl', 'yt', 'ig', 'tt', 'ai', 'chat']);
+// Commands other people may use in a chat the worker operator opened with ,allow here on: help plus
+// every default command, filtered per worker by workerCommandAllowed (a worker with a service only
+// opens them when its default commands are on).
+export const WORKER_PUBLIC_COMMANDS = new Set(['help', ...WORKER_DEFAULT_COMMANDS]);
 
 export const WORKER_PUBLIC_CHAT_LIMIT = 2;
 

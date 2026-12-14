@@ -3248,8 +3248,7 @@ async function handleButton(message, command) {
 async function handleAllow(message, command) {
   const jid = message.key.remoteJid;
   const { scope, enabled } = parseAllowArgs(command.args);
-  const commands = ['help', 's', 'smeme', 'resend', 'qr', 'tovideo', 'stimpa']
-    .filter((name) => PUBLIC_COMMANDS.has(name))
+  const commands = [...PUBLIC_COMMANDS]
     .map((name) => `${COMMAND_PREFIX}${name}`)
     .join(', ');
   if (scope === 'all') {
@@ -4075,6 +4074,8 @@ async function onMessageUpsert(event) {
       }
 
       rememberMessageDirectory(message);
+      // A message from a group means the main account is in it (groups joined after startup).
+      if (jid.endsWith('@g.us') && !state.groups.has(jid) && !isWebSynthetic(message)) state.groups.set(jid, { id: jid });
       state.viewOnceCache.remember(message);
       rememberSoundSticker(message);
       if (!message.message?.protocolMessage && !isWebSynthetic(message)) await maybeMirrorChangedMessage(message);
@@ -4137,7 +4138,9 @@ async function onMessageUpsert(event) {
         const skipped = (reason) => logger.info('Command skipped', { command: command.name, jid, actor: context.actorJid, owner: context.isOwner, reason }).catch(() => {});
         if (!context.isOwner && isBotActor(context.actorJid, { skipOwner: true })) { skipped('bot actor'); continue; }
         if (!context.isOwner && !context.isAdmin && groupHeldByWorker(jid)) { skipped('group held by worker'); continue; }
-        if (!archiveDm && !state.commandAccess?.canUseAs(command.name, jid, context.actorJid, { owner: context.isOwner }) && !(sessionActive && canControlSession)) { skipped('no command access'); continue; }
+        const viaWorker = !context.isOwner && workerOpenedGroupForOwner(jid);
+        const workerAllows = Boolean(viaWorker && workerPublicCommandAllowed(viaWorker, command.name));
+        if (!archiveDm && !workerAllows && !state.commandAccess?.canUseAs(command.name, jid, context.actorJid, { owner: context.isOwner }) && !(sessionActive && canControlSession)) { skipped('no command access'); continue; }
         if (!context.isOwner && !claimPublicCommand(message)) { skipped('claimed by another bot'); continue; }
         if (canControlSession && !sessionActorMatches) {
           await handleCommand(message, command, { ...context, actorJid: sessionControlActor(jid, context.actorJid, context.isOwner) });
@@ -4428,6 +4431,16 @@ async function connect() {
   });
   sock.ev.on('groups.update', (groups) => {
     for (const group of groups || []) state.chatDirectory.remember(group.id, group.subject);
+  });
+  // Membership of the main account (decides who answers in a group a worker opened).
+  sock.ev.on('groups.upsert', (groups) => {
+    for (const group of groups || []) if (group?.id) state.groups.set(group.id, group);
+  });
+  sock.ev.on('group-participants.update', ({ id, participants = [], action } = {}) => {
+    if (!id || action !== 'remove') return;
+    const own = [sock.user?.id, sock.user?.lid].filter(Boolean);
+    const leaving = participants.map((item) => (typeof item === 'string' ? item : item?.id || item?.phoneNumber || ''));
+    if (leaving.some((jid) => own.some((self) => sameActor(self, jid)))) state.groups.delete(id);
   });
   sock.ev.on('connection.update', async (update) => {
     const { connection, lastDisconnect, qr } = update;
@@ -5125,17 +5138,31 @@ function isBotActor(actorJid, { skipOwner = false, skipWorkerId = null } = {}) {
     && [worker.phoneJid, worker.lidJid].some((jid) => sameActor(jid, actorJid)));
 }
 
-// An online worker that opened a group keeps it, unless the admin bot opened that group with allow here.
-// allow all on the admin bot is only a fallback for groups no worker holds.
+// A group a worker opened with allow here: when the main account is in that group too (online,
+// bot not paused), the main account answers the public commands and the worker stays quiet; the
+// commands are the ones the worker would allow (its default-command setting included). Without
+// the main account in the group, the online worker answers.
+function ownerAnswersInGroup(jid) {
+  return Boolean(jid?.endsWith('@g.us') && ownerState.connected && ownerState.botState?.isEnabled?.() !== false
+    && ownerState.groups?.has(jid));
+}
+
 function groupHeldByWorker(jid) {
-  if (!jid?.endsWith('@g.us') || ownerState.commandAccess?.isHere(jid)) return null;
+  if (!jid?.endsWith('@g.us') || ownerState.commandAccess?.isHere(jid) || ownerAnswersInGroup(jid)) return null;
   const holder = ownerState.workerStore?.publicChatHolder(jid);
   return holder && workerRuntimes.get(holder.id)?.connection?.connected ? holder : null;
+}
+
+// The worker that opened this group, when the main account answers for it (see above).
+function workerOpenedGroupForOwner(jid) {
+  if (!ownerAnswersInGroup(jid)) return null;
+  return ownerState.workerStore?.publicChatHolder(jid) || null;
 }
 
 function workerYieldsToAdmin(jid, actorJid) {
   if (!ownerState.connected || !jid?.endsWith('@g.us')) return false;
   if (ownerState.commandAccess?.isHere(jid)) return true;
+  if (ownerAnswersInGroup(jid)) return true;
   return Boolean(ownerState.commandAccess?.isAdmin(actorJid) && ownerState.commandAccess.isOpen(jid));
 }
 
@@ -5711,9 +5738,22 @@ async function setupImportant() {
       services: () => ({
         services: WORKER_SERVICES.map(({ name, description }) => ({ name, description })),
         workers: (state.workerStore?.list() || []).filter((worker) => worker.status !== 'logged_out').map((worker) => ({
-          id: worker.id, name: worker.name || '', phone: worker.phone, status: worker.status, service: worker.service || null
+          id: worker.id,
+          name: worker.name || '',
+          phone: worker.phone,
+          status: worker.status,
+          service: worker.service || null,
+          // A worker without a service always has its default commands.
+          defaultCommands: !worker.service || Boolean(worker.allowDefaultCommands)
         }))
       }),
+      setDefaultCommands: async (id, enabled) => {
+        const worker = state.workerStore.get(Number(id));
+        if (!worker) throw new UserInputError('Worker tidak ditemukan.');
+        await state.workerStore.update(worker.id, { allowDefaultCommands: Boolean(enabled) });
+        await logger.info('Worker default commands changed from Web UI', { workerId: worker.id, enabled: Boolean(enabled) });
+        return { id: worker.id, defaultCommands: !worker.service || Boolean(enabled) };
+      },
       setService: (id, name) => setWorkerServiceFromWeb(id, name),
       notifySettings: () => notifySettings(),
       setNotifySettings: (body) => setNotifySettings(body),

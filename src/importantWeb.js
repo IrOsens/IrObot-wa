@@ -390,6 +390,12 @@ export class ImportantWeb {
       if (!this.workers.setService) { json(res, 404, { error: 'Tidak tersedia.' }); return; }
       const body = await readJson(req);
       try {
+        // { defaultCommands: true|false } toggles the worker's default commands; { service } switches service.
+        if (typeof body?.defaultCommands === 'boolean') {
+          if (!this.workers.setDefaultCommands) { json(res, 404, { error: 'Tidak tersedia.' }); return; }
+          json(res, 200, { ok: true, ...(await this.workers.setDefaultCommands(Number(serviceMatch[1]), body.defaultCommands)) });
+          return;
+        }
         json(res, 200, { ok: true, ...(await this.workers.setService(Number(serviceMatch[1]), body?.service ?? null)) });
       } catch (error) {
         json(res, 400, { error: error.message });

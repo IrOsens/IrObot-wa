@@ -1319,9 +1319,10 @@ function renderServices({ services = [], workers = [] }) {
   list.replaceChildren();
   $('service-status').textContent = workers.length ? '' : 'Belum ada worker. Tambah lewat ,jadibot.';
   for (const worker of workers) {
-    const row = el('label', 'service-row');
+    const row = el('div', 'service-row');
     const name = el('span', '', `${worker.name || prettyNumber(worker.phone)} `);
     name.append(el('small', '', `#${worker.id}`));
+    const defaults = defaultCommandsToggle(worker);
     const select = el('select');
     select.setAttribute('aria-label', `Service worker #${worker.id}`);
     select.append(new Option('Tanpa service', ''));
@@ -1334,9 +1335,39 @@ function renderServices({ services = [], workers = [] }) {
     remove.setAttribute('aria-label', `Hapus worker ${worker.name || prettyNumber(worker.phone)}`);
     remove.append(icon('<path d="M3 6h18"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6M14 11v6"/>'));
     remove.addEventListener('click', (event) => { event.preventDefault(); openDeleteWorker(worker); });
-    row.append(name, select, remove);
+    row.append(name, defaults, select, remove);
     list.append(row);
   }
+}
+
+// "Cmd default": lets a worker with a service (and people in chats it opened with ,allow here on)
+// use the default commands (,s, ,sb, ,m, ,dl …). A worker without a service always has them.
+function defaultCommandsToggle(worker) {
+  const label = el('label', 'default-cmd');
+  const box = el('input');
+  box.type = 'checkbox';
+  box.checked = Boolean(worker.defaultCommands);
+  box.disabled = !worker.service;
+  label.title = worker.service
+    ? 'Command default (,s, ,sb, ,m, ,dl, ,ai …) untuk worker ini dan chat yang dibuka dengan ,allow here on.'
+    : 'Worker tanpa service selalu memakai command default.';
+  label.append(box, el('span', '', 'Cmd default'));
+  box.addEventListener('change', async () => {
+    const enabled = box.checked;
+    box.disabled = true;
+    displayError('settings-error');
+    try {
+      await api(`/api/worker-services/${worker.id}`, { method: 'PUT', body: JSON.stringify({ defaultCommands: enabled }) });
+      worker.defaultCommands = enabled;
+      $('service-status').textContent = `Command default ${workerName(worker)} ${enabled ? 'aktif' : 'mati'}.`;
+    } catch (error) {
+      box.checked = !enabled;
+      displayError('settings-error', error.message);
+    } finally {
+      box.disabled = !worker.service;
+    }
+  });
+  return label;
 }
 
 async function changeService(worker, select) {
@@ -1348,9 +1379,12 @@ async function changeService(worker, select) {
     await api(`/api/worker-services/${worker.id}`, { method: 'PUT', body: JSON.stringify({ service: next || null }) });
     worker.service = next || null;
     const records = (name) => name === 'important' || name === 'second';
-    $('service-status').textContent = records(next) && !records(previous)
+    const message = records(next) && !records(previous)
       ? `${workerName(worker)} mulai dicatat lagi.`
       : records(previous) && !records(next) ? `${workerName(worker)} berhenti dicatat. Log lama tetap tersimpan.` : 'Service disimpan.';
+    // Re-read: the "Cmd default" box depends on the service.
+    await loadServices();
+    $('service-status').textContent = message;
     await refreshWorkers();
     loadNotify();
   } catch (error) {
