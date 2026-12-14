@@ -711,7 +711,7 @@ test('Web UI sticker library and saved previews: list, picture, favorite, send, 
     },
     stickers: {
       list: async () => ({ accounts: { me: [{ id, favorite }], 7: [] }, favorites: favorite ? [{ id, favorite }] : [] }),
-      read: async (sid) => (sid === id ? { id, buffer: Buffer.from('RIFFwebp') } : null),
+      read: async (sid) => (sid === id ? { id, buffer: Buffer.from('RIFFwebp'), audio: Buffer.from('OggS') } : sid === 'c'.repeat(32) ? { id: sid, buffer: Buffer.from('RIFFwebp'), audio: null } : null),
       favorite: async (sid, on) => { favorite = on; return on; },
       onChange: (listener) => { changed = listener; }
     },
@@ -739,6 +739,10 @@ test('Web UI sticker library and saved previews: list, picture, favorite, send, 
     assert.equal(picture.headers.get('content-type'), 'image/webp');
     assert.match(picture.headers.get('cache-control'), /immutable/);
     assert.equal((await fetch(`${base}/api/stickers/${'b'.repeat(32)}`, { headers: withCookie })).status, 404);
+    const sound = await fetch(`${base}/api/stickers/${id}/audio`, { headers: withCookie });
+    assert.equal(sound.headers.get('content-type'), 'audio/ogg');
+    assert.equal(Buffer.from(await sound.arrayBuffer()).toString(), 'OggS');
+    assert.equal((await fetch(`${base}/api/stickers/${'c'.repeat(32)}/audio`, { headers: withCookie })).status, 404, 'silent sticker has no audio');
 
     const fav = await fetch(`${base}/api/stickers/${id}/favorite`, { method: 'PUT', headers: withCookie, body: JSON.stringify({ favorite: true }) });
     assert.equal((await fav.json()).favorite, true);

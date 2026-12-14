@@ -84,11 +84,13 @@ code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; fo
 /* Shell */
 .app { height: 100%; height: 100dvh; display: flex; flex-direction: column; }
 .topbar { display: flex; align-items: center; gap: 12px; padding: 8px 12px; background: var(--green); color: #fff; min-height: 56px; }
-.tabs { display: flex; gap: 6px; overflow-x: auto; flex: 1; scrollbar-width: none; }
+/* The tabs take only the room they need, so the hide arrow sits right after the last tab and
+   moves right as workers are added; with many tabs (or on a phone) they fill the bar and scroll
+   sideways, and the arrow stays at the edge. */
+.tabs { display: flex; gap: 6px; overflow-x: auto; flex: 0 1 auto; min-width: 0; scrollbar-width: none; overscroll-behavior-x: contain; }
 .tabs::-webkit-scrollbar { display: none; }
 .tabs[hidden] { display: none; }
-.tabs-toggle { color: #fff; flex: none; }
-.tabs-collapsed .tabs-toggle { margin-right: auto; }
+.tabs-toggle { color: #fff; flex: none; margin-right: auto; }
 .tab { display: flex; align-items: center; gap: 8px; padding: 5px 12px 5px 5px; border: 0; border-radius: 20px; background: rgba(255,255,255,.12); color: #fff; white-space: nowrap; }
 .tab:hover { background: rgba(255,255,255,.2); }
 .tab.active { background: #fff; color: var(--green-dark); }
@@ -577,7 +579,11 @@ select.field { max-width: 100%; }
 .sticker-send:hover, .sticker-send:focus-visible { background: var(--hover); }
 .sticker-send:disabled { opacity: .5; cursor: progress; }
 .sticker-send img { width: 100%; height: 100%; object-fit: contain; pointer-events: none; }
-.sticker-sound { position: absolute; left: 4px; bottom: 4px; padding: 1px 5px; border-radius: 8px; background: rgba(11,20,26,.55); color: #fff; font-size: 11px; pointer-events: none; }
+/* ♪ preview button on sound stickers: plays the audio without sending. */
+.sticker-sound { position: absolute; left: 2px; bottom: 2px; min-width: 24px; height: 24px; padding: 0 6px; display: grid; place-items: center; border: 0; border-radius: 12px;
+  background: rgba(11,20,26,.6); color: #fff; font-size: 12px; line-height: 1; cursor: pointer; }
+.sticker-sound:hover, .sticker-sound:focus-visible { background: rgba(11,20,26,.85); }
+.sticker-sound.playing { background: var(--green); }
 .sticker-star { position: absolute; top: 2px; right: 2px; width: 26px; height: 26px; padding: 0; display: grid; place-items: center; border: 0; border-radius: 50%;
   background: rgba(11,20,26,.42); color: #fff; opacity: 0; transition: opacity .15s; cursor: pointer; }
 .sticker-star .i { width: 15px; height: 15px; }

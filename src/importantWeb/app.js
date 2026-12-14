@@ -237,7 +237,17 @@ function renderTabs() {
     tabs.append(tab);
     if (tab.dataset.worker === focused) tab.focus({ preventScroll: true });
   }
+  // Many workers: the row scrolls sideways; keep the open one in view.
+  tabs.querySelector('.tab.active')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
 }
+
+// A mouse wheel scrolls the worker row sideways (touch and trackpads already do).
+$('tabs').addEventListener('wheel', (event) => {
+  const tabs = event.currentTarget;
+  if (tabs.scrollWidth <= tabs.clientWidth || Math.abs(event.deltaX) > Math.abs(event.deltaY)) return;
+  tabs.scrollLeft += event.deltaY;
+  event.preventDefault();
+}, { passive: false });
 
 function renderWorkerCard() {
   const worker = state.workers.find((item) => item.id === state.workerId);
@@ -1732,6 +1742,7 @@ function renderStickers() {
       : 'Belum ada stiker masuk di akun ini.'));
     return;
   }
+  stopStickerPreview();
   grid.replaceChildren(...items.map((item) => {
     const cell = el('div', `sticker-cell${item.favorite ? ' is-favorite' : ''}`);
     const send = el('button', 'sticker-send');
@@ -1743,7 +1754,6 @@ function renderStickers() {
     img.loading = 'lazy';
     img.decoding = 'async';
     send.append(img);
-    if (item.sound) send.append(el('span', 'sticker-sound', '♪'));
     send.addEventListener('click', () => sendSticker(item, send));
     const star = el('button', 'sticker-star');
     star.type = 'button';
@@ -1753,8 +1763,48 @@ function renderStickers() {
     star.append(icon(STAR));
     star.addEventListener('click', () => toggleFavorite(item));
     cell.append(send, star);
+    if (item.sound) cell.append(soundPreviewButton(item));
     return cell;
   }));
+}
+
+// ♪ on a sound sticker: plays its audio here without sending it. One preview at a time; pressing
+// the playing one again stops it.
+const stickerPreview = { audio: null, button: null };
+function stopStickerPreview() {
+  stickerPreview.audio?.pause();
+  if (stickerPreview.button) {
+    stickerPreview.button.textContent = '♪';
+    stickerPreview.button.classList.remove('playing');
+    stickerPreview.button.setAttribute('aria-label', 'Putar suara stiker');
+  }
+  stickerPreview.audio = null;
+  stickerPreview.button = null;
+}
+
+function soundPreviewButton(item) {
+  const button = el('button', 'sticker-sound', '♪');
+  button.type = 'button';
+  button.title = 'Dengar suaranya (tidak dikirim)';
+  button.setAttribute('aria-label', 'Putar suara stiker');
+  button.addEventListener('click', (event) => {
+    event.stopPropagation();
+    const same = stickerPreview.button === button;
+    stopStickerPreview();
+    if (same) return;
+    const audio = new Audio(`/api/stickers/${item.id}/audio`);
+    stickerPreview.audio = audio;
+    stickerPreview.button = button;
+    button.textContent = '■';
+    button.classList.add('playing');
+    button.setAttribute('aria-label', 'Hentikan suara stiker');
+    audio.addEventListener('ended', () => { if (stickerPreview.audio === audio) stopStickerPreview(); });
+    audio.play().catch(() => {
+      if (stickerPreview.audio === audio) stopStickerPreview();
+      composeStatus('❌ Suara stiker tidak bisa diputar di browser ini.', { error: true });
+    });
+  });
+  return button;
 }
 
 async function openStickers() {
@@ -1771,6 +1821,7 @@ async function openStickers() {
 }
 
 function closeStickers() {
+  stopStickerPreview();
   $('sticker-panel').hidden = true;
   $('compose-sticker').setAttribute('aria-expanded', 'false');
   $('compose-sticker').classList.remove('active');

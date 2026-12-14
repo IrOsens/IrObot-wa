@@ -480,7 +480,7 @@ export class ImportantWeb {
       json(res, 200, await this.stickerLibrary());
       return;
     }
-    const stickerRoute = pathname.match(/^\/api\/stickers\/([a-f0-9]{32})(?:\/(favorite))?$/);
+    const stickerRoute = pathname.match(/^\/api\/stickers\/([a-f0-9]{32})(?:\/(favorite|audio))?$/);
     if (stickerRoute && this.stickers) {
       const [, id, action] = stickerRoute;
       if (!action && req.method === 'GET') {
@@ -488,6 +488,13 @@ export class ImportantWeb {
         if (!item) { json(res, 404, { error: 'Stiker tidak ditemukan.' }); return; }
         // Content-addressed: the same id is always the same picture.
         send(res, 200, item.buffer, { 'Content-Type': 'image/webp', 'Cache-Control': 'private, max-age=31536000, immutable' });
+        return;
+      }
+      // Sound sticker preview in the sticker panel (Ogg Opus, as stored).
+      if (action === 'audio' && req.method === 'GET') {
+        const item = await this.stickers.read(id);
+        if (!item?.audio) { json(res, 404, { error: 'Stiker ini tidak bersuara.' }); return; }
+        send(res, 200, item.audio, { 'Content-Type': 'audio/ogg', 'Cache-Control': 'private, max-age=31536000, immutable' });
         return;
       }
       if (action === 'favorite' && req.method === 'PUT') {
