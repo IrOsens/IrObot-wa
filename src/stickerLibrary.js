@@ -136,6 +136,23 @@ export class StickerLibrary extends EventEmitter {
     });
   }
 
+  // Moves an account's list to a new key (worker ids are renumbered 1, 2, 3, ...).
+  renameAccount(from, to) {
+    return this.serial(async (data) => {
+      const fromKey = accountKey(from);
+      const toKey = accountKey(to);
+      if (fromKey === toKey) return;
+      const items = data.accounts[fromKey];
+      const stale = (data.accounts[toKey] || []).map((item) => item.id);
+      delete data.accounts[fromKey];
+      if (items) data.accounts[toKey] = items;
+      else delete data.accounts[toKey];
+      await this.save(data);
+      await this.removeFilesIfUnused(data, stale);
+      this.emit('change', { account: toKey });
+    });
+  }
+
   // Drops an account's list (worker removed or its archive purged). Favorites stay.
   clearAccount(account) {
     return this.serial(async (data) => {

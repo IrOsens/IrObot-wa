@@ -166,6 +166,34 @@ export class WorkerStore {
     return this.update(id, { status: 'offline', loggedOutAt: null });
   }
 
+  // Worker ids kept as 1, 2, 3, ... in id order. Returns [[oldId, newId], ...] for the workers
+  // whose id must change, in ascending order (every target id is free once earlier moves ran).
+  compactPlan() {
+    return [...this.data.workers]
+      .sort((a, b) => a.id - b.id)
+      .map((worker, index) => [worker.id, index + 1])
+      .filter(([from, to]) => from !== to);
+  }
+
+  // Apply a compactPlan(): move each worker's folder (active or archive) and rewrite its id.
+  // The caller stops the affected connections first so nothing writes into a folder mid-move.
+  async renumber(plan) {
+    for (const [from, to] of plan) {
+      const worker = this.get(from);
+      if (!worker) continue;
+      const base = worker.status === 'logged_out' ? this.archiveDir : this.rootDir;
+      const target = path.join(base, String(to));
+      await fs.rm(target, { recursive: true, force: true });
+      await fs.rename(path.join(base, String(from)), target).catch((error) => {
+        if (error.code !== 'ENOENT') throw error;
+      });
+      worker.id = to;
+    }
+    this.data.workers.sort((a, b) => a.id - b.id);
+    this.data.nextId = this.data.workers.length + 1;
+    await this.save();
+  }
+
   // Permanently drop a worker from the list and delete its folders (active and archive).
   async remove(id) {
     const worker = this.get(id);

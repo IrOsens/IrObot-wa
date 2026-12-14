@@ -372,6 +372,15 @@ export class ImportantWeb {
       return;
     }
     const serviceMatch = pathname.match(/^\/api\/worker-services\/(\d+)$/);
+    if (serviceMatch && req.method === 'DELETE') {
+      if (!this.workers.remove) { json(res, 404, { error: 'Tidak tersedia.' }); return; }
+      try {
+        json(res, 200, { ok: true, ...(await this.workers.remove(Number(serviceMatch[1]))) });
+      } catch (error) {
+        json(res, 400, { error: error.message });
+      }
+      return;
+    }
     if (serviceMatch && req.method === 'PUT') {
       if (!this.workers.setService) { json(res, 404, { error: 'Tidak tersedia.' }); return; }
       const body = await readJson(req);

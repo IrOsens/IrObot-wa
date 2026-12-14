@@ -402,6 +402,28 @@ export class ImportantStore extends EventEmitter {
     }
   }
 
+  // Move a worker's whole log folder to a new id (worker ids are renumbered 1, 2, 3, ...).
+  // Pending index/secret writes are flushed first; anything already at the new id is stale
+  // (left by a deleted worker) and is replaced.
+  renameWorker(fromId, toId) {
+    return this.serial(fromId, async () => {
+      const key = workerKey(fromId);
+      const value = this.workers.get(key);
+      if (value) {
+        await this.saveIndex(fromId).catch(() => {});
+        await this.saveSecrets(fromId).catch(() => {});
+        clearTimeout(value.saveTimer);
+        clearTimeout(value.secretTimer);
+        this.workers.delete(key);
+      }
+      this.workers.delete(workerKey(toId));
+      await fs.rm(this.dir(toId), { recursive: true, force: true, maxRetries: 3 });
+      await fs.rename(this.dir(fromId), this.dir(toId)).catch((error) => {
+        if (error.code !== 'ENOENT') throw error;
+      });
+    });
+  }
+
   purgeAll(workerId) {
     return this.serial(workerId, async () => {
       const value = await this.state(workerId);

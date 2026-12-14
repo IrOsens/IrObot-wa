@@ -4892,6 +4892,8 @@ async function startWorker(worker) {
 
 async function startAllWorkers() {
   await fs.rm(WORKERS_PENDING_DIR, { recursive: true, force: true });
+  // Close gaps left by earlier deletions (ids 2, 3, 4 become 1, 2, 3) before anything connects.
+  await compactWorkerIds().catch((error) => logger.error('Worker renumber failed', { error: error.message }));
   for (const worker of state.workerStore.activeWorkers()) {
     await state.workerStore.update(worker.id, { status: 'offline' });
     startWorker(worker).catch((error) => logger.error('Worker start failed', { worker: worker.id, error: error.message }));
@@ -4939,14 +4941,60 @@ async function handleWorkerLoggedOut(runtime) {
 
 // Fully delete a worker: stop its live connection, drop it from the list, remove its folders.
 // After this the number is no longer treated as a bot account (isBotActor).
+// Its Important log and sticker list go too, then the remaining ids are renumbered 1, 2, 3, ...
 async function removeWorkerCompletely(id) {
   const workerId = Number(id);
   const runtime = workerRuntimes.get(workerId);
   if (runtime) { runtime.connection?.stop?.(); workerRuntimes.delete(workerId); }
   if (adminWorkerSession?.workerId === workerId) adminWorkerSession = null;
   const worker = await state.workerStore.remove(workerId);
+  await state.important?.store.purgeAll(workerId).catch((error) => logger.warn('Important purge failed', { workerId, error: error.message }));
+  await state.important?.stickers?.clearAccount(workerId).catch(() => {});
+  await compactWorkerIds({ restart: true });
   await syncImportantWeb().catch(() => {});
   return worker;
+}
+
+// Keep worker ids 1, 2, 3, ... with no gaps. Each moved worker's connection is stopped, its
+// session folder, Important log and sticker list move to the new id, then it is started again.
+// Old Important media links that carry the previous id stop resolving.
+let workerIdChain = Promise.resolve();
+function compactWorkerIds({ restart = false } = {}) {
+  const run = workerIdChain.then(async () => {
+    const plan = state.workerStore.compactPlan();
+    if (!plan.length) {
+      if (state.workerStore.data.nextId !== state.workerStore.list().length + 1) await state.workerStore.renumber([]);
+      return [];
+    }
+    const moved = plan.map(([from]) => from);
+    const restartIds = [];
+    for (const from of moved) {
+      const runtime = workerRuntimes.get(from);
+      if (!runtime) continue;
+      runtime.connection?.stop?.();
+      workerRuntimes.delete(from);
+      restartIds.push(from);
+    }
+    if (moved.includes(adminWorkerSession?.workerId)) adminWorkerSession = null;
+    // Give Baileys a moment to finish writing session files before the folders move.
+    if (restartIds.length) await wait(1500);
+    for (const [from, to] of plan) {
+      await state.important?.store.renameWorker(from, to);
+      await state.important?.stickers?.renameAccount(from, to);
+    }
+    await state.workerStore.renumber(plan);
+    await logger.info('Worker ids renumbered', { plan });
+    if (restart) {
+      for (const [from, to] of plan) {
+        if (!restartIds.includes(from)) continue;
+        const worker = state.workerStore.get(to);
+        if (worker && worker.status !== 'logged_out') startWorker(worker).catch((error) => logger.error('Worker start failed', { worker: to, error: error.message }));
+      }
+    }
+    return plan;
+  });
+  workerIdChain = run.catch(() => {});
+  return run;
 }
 
 async function runWorkerHousekeeping() {
@@ -5613,7 +5661,14 @@ async function setupImportant() {
           id: worker.id, name: worker.name || '', phone: worker.phone, status: worker.status, service: worker.service || null
         }))
       }),
-      setService: (id, name) => setWorkerServiceFromWeb(id, name)
+      setService: (id, name) => setWorkerServiceFromWeb(id, name),
+      remove: async (id) => {
+        const worker = state.workerStore.get(Number(id));
+        if (!worker) throw new UserInputError('Worker tidak ditemukan.');
+        await removeWorkerCompletely(worker.id);
+        await state.important?.web?.start().catch(() => {});
+        return { id: worker.id };
+      }
     }
   });
   state.important = { store, auth, recorder, web, stickers };
