@@ -64,41 +64,79 @@ function decodeEntities(text) {
     .replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>');
 }
 
-// The results grid is in document order, so the first play('/media/sounds/....mp3', ...) is the
-// top-left button — exactly the "first result" we want. The title is the first instant-link text.
-export function parseFirstInstant(html) {
+// The results grid is in document order, so play('/media/sounds/....mp3', ...) calls appear
+// left-to-right, top-to-bottom. Each button is followed by its instant-link title, so a title is
+// paired with the play() before it (and before the next play()).
+const PLAY_RE = /play\(\s*(?:&#39;|&apos;|['"])(\/media\/sounds\/[^'"&]+?\.mp3)/gi;
+const TITLE_RE = /class="instant-link[^"]*"[^>]*>([^<]+)</i;
+
+export function parseInstants(html) {
   const text = String(html || '');
-  const match = /play\(\s*(?:&#39;|&apos;|['"])(\/media\/sounds\/[^'"&]+?\.mp3)/i.exec(text);
-  if (!match) return null;
-  const titleMatch = /class="instant-link[^"]*"[^>]*>([^<]+)</i.exec(text);
-  return {
-    url: BASE + decodeEntities(match[1]),
-    title: titleMatch ? decodeEntities(titleMatch[1]).trim() : null
-  };
+  const matches = [...text.matchAll(PLAY_RE)];
+  const seen = new Set();
+  const results = [];
+  matches.forEach((match, i) => {
+    const url = BASE + decodeEntities(match[1]);
+    if (seen.has(url)) return;
+    seen.add(url);
+    const end = i + 1 < matches.length ? matches[i + 1].index : text.length;
+    const titleMatch = TITLE_RE.exec(text.slice(match.index, end));
+    results.push({ url, title: titleMatch ? decodeEntities(titleMatch[1]).trim() : null });
+  });
+  return results;
 }
 
-// Resolve a keyword to the top myinstants result's direct mp3 URL (+ its title). Throws a
-// UserInputError the caller can show as-is when the keyword is empty or has no match.
-export async function searchSfx(keyword, { fetchImpl = politeFetch } = {}) {
+export function parseFirstInstant(html) {
+  return parseInstants(html)[0] || null;
+}
+
+// Resolve a keyword to a myinstants result's direct mp3 URL (+ its title). `index` picks the Nth
+// result (0 = top-left) and wraps around when it runs past the last one; the returned object also
+// carries `index` (the one actually used) and `total`. Throws a UserInputError the caller can show
+// as-is when the keyword is empty or has no match.
+export async function searchSfx(keyword, { fetchImpl = politeFetch, index = 0 } = {}) {
   const query = String(keyword || '').trim();
   if (!query) throw new UserInputError('Kasih kata kunci: ,sb <teks>.');
   const cacheKey = query.toLowerCase();
-  const cached = cacheGet(cacheKey);
-  if (cached) return cached;
-  let response;
-  try {
-    response = await fetchImpl(`${SEARCH_URL}${encodeURIComponent(query)}`, {
-      headers: { 'user-agent': USER_AGENT, accept: 'text/html,*/*' }
-    });
-  } catch (error) {
-    throw new Error(`Pencarian SFX gagal: ${error.name === 'AbortError' ? 'timeout' : error.message}`);
+  let list = cacheGet(cacheKey);
+  if (!list) {
+    let response;
+    try {
+      response = await fetchImpl(`${SEARCH_URL}${encodeURIComponent(query)}`, {
+        headers: { 'user-agent': USER_AGENT, accept: 'text/html,*/*' }
+      });
+    } catch (error) {
+      throw new Error(`Pencarian SFX gagal: ${error.name === 'AbortError' ? 'timeout' : error.message}`);
+    }
+    if (response.status === 429) throw new UserInputError('myinstants lagi membatasi permintaan. Coba lagi sebentar.');
+    if (!response.ok) throw new Error(`Pencarian SFX gagal: HTTP ${response.status}`);
+    list = parseInstants(await response.text());
+    if (!list.length) throw new UserInputError(`Tidak ada SFX untuk "${query}".`);
+    cacheSet(cacheKey, list);
   }
-  if (response.status === 429) throw new UserInputError('myinstants lagi membatasi permintaan. Coba lagi sebentar.');
-  if (!response.ok) throw new Error(`Pencarian SFX gagal: HTTP ${response.status}`);
-  const found = parseFirstInstant(await response.text());
-  if (!found) throw new UserInputError(`Tidak ada SFX untuk "${query}".`);
-  cacheSet(cacheKey, found);
-  return found;
+  const picked = ((Math.trunc(Number(index)) || 0) % list.length + list.length) % list.length;
+  return { ...list[picked], index: picked, total: list.length };
+}
+
+// ,sb repeat cycling: per scope (chat + user), remember the last keyword and how many times in a
+// row it was used. Same keyword again -> next result; a different keyword resets the streak, so
+// going back to an earlier keyword starts from the top result again. Small and in-memory only.
+const SFX_STREAK_MAX = 1000;
+const sfxStreaks = new Map();
+
+function normalizeKeyword(keyword) {
+  return String(keyword || '').trim().toLowerCase().replace(/\s+/g, ' ');
+}
+
+export function nextSfxIndex(scope, keyword) {
+  const key = String(scope || '');
+  const normalized = normalizeKeyword(keyword);
+  const prev = sfxStreaks.get(key);
+  const index = prev && prev.keyword === normalized ? prev.index + 1 : 0;
+  sfxStreaks.delete(key);
+  sfxStreaks.set(key, { keyword: normalized, index });
+  while (sfxStreaks.size > SFX_STREAK_MAX) sfxStreaks.delete(sfxStreaks.keys().next().value);
+  return index;
 }
 
 // Download the mp3 into memory (never to disk). Returns a Buffer.

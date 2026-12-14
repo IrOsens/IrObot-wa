@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { parseFirstInstant, searchSfx, fetchSfxBuffer, mp3ToOpus } from '../src/sfx.js';
+import { parseFirstInstant, parseInstants, nextSfxIndex, searchSfx, fetchSfxBuffer, mp3ToOpus } from '../src/sfx.js';
 import { UserInputError } from '../src/errors.js';
 
 const SAMPLE = `
@@ -86,4 +86,30 @@ test('fetchSfxBuffer returns bytes and rejects an oversize file', async () => {
 
   const big = async () => ({ ok: true, status: 200, headers: new Map([['content-length', '99999999']]), arrayBuffer: async () => Buffer.alloc(0) });
   await assert.rejects(() => fetchSfxBuffer('https://x/a.mp3', { fetchImpl: big, maxBytes: 10 }), UserInputError);
+});
+
+test('parseInstants lists every result in order with its own title', () => {
+  const list = parseInstants(SAMPLE);
+  assert.deepEqual(list.map((x) => x.title), ['Tung tung sahur', 'aura of letter t']);
+  assert.equal(list[1].url, 'https://www.myinstants.com/media/sounds/aura-of-letter-t.mp3');
+});
+
+test('searchSfx index picks the Nth result and wraps around', async () => {
+  const fetchImpl = async () => ({ ok: true, status: 200, text: async () => SAMPLE });
+  const key = `idx-${Math.random().toString(36).slice(2)}`;
+  assert.equal((await searchSfx(key, { fetchImpl, index: 1 })).title, 'aura of letter t');
+  const wrapped = await searchSfx(key, { fetchImpl, index: 2 });
+  assert.equal(wrapped.title, 'Tung tung sahur');
+  assert.equal(wrapped.index, 0);
+  assert.equal(wrapped.total, 2);
+});
+
+test('nextSfxIndex steps on repeats and resets when the keyword changes', () => {
+  const scope = `chat-${Math.random()}`;
+  assert.equal(nextSfxIndex(scope, 'bruh'), 0);
+  assert.equal(nextSfxIndex(scope, '  BRUH '), 1);
+  assert.equal(nextSfxIndex(scope, 'bruh'), 2);
+  assert.equal(nextSfxIndex(scope, 'vine boom'), 0);
+  assert.equal(nextSfxIndex(scope, 'bruh'), 0);
+  assert.equal(nextSfxIndex(`${scope}-other`, 'bruh'), 0);
 });

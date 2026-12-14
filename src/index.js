@@ -76,7 +76,7 @@ import {
 } from './media.js';
 import { animatedStickerSeconds, crushStickerBuffer, detectBlackBars, isAnimatedMedia, makeSmemeSticker, makeSticker, parseSmemeArgs, parseStickerCommand, parseQualityValue, reverseSticker, stickerToAudioVideo, stickerToDownload } from './sticker.js';
 import { stickerEffectSettings, probeStickerStream, STICKER_DURATION_SECONDS } from './stickerEffects.js';
-import { searchSfx, fetchSfxBuffer, mp3ToOpus } from './sfx.js';
+import { searchSfx, fetchSfxBuffer, mp3ToOpus, nextSfxIndex } from './sfx.js';
 import {
   audioFromMedia, downloadStickerAudio, isAudioSourceMedia, prepareStickerAudio, stickerAudioOf
 } from './soundSticker.js';
@@ -375,6 +375,7 @@ const HELP_DETAILS = {
   sb: [
     'Format: ,sb <kata kunci>',
     'Mencari sound effect di myinstants.com dan mengirim hasil teratas (paling kiri atas) sebagai audio Opus yang bisa langsung diputar, dibalas ke pesanmu.',
+    'Kirim kata kunci yang sama lagi untuk hasil berikutnya (ke-2, ke-3, dst). Ganti kata kunci = mulai lagi dari hasil teratas.',
     'File tidak disimpan di server — hanya diteruskan sekali.',
     'Pakai SFX sebagai audio stiker: ,s -sb <kata kunci> (reply gambar/video/stiker). Pada ,stimpa: tambahkan -sb <kata kunci>.',
     'Contoh: ,sb tung tung sahur'
@@ -2131,15 +2132,17 @@ async function handleTopdf(message, command, actorJid) {
   registerSessionPrompt(sent.key, jid, actorJid);
 }
 
-// ,sb <keyword>: fetch the top myinstants SFX and reply with it as Ogg/Opus audio. The file only
-// lives in memory (a Buffer) and is never written to disk, so it costs no server storage.
+// ,sb <keyword>: fetch the top myinstants SFX and reply with it as Ogg/Opus audio. Repeating the
+// same keyword (same user, same chat) steps to the 2nd, 3rd, ... result; any other keyword resets
+// it. The file only lives in memory (a Buffer) and is never written to disk.
 async function handleSfx(message, command) {
   const jid = message.key.remoteJid;
   const keyword = String(command.rawArgs || '').trim();
   if (!keyword) throw new UserInputError(`Kasih kata kunci: ${cmd(`${COMMAND_PREFIX}sb <teks>`)}.`);
   // No progress/confirmation message: the audio reply itself is the result, so a separate
   // "sent" note would just clutter the chat. Only errors get a message.
-  const { url, title } = await searchSfx(keyword);
+  const index = nextSfxIndex(`${jid}|${messageActorJid(message)}`, keyword);
+  const { url, title } = await searchSfx(keyword, { index });
   const mp3 = await fetchSfxBuffer(url);
   // Send as Ogg/Opus (WhatsApp voice codec), converted in memory with no file on the server.
   const { buffer, mimetype, ext } = await mp3ToOpus(mp3, state.tools?.ffmpeg);
