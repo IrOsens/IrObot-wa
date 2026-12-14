@@ -1068,6 +1068,7 @@ test('ChangedMessageStore stores group JID allowlist and reloads small index', a
       logJid: '120363logs@g.us',
       logMessageId: 'LOG1'
     }, 10);
+    await store.flush();
 
     const reloaded = new ChangedMessageStore(file);
     await reloaded.load();

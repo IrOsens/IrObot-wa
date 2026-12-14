@@ -4,6 +4,7 @@ import path from 'node:path';
 import { STATUS_SAVE_FILE } from './config.js';
 import { renumberCollection } from './namedStore.js';
 import { displayPhoneFromJid, normalizePhoneToJid, sameJid, tryNormalizeJid } from './phone.js';
+import { atomicJson, quarantineCorrupt } from './storage.js';
 
 const DEFAULT_STORE = {
   nextId: 1,
@@ -20,7 +21,8 @@ export class StatusSaveStore {
   async load() {
     try {
       this.store = normalizeStore(JSON.parse(await fs.readFile(this.filePath, 'utf8')));
-    } catch {
+    } catch (error) {
+      if (error instanceof SyntaxError) await quarantineCorrupt(this.filePath);
       this.store = structuredClone(DEFAULT_STORE);
       await this.save();
     }
@@ -71,8 +73,7 @@ export class StatusSaveStore {
 
   async save() {
     this.store.updatedAt = new Date().toISOString();
-    await fs.mkdir(path.dirname(this.filePath), { recursive: true });
-    await fs.writeFile(this.filePath, `${JSON.stringify(normalizeStore(this.store), null, 2)}\n`);
+    await atomicJson(this.filePath, normalizeStore(this.store));
   }
 }
 

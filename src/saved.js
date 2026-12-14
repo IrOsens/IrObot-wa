@@ -5,6 +5,7 @@ import path from 'node:path';
 import { SAVED_MESSAGES_DIR, SAVED_MESSAGES_FILE } from './config.js';
 import { cleanupFiles } from './media.js';
 import { assertUniqueTitle } from './namedStore.js';
+import { atomicJson, quarantineCorrupt } from './storage.js';
 import {
   persistRecordedEntries,
   recordMessageEntry,
@@ -25,14 +26,14 @@ async function readStore(file = SAVED_MESSAGES_FILE) {
       nextId: Math.max(Number(parsed.nextId) || 1, maxId + 1),
       items
     };
-  } catch {
+  } catch (error) {
+    if (error instanceof SyntaxError) await quarantineCorrupt(file);
     return emptyStore();
   }
 }
 
 async function writeStore(store, file = SAVED_MESSAGES_FILE) {
-  await fs.mkdir(path.dirname(file), { recursive: true });
-  await fs.writeFile(file, `${JSON.stringify(store, null, 2)}\n`);
+  await atomicJson(file, store);
 }
 
 function slug(value) {

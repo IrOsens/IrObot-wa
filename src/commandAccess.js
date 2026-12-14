@@ -3,6 +3,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { COMMAND_ACCESS_FILE } from './config.js';
 import { displayPhoneFromJid, normalizePhoneToJid, sameJid, tryNormalizeJid } from './phone.js';
+import { atomicJson, quarantineCorrupt } from './storage.js';
 
 export const PUBLIC_COMMANDS = new Set(['help', 'stext', 's', 'sb', 'smeme', 'rs', 'resend', 'qr', 'tovideo', 'stimpa', 'dl', 'yt', 'ig', 'tt', 'jadibot', 'chat']);
 export const ADMIN_RESTRICTED_COMMANDS = new Set([
@@ -45,7 +46,8 @@ export class CommandAccessStore {
     try {
       const parsed = JSON.parse(await fs.readFile(this.filePath, 'utf8'));
       this.data = normalizeAccess(parsed);
-    } catch {
+    } catch (error) {
+      if (error instanceof SyntaxError) await quarantineCorrupt(this.filePath);
       this.data = { ...DEFAULT_ACCESS, chats: {} };
       await this.save();
     }
@@ -135,8 +137,7 @@ export class CommandAccessStore {
   }
 
   async save() {
-    await fs.mkdir(path.dirname(this.filePath), { recursive: true });
-    await fs.writeFile(this.filePath, `${JSON.stringify(normalizeAccess(this.data), null, 2)}\n`);
+    await atomicJson(this.filePath, normalizeAccess(this.data));
   }
 }
 

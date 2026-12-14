@@ -21,3 +21,7 @@ data/config.json.before-storage-*
 # Runtime caches and the important service fallback storage
 data/worker-help.mp4
 data/important/
+
+# Local auth/config migration leftovers
+.admin-auth-backup.*
+*.corrupt-*

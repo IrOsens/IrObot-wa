@@ -125,6 +125,7 @@ async function serviceContent(mode) {
     ].join('\n');
   }
 
+  const owner = await serviceUser();
   return [
     '[Unit]',
     'Description=IrOBot WhatsApp Bot',
@@ -133,6 +134,7 @@ async function serviceContent(mode) {
     '',
     '[Service]',
     'Type=simple',
+    ...(owner ? [`User=${owner.user}`, `Group=${owner.group}`, `Environment=HOME=${escapeSystemdValue(owner.home)}`] : []),
     `WorkingDirectory=${escapeSystemdValue(ROOT_DIR)}`,
     `ExecStart=${escapeSystemdValue(npmPath)} start`,
     'Restart=always',
@@ -144,6 +146,36 @@ async function serviceContent(mode) {
     'WantedBy=multi-user.target',
     ''
   ].join('\n');
+}
+
+// The system service runs as the user who owns the checkout (not root), so files the bot writes
+// stay editable by that user. --as-root keeps the old behaviour.
+async function serviceUser() {
+  if (flags.has('--as-root')) return null;
+  const stat = await fs.stat(ROOT_DIR);
+  if (stat.uid === 0) return null;
+  const user = (await runCapture('id', ['-nu', String(stat.uid)])).stdout.trim();
+  const group = (await runCapture('id', ['-ng', String(stat.uid)])).stdout.trim() || user;
+  const home = (await runCapture('sh', ['-c', `getent passwd ${JSON.stringify(user)} | cut -d: -f6`])).stdout.trim() || `/home/${user}`;
+  return /^[a-z_][a-z0-9_-]*$/i.test(user) ? { user, group, home } : null;
+}
+
+// Lets the service user restart only this unit without a password (used by ,update / ,restartbot),
+// so LINUX_SUDO_PASSWORD no longer has to sit in .env.
+async function writeSudoers(owner) {
+  const systemctlPath = (await runCapture('sh', ['-c', 'command -v systemctl'])).stdout.trim() || '/usr/bin/systemctl';
+  const target = `/etc/sudoers.d/${SERVICE_NAME}`;
+  const content = `${owner.user} ALL=(root) NOPASSWD: ${systemctlPath} --no-block restart ${SERVICE_FILE}, ${systemctlPath} restart ${SERVICE_FILE}\n`;
+  const temp = path.join(os.tmpdir(), `${SERVICE_NAME}.sudoers.${process.pid}`);
+  await fs.writeFile(temp, content, { mode: 0o440 });
+  try {
+    await run('visudo', ['-cf', temp]);
+    if (isRoot()) await run('install', ['-m', '0440', '-o', 'root', '-g', 'root', temp, target]);
+    else await run('sudo', ['-n', 'install', '-m', '0440', '-o', 'root', '-g', 'root', temp, target]);
+    log(`Sudoers restart dibuat: ${target}`);
+  } finally {
+    await fs.rm(temp, { force: true });
+  }
 }
 
 async function resolveMode() {
@@ -188,6 +220,13 @@ async function install(mode) {
     : await writeUserService(await serviceContent(mode));
 
   log(`Service file dibuat: ${target}`);
+  if (mode === 'system') {
+    const owner = await serviceUser();
+    if (owner) {
+      log(`Service berjalan sebagai user ${owner.user}. Pastikan data milik user ini: sudo chown -R ${owner.user}:${owner.group} ${ROOT_DIR}`);
+      await writeSudoers(owner).catch((error) => log(`Sudoers restart dilewati: ${error.message}`));
+    }
+  }
   await systemctl(mode, ['daemon-reload']);
   await systemctl(mode, ['enable', SERVICE_FILE]);
   await systemctl(mode, ['restart', SERVICE_FILE]);

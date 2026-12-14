@@ -5,6 +5,7 @@ import { homedir, tmpdir } from 'node:os';
 import path from 'node:path';
 import { DATA_DIR } from './config.js';
 import { ReplyLimiter } from './workerServices.js';
+import { atomicJson } from './storage.js';
 
 // Cheapest/lightest Codex model ("fast and affordable model for easier tasks").
 // Override with AI_CODEX_MODEL in .env to use another model.
@@ -294,14 +295,11 @@ export class AiChat {
   }
 
   async saveThreads() {
-    await fs.mkdir(path.dirname(this.threadsFile), { recursive: true });
-    await fs.writeFile(this.threadsFile, `${JSON.stringify(Object.fromEntries(this.history), null, 0)}\n`);
+    await atomicJson(this.threadsFile, Object.fromEntries(this.history), { pretty: false });
   }
 
   async save() {
-    await fs.mkdir(path.dirname(this.stateFile), { recursive: true });
-    await fs.writeFile(this.stateFile,
-      `${JSON.stringify({ enabled: this.enabled, dmEnabled: this.dmEnabled, stickerReplies: this.stickerReplies, persona: this.persona, groupMode: this.groupMode, groupMin: this.groupMin, groupMax: this.groupMax, schedules: this.schedules, sleep: this.sleep }, null, 2)}\n`);
+    await atomicJson(this.stateFile, { enabled: this.enabled, dmEnabled: this.dmEnabled, stickerReplies: this.stickerReplies, persona: this.persona, groupMode: this.groupMode, groupMin: this.groupMin, groupMax: this.groupMax, schedules: this.schedules, sleep: this.sleep });
   }
 
   async setSleep(patch = {}) {

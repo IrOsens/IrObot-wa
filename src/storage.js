@@ -21,11 +21,45 @@ export async function prepareLocalPath(raw) {
   await fs.unlink(probe);
   return dir;
 }
-export async function atomicJson(file, value) {
-  await fs.mkdir(path.dirname(file), { recursive: true });
-  const temp = `${file}.${process.pid}.tmp`;
-  await fs.writeFile(temp, `${JSON.stringify(value, null, 2)}\n`);
-  await fs.rename(temp, file);
+// Crash-safe file writes: data goes to a unique temp file that is renamed over the target, so a
+// reader (or a restart mid-write) only ever sees the old or the new file, never a truncated one.
+// Writes to the same file are queued so two saves can't interleave.
+const fileQueues = new Map();
+let tempCounter = 0;
+
+export function atomicWrite(file, data) {
+  const previous = fileQueues.get(file) || Promise.resolve();
+  const task = previous.catch(() => {}).then(async () => {
+    await fs.mkdir(path.dirname(file), { recursive: true });
+    const temp = `${file}.${process.pid}.${tempCounter += 1}.tmp`;
+    try {
+      await fs.writeFile(temp, data);
+      await fs.rename(temp, file);
+    } catch (error) {
+      await fs.rm(temp, { force: true }).catch(() => {});
+      throw error;
+    }
+  });
+  fileQueues.set(file, task);
+  task.finally(() => { if (fileQueues.get(file) === task) fileQueues.delete(file); }).catch(() => {});
+  return task;
+}
+
+export function atomicJson(file, value, { pretty = true } = {}) {
+  return atomicWrite(file, `${JSON.stringify(value, null, pretty ? 2 : 0)}\n`);
+}
+
+// A JSON file that exists but no longer parses is moved aside (never silently overwritten with
+// defaults) so the data can still be recovered by hand. Returns the backup path, or null.
+export async function quarantineCorrupt(file) {
+  try {
+    await fs.access(file);
+  } catch {
+    return null;
+  }
+  const backup = `${file}.corrupt-${Date.now()}`;
+  await fs.rename(file, backup).catch(() => {});
+  return backup;
 }
 // Keeps contact folders stable after renames; serializes name allocation and writes.
 export class LocalArchive {
@@ -61,4 +95,21 @@ export class LocalArchive {
     await atomicJson(`${base}.json`, { ...metadata, identity, timestamp, text, mediaPath });
     return { path: `${base}.json`, mediaPath };
   }
+}
+
+// Removes direct entries of dir older than maxAgeMs (leftovers of crashed media jobs).
+export async function pruneOldEntries(dir, maxAgeMs, now = Date.now()) {
+  let removed = 0;
+  let entries = [];
+  try { entries = await fs.readdir(dir); } catch { return 0; }
+  for (const name of entries) {
+    const target = path.join(dir, name);
+    try {
+      const stat = await fs.stat(target);
+      if (now - stat.mtimeMs < maxAgeMs) continue;
+      await fs.rm(target, { recursive: true, force: true });
+      removed += 1;
+    } catch { /* vanished or not ours: skip */ }
+  }
+  return removed;
 }

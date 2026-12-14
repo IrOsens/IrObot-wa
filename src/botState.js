@@ -1,6 +1,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { BOT_STATE_FILE } from './config.js';
+import { atomicJson, quarantineCorrupt } from './storage.js';
 
 const DEFAULT_STATE = {
   enabled: true,
@@ -17,7 +18,8 @@ export class BotStateStore {
     try {
       const parsed = JSON.parse(await fs.readFile(this.filePath, 'utf8'));
       this.data = normalizeState(parsed);
-    } catch {
+    } catch (error) {
+      if (error instanceof SyntaxError) await quarantineCorrupt(this.filePath);
       this.data = { ...DEFAULT_STATE };
       await this.save();
     }
@@ -43,8 +45,7 @@ export class BotStateStore {
   }
 
   async save() {
-    await fs.mkdir(path.dirname(this.filePath), { recursive: true });
-    await fs.writeFile(this.filePath, `${JSON.stringify(normalizeState(this.data), null, 2)}\n`);
+    await atomicJson(this.filePath, normalizeState(this.data));
   }
 }
 

@@ -6,6 +6,9 @@ import { CHANGED_MESSAGES_FILE } from './config.js';
 import { renumberCollection, titleKey } from './namedStore.js';
 import { sameJid, tryNormalizeJid } from './phone.js';
 import { getMessageText, unwrapMessage } from './text.js';
+import { atomicJson, quarantineCorrupt } from './storage.js';
+
+const SAVE_DELAY_MS = 2000;
 
 const DEFAULT_STORE = {
   allowedChats: [],
@@ -23,7 +26,8 @@ export class ChangedMessageStore {
   async load() {
     try {
       this.store = normalizeStore(JSON.parse(await fs.readFile(this.filePath, 'utf8')));
-    } catch {
+    } catch (error) {
+      if (error instanceof SyntaxError) await quarantineCorrupt(this.filePath);
       this.store = structuredClone(DEFAULT_STORE);
       await this.save();
     }
@@ -102,7 +106,7 @@ export class ChangedMessageStore {
       this.store.index.push(normalized);
     }
     this.trimIndex(maxItems);
-    await this.save();
+    this.scheduleSave();
     return { ...normalized };
   }
 
@@ -113,7 +117,7 @@ export class ChangedMessageStore {
       deletedAt: new Date().toISOString(),
       changedAt: new Date().toISOString()
     });
-    await this.save();
+    this.scheduleSave();
     return { ...item };
   }
 
@@ -125,7 +129,7 @@ export class ChangedMessageStore {
       editedAt: new Date().toISOString(),
       changedAt: new Date().toISOString()
     });
-    await this.save();
+    this.scheduleSave();
     return { ...item };
   }
 
@@ -136,10 +140,29 @@ export class ChangedMessageStore {
       .slice(-safeMax);
   }
 
+  // The index changes on every watched message and the file is large, so those writes are
+  // batched: one compact write at most every SAVE_DELAY_MS. Allowlist edits still save at once.
+  scheduleSave() {
+    if (this.saveTimer) return;
+    this.saveTimer = setTimeout(() => {
+      this.saveTimer = null;
+      this.save().catch(() => {});
+    }, SAVE_DELAY_MS);
+    this.saveTimer.unref?.();
+  }
+
+  async flush() {
+    if (!this.saveTimer) return;
+    clearTimeout(this.saveTimer);
+    this.saveTimer = null;
+    await this.save();
+  }
+
   async save() {
+    clearTimeout(this.saveTimer);
+    this.saveTimer = null;
     this.store.updatedAt = new Date().toISOString();
-    await fs.mkdir(path.dirname(this.filePath), { recursive: true });
-    await fs.writeFile(this.filePath, `${JSON.stringify(normalizeStore(this.store), null, 2)}\n`);
+    await atomicJson(this.filePath, normalizeStore(this.store), { pretty: false });
   }
 }
 

@@ -1,6 +1,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { DATA_DIR } from './config.js';
+import { atomicJson, quarantineCorrupt } from './storage.js';
 
 // ,chat <teks> — tanya model Ollama yang dihost di PC utama (lihat OLLAMA_CHAT_HOST).
 // Bisa ganti model/ip/role/opsi lewat flag, bisa baca gambar/stiker (vision),
@@ -183,15 +184,15 @@ export class OllamaChat {
         this.config.instruction = (typeof parsed.role === 'string' && parsed.role.trim()) ? parsed.role : DEFAULT_INSTRUCTION;
       }
       delete this.config.role;
-    } catch {
+    } catch (error) {
+      if (error instanceof SyntaxError) await quarantineCorrupt(this.filePath);
       this.config = defaultConfig();
     }
     return this.config;
   }
 
   async save() {
-    await fs.mkdir(path.dirname(this.filePath), { recursive: true });
-    await fs.writeFile(this.filePath, `${JSON.stringify(this.config, null, 2)}\n`);
+    await atomicJson(this.filePath, this.config);
   }
 
   isEnabled() {

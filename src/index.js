@@ -4,7 +4,7 @@ import { presentStatus, statusCaption } from './statusViewer.js';
 import { pathToFileURL } from 'node:url';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { UserInputError, SetupRequiredError } from './errors.js';
-import { LocalArchive, STORAGE_FEATURES, destinationAlias, atomicJson, prepareLocalPath } from './storage.js';
+import { LocalArchive, STORAGE_FEATURES, destinationAlias, atomicJson, prepareLocalPath, pruneOldEntries } from './storage.js';
 import { StatusInbox } from './statusInbox.js';
 import { ErrorReporter } from './errorReporter.js';
 import { reviveValue, sendRecordedEntries, visibleRecordedEntries } from './recordedMessages.js';
@@ -49,6 +49,7 @@ import {
   REMINDERS_FILE,
   ROOT_DIR,
   TASKS_FILE,
+  TEMP_DIR,
   LINUX_SUDO_PASSWORD,
   UPDATE_BRANCH,
   UPDATE_REMOTE,
@@ -3988,6 +3989,13 @@ async function handleUpdateBot(jid, progressKey) {
 
 async function restartSystemctlWithAuthFallback(jid, systemctlError, progressKey) {
   await logger.error('Systemctl restart failed', { jid, error: commandErrorText(systemctlError) });
+  if (process.platform !== 'win32') {
+    // Passwordless rule written by `npm run service:install` (/etc/sudoers.d/irobot-wa).
+    try {
+      await runTool('sudo', ['-n', 'systemctl', '--no-block', 'restart', UPDATE_SYSTEMD_SERVICE]);
+      return;
+    } catch { /* no sudoers rule: try the password, then a graceful exit */ }
+  }
   if (LINUX_SUDO_PASSWORD && process.platform !== 'win32') {
     try {
       await runToolWithInput('sudo', ['-S', '-p', '', 'systemctl', '--no-block', 'restart', UPDATE_SYSTEMD_SERVICE], `${LINUX_SUDO_PASSWORD}\n`);
@@ -5089,6 +5097,7 @@ async function connect() {
         statusCode: lastDisconnect?.error?.output?.statusCode,
         data: lastDisconnect?.error?.data
       });
+      if (shuttingDown) return;
       if (shouldReconnect(lastDisconnect) && !state.reconnecting) {
         state.reconnecting = true;
         setTimeout(() => {
@@ -6728,26 +6737,52 @@ async function main() {
   await connect();
   await startAllWorkers();
   setInterval(() => runWorkerHousekeeping().catch((error) => handleFailure(error)), 30000).unref();
+  // Media jobs clean up after themselves; this only catches leftovers of crashed or killed jobs.
+  const pruneTemp = () => pruneOldEntries(TEMP_DIR, 6 * 60 * 60 * 1000).catch(() => 0);
+  pruneTemp();
+  setInterval(pruneTemp, 60 * 60 * 1000).unref();
 }
 
-process.on('SIGINT', async () => {
-  await logger.info('SIGINT received');
-  state.scheduler?.stop();
-  state.reminderScheduler?.stop();
-  state.backupScheduler?.stop();
-  state.typing?.detach();
-  await state.important?.store.flush().catch(() => {});
-  process.exit(0);
-});
+let shuttingDown = false;
 
-process.on('SIGTERM', async () => {
-  await logger.info('SIGTERM received');
-  await state.important?.store.flush().catch(() => {});
-  process.exit(0);
-});
+// One orderly stop for every signal: stop timers, flush buffered stores, close every WhatsApp
+// socket and HTTP server, then exit. A second signal (or a hang past 10 s) exits at once.
+async function shutdown(reason, code = 0) {
+  if (shuttingDown) process.exit(code);
+  shuttingDown = true;
+  setTimeout(() => process.exit(code), 10_000).unref();
+  await logger.info(`${reason} received`).catch(() => {});
+  const quietly = (task) => Promise.resolve().then(task).catch(() => {});
+  ownerState.scheduler?.stop();
+  ownerState.reminderScheduler?.stop();
+  ownerState.backupScheduler?.stop();
+  ownerState.typing?.detach();
+  await Promise.all([
+    quietly(() => ownerState.important?.store.flush()),
+    quietly(() => ownerState.changedMessages?.flush()),
+    quietly(() => ownerState.statusInbox?.save()),
+    quietly(() => ownerState.errorReporter?.queue)
+  ]);
+  await Promise.all([
+    quietly(() => ownerState.important?.web?.stop()),
+    quietly(() => ownerState.webhook?.stop())
+  ]);
+  for (const runtime of workerRuntimes.values()) quietly(() => runtime.connection?.stop());
+  quietly(() => ownerState.sock?.end?.(undefined));
+  process.exit(code);
+}
+
+process.on('SIGINT', () => { shutdown('SIGINT'); });
+process.on('SIGTERM', () => { shutdown('SIGTERM'); });
 
 process.on('unhandledRejection', (reason) => {
   logger.error('Unhandled rejection', { error: reason?.message || String(reason) });
+});
+
+process.on('uncaughtException', (error) => {
+  console.error(error);
+  logger.error('Uncaught exception', { error: error?.message || String(error), stack: error?.stack })
+    .finally(() => shutdown('uncaughtException', 1));
 });
 
 export { state, workerRuntimes, workerScope, createWorkerScope, onWorkerMessageUpsert, onWorkerReactions, onMessageUpsert, onMessagesReaction, onMessagesUpdate, handleSetup, handleFailure, storageTarget, archiveStatus, handleStatusBrowse, resolveErrorGroup, runConfiguredBackup, expireListeningSessions, rememberContacts };

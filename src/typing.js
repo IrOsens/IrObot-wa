@@ -1,6 +1,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { TYPING_STATE_FILE } from './config.js';
+import { atomicJson, quarantineCorrupt } from './storage.js';
 
 const DEFAULT_REFRESH_MS = 8_000;
 const ERROR_LOG_INTERVAL_MS = 60_000;
@@ -20,7 +21,8 @@ export class TypingController {
     try {
       const parsed = JSON.parse(await fs.readFile(this.filePath, 'utf8'));
       this.targets = normalizeTargets(parsed?.targets);
-    } catch {
+    } catch (error) {
+      if (error instanceof SyntaxError) await quarantineCorrupt(this.filePath);
       this.targets = [];
       await this.save();
     }
@@ -99,11 +101,7 @@ export class TypingController {
   }
 
   async save() {
-    await fs.mkdir(path.dirname(this.filePath), { recursive: true });
-    await fs.writeFile(this.filePath, `${JSON.stringify({
-      targets: this.targets,
-      updatedAt: new Date().toISOString()
-    }, null, 2)}\n`);
+    await atomicJson(this.filePath, { targets: this.targets, updatedAt: new Date().toISOString() });
   }
 }
 

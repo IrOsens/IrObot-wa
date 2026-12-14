@@ -1,6 +1,7 @@
 import { UserInputError } from './errors.js';
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { atomicJson, quarantineCorrupt } from './storage.js';
 
 export function emptyCollection() {
   return { nextId: 1, items: [] };
@@ -13,14 +14,14 @@ export async function readCollection(file) {
       nextId: Number.isInteger(parsed.nextId) ? parsed.nextId : 1,
       items: Array.isArray(parsed.items) ? parsed.items : []
     };
-  } catch {
+  } catch (error) {
+    if (error instanceof SyntaxError) await quarantineCorrupt(file);
     return emptyCollection();
   }
 }
 
 export async function writeCollection(file, store) {
-  await fs.mkdir(path.dirname(file), { recursive: true });
-  await fs.writeFile(file, `${JSON.stringify(store, null, 2)}\n`);
+  await atomicJson(file, store);
 }
 
 export function titleKey(value) {
