@@ -1,0 +1,107 @@
+import { generateMessageIDV2 } from 'baileys';
+import { logger } from './logger.js';
+import { mediaNode } from './media.js';
+import { ownUserJid, state, webContext, workerScope } from './runtime.js';
+import { stickerBufferSeconds } from './sticker.js';
+import { sendSoundSticker, trimStickerAudio } from './soundSticker.js';
+import { looksLikeError, outgoingText, rewriteQuotedOption, webOutputPolicy } from './webCompose.js';
+
+// Every message the bot sends goes through sendBotMessage: it adds the admin header in worker
+// admin sessions, remembers the id so the echo isn't handled as a command, and in Web UI silent
+// mode keeps bot chatter out of WhatsApp (see src/webCompose.js).
+
+export async function sendText(jid, text) {
+  return sendBotMessage(jid, { text });
+}
+
+export async function editText(jid, messageKey, text) {
+  if (!messageKey) return sendText(jid, text);
+  return sendBotMessage(jid, { text, edit: messageKey });
+}
+
+export function withAdminHeader(content) {
+  const header = workerScope.getStore()?.adminHeader;
+  if (!header || content.react || content.delete) return content;
+  if (typeof content.text === 'string') return { ...content, text: `${header}\n${content.text}` };
+  if (typeof content.caption === 'string' && content.caption) return { ...content, caption: `${header}\n${content.caption}` };
+  if (content.image || content.video || content.document) return { ...content, caption: header };
+  return content;
+}
+
+export async function sendBotMessage(jid, content, { plain = false, ...options } = {}) {
+  const web = webContext.getStore();
+  if (web) {
+    if (webOutputPolicy(content, web) === 'hold') return holdWebOutput(web, jid, content);
+    options = rewriteQuotedOption(options, web);
+  }
+  const messageId = options.messageId || generateMessageIDV2(ownUserJid());
+  rememberOwnOutput({ key: { id: messageId } });
+  const sent = await state.sock.sendMessage(jid, plain ? content : withAdminHeader(content), { ...options, messageId });
+  rememberOwnOutput(sent);
+  if (web && sent?.key?.id) web.sent.push(sent.key.id);
+  return sent;
+}
+
+// Bot chatter during a Web UI command goes to the Web UI log instead of WhatsApp. The fake key
+// lets handlers keep editing/reacting to "their" progress message without anything being sent.
+export function holdWebOutput(web, jid, content) {
+  const id = `WEBHELD${web.heldIds.size + 1}${Date.now().toString(36).toUpperCase()}`;
+  web.heldIds.add(id);
+  const text = outgoingText(content);
+  if (text) {
+    web.log.push(text);
+    if (looksLikeError(text)) web.errors.push(text);
+  }
+  return { key: { remoteJid: jid, fromMe: true, id }, message: { conversation: text }, held: true };
+}
+
+// Sends a sticker; with audio it becomes a WhatsApp sound sticker. strict=false falls back to a silent sticker.
+export async function sendStickerResult(jid, sticker, { isAnimated = false, audio = null, strict = false } = {}) {
+  if (!audio?.path) return sendBotMessage(jid, { sticker, mimetype: 'image/webp', isAnimated: isAnimated || undefined });
+  // Sync the sound to the animation: trim the audio to the sticker's real frame length so it stops
+  // on the last frame instead of playing on past a frozen (or looping) picture. A still sticker has
+  // no frame length, so its audio plays in full.
+  if (isAnimated) {
+    const visualSeconds = await stickerBufferSeconds(sticker).catch(() => null);
+    if (visualSeconds) await trimStickerAudio(state.tools, audio, visualSeconds).catch(async (error) => {
+      await logger.warn('Sound sticker audio trim failed; sending untrimmed', { error: error?.message });
+    });
+  }
+  const messageId = generateMessageIDV2(ownUserJid());
+  rememberOwnOutput({ key: { id: messageId } });
+  try {
+    const sent = await sendSoundSticker(state.sock, jid, sticker, audio, { isAnimated, messageId });
+    rememberSoundSticker(sent);
+    if (sent?.key?.id) webContext.getStore()?.sent.push(sent.key.id);
+    return sent;
+  } catch (error) {
+    if (strict) throw error;
+    await logger.warn('Sound sticker send failed; sending without audio', { jid, error: error?.message });
+    return sendBotMessage(jid, { sticker, mimetype: 'image/webp', isAnimated: isAnimated || undefined });
+  }
+}
+
+export function rememberSoundSticker(message) {
+  const found = mediaNode(message);
+  if (found?.type === 'stickerMessage') state.soundStickerCache?.remember(message, found.node);
+}
+
+export function rememberOwnOutput(message) {
+  const id = message?.key?.id;
+  if (!id) return;
+  state.ignoredOwnMessageIds.add(id);
+  setTimeout(() => state.ignoredOwnMessageIds.delete(id), 5 * 60 * 1000).unref?.();
+}
+
+export function botSender() {
+  return {
+    sendMessage: (jid, content, options) => sendBotMessage(jid, content, options),
+    sendSoundSticker: (jid, sticker, audio, options = {}) => sendStickerResult(jid, sticker, { ...options, audio })
+  };
+}
+
+export function isIgnoredOwnOutput(message) {
+  const id = message?.key?.id;
+  if (!id || !state.ignoredOwnMessageIds.has(id)) return false;
+  return true;
+}

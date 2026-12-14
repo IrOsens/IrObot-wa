@@ -2,28 +2,23 @@ import { readCommandFlags } from './commandFlags.js';
 import { mediaRangeLength, parseMediaRange, withTrimmedMedia } from './mediaRange.js';
 import { presentStatus, statusCaption } from './statusViewer.js';
 import { pathToFileURL } from 'node:url';
-import { AsyncLocalStorage } from 'node:async_hooks';
 import { UserInputError, SetupRequiredError } from './errors.js';
-import { LocalArchive, STORAGE_FEATURES, destinationAlias, atomicJson, prepareLocalPath, pruneOldEntries } from './storage.js';
+import { STORAGE_FEATURES, destinationAlias, atomicJson, prepareLocalPath, pruneOldEntries } from './storage.js';
 import { StatusInbox } from './statusInbox.js';
 import { ErrorReporter } from './errorReporter.js';
 import { reviveValue, sendRecordedEntries, visibleRecordedEntries } from './recordedMessages.js';
 import { makeTextSticker, parseTextSticker } from './textSticker.js';
-import { AiChat, aiChatEnabled } from './aiChat.js';
-import { OllamaChat, formatConfig as formatOllamaConfig, splitMessage } from './ollamaChat.js';
+import { aiChatEnabled } from './aiChat.js';
 import os from 'node:os';
 import fs from 'node:fs/promises';
-import sharp from 'sharp';
 import path from 'node:path';
 import dns from 'node:dns/promises';
 import pino from 'pino';
 import QRCode from 'qrcode';
 import makeWASocket, {
-  areJidsSameUser,
   DisconnectReason,
   getKeyAuthor,
   generateWAMessageFromContent,
-  generateMessageIDV2,
   jidNormalizedUser,
   proto,
   S_WHATSAPP_NET,
@@ -78,11 +73,11 @@ import {
   registerPreloadedMedia,
   saveBufferToTemp
 } from './media.js';
-import { animatedStickerSeconds, crushStickerBuffer, detectBlackBars, isAnimatedMedia, makeSmemeSticker, makeSticker, parseSmemeArgs, parseStickerCommand, parseQualityValue, reverseSticker, stickerBufferSeconds, stickerToAudioVideo, stickerToDownload } from './sticker.js';
+import { animatedStickerSeconds, crushStickerBuffer, detectBlackBars, isAnimatedMedia, makeSmemeSticker, makeSticker, parseSmemeArgs, parseStickerCommand, parseQualityValue, reverseSticker, stickerToAudioVideo, stickerToDownload } from './sticker.js';
 import { stickerEffectSettings, probeStickerStream, STICKER_DURATION_SECONDS } from './stickerEffects.js';
 import { searchSfx, fetchSfxBuffer, mp3ToOpus } from './sfx.js';
 import {
-  SoundStickerAudioCache, audioFromMedia, downloadStickerAudio, isAudioSourceMedia, prepareStickerAudio, sendSoundSticker, stickerAudioOf, trimStickerAudio
+  audioFromMedia, downloadStickerAudio, isAudioSourceMedia, prepareStickerAudio, stickerAudioOf
 } from './soundSticker.js';
 import { QrSessions, downloadQrIcon, makeQrCode, parseQrArgs } from './qr.js';
 import { TaskRecorder, TaskScheduler, createTask, formatTaskList, formatWib, listTasks, parseTaskRecordingArgs, taskCommandArgs, updateTaskState } from './tasks.js';
@@ -117,10 +112,18 @@ import { ReminderScheduler, parseDurationMs, createReminder, formatCountdown, li
 import { handleWolCommand, listWol } from './wol.js';
 import { DailyBackupScheduler, sendDataBackupToWhatsApp, createDataBackupFiles } from './backup.js';
 import { AUTH_BACKUP_KEEP, createAuthBackup, listAuthBackups } from './authBackup.js';
-import { hasKeys, parseAiCommand } from './aiCommand.js';
+import { ChatDirectory, ViewOnceCache, normalizeLookupText, sameActor } from './chatDirectory.js';
+import {
+  aiChat, createSoundStickerCache, isBotEnabled, isSystemGroupJid, ollamaChat, ownUserJid, ownerState, runAsOwner, state,
+  webContext, workerRuntimes, workerScope
+} from './runtime.js';
+import {
+  botSender, editText, isIgnoredOwnOutput, rememberSoundSticker, sendBotMessage, sendStickerResult, sendText
+} from './messaging.js';
+import { handleAi } from './commands/ai.js';
 import {
   TEXT_RESULT_COMMANDS, WEB_UPLOAD_MAX_BYTES, buildSyntheticMessage, contentForUpload, isWebSynthetic, keyFromEvent,
-  looksLikeError, newSyntheticId, outgoingText, protoFromEvent, rewriteQuotedOption, uploadNode, webOutputPolicy
+  newSyntheticId, protoFromEvent, uploadNode
 } from './webCompose.js';
 import { RestoreSessions } from './restore.js';
 import { PendingConfirmStore } from './confirm.js';
@@ -141,9 +144,7 @@ import { StatusSaveStore } from './statusSave.js';
 import {
   displayPhoneFromJid,
   normalizePhoneToJid as normalizePhoneToWhatsAppJid,
-  sameJid,
-  tryNormalizeJid,
-  tryNormalizePhoneToJid as tryNormalizePhoneToWhatsAppJid
+  sameJid
 } from './phone.js';
 import { AnticallStore, formatAnticallStatus } from './anticall.js';
 import { formatServices, listOpenServices } from './services.js';
@@ -179,253 +180,12 @@ import {
   WORKER_PUBLIC_CHAT_LIMIT
 } from './workerServices.js';
 
-class ChatDirectory {
-  constructor() {
-    this.byName = new Map();
-    this.byJid = new Map();
-  }
-
-  remember(jid, name) {
-    if (!jid) return;
-    const cleanJid = String(jid).trim();
-    const old = this.byJid.get(cleanJid);
-    const cleanName = String(name || old?.name || '').trim();
-    if (name && old?.name && normalizeLookupText(old.name) !== normalizeLookupText(name)) {
-      this.byName.get(normalizeLookupText(old.name))?.delete(cleanJid);
-    }
-    this.byJid.set(cleanJid, {
-      jid: cleanJid,
-      name: cleanName,
-      updatedAt: new Date().toISOString()
-    });
-    if (!name) return;
-    const nameKey = normalizeLookupText(name);
-    if (!nameKey) return;
-    if (!this.byName.has(nameKey)) this.byName.set(nameKey, new Set());
-    this.byName.get(nameKey).add(cleanJid);
-  }
-
-  findByName(name) {
-    return this.resolveOne(name)?.jid || null;
-  }
-
-  resolveOne(query) {
-    const result = this.resolve(query);
-    return result.ok ? result.item : null;
-  }
-
-  resolve(query) {
-    const text = String(query || '').trim();
-    if (!text) return { ok: false, reason: 'empty', candidates: [] };
-    if (this.byJid.has(text)) return { ok: true, item: this.describe(text, text) };
-    const normalizedJid = tryNormalizeJid(text);
-    if (normalizedJid && this.byJid.has(normalizedJid)) return { ok: true, item: this.describe(normalizedJid, text) };
-    if (normalizedJid && (normalizedJid.endsWith('@g.us') || normalizedJid.endsWith('@s.whatsapp.net'))) {
-      return { ok: true, item: this.describe(normalizedJid, text) };
-    }
-    const phoneJid = tryNormalizePhoneToJid(text);
-    if (phoneJid) return { ok: true, item: this.describe(phoneJid, text) };
-
-    const normalized = normalizeLookupText(text);
-    const exact = [...(this.byName.get(normalized) || [])];
-    if (exact.length === 1) return { ok: true, item: this.describe(exact[0], text) };
-    if (exact.length > 1) return { ok: false, reason: 'ambiguous', candidates: exact.map((jid) => this.describe(jid, text)) };
-    const matches = [...this.byName.entries()]
-      .filter(([key]) => key.includes(normalized))
-      .flatMap(([, jids]) => [...jids]);
-    const unique = [...new Set(matches)];
-    if (unique.length === 1) return { ok: true, item: this.describe(unique[0], text) };
-    if (unique.length > 1) return { ok: false, reason: 'ambiguous', candidates: unique.map((jid) => this.describe(jid, text)) };
-    return { ok: false, reason: 'not_found', candidates: [] };
-  }
-
-  describe(jid, input = '') {
-    const cleanJid = String(jid || '').trim();
-    const item = this.byJid.get(cleanJid) || {};
-    return {
-      jid: cleanJid,
-      savedName: item.name || input || cleanJid,
-      currentName: item.name || '',
-      input,
-      type: cleanJid.endsWith('@g.us') ? 'group' : 'user'
-    };
-  }
-
-  nameFor(jid) {
-    return this.byJid.get(String(jid || '').trim())?.name || '';
-  }
-
-  groupDuplicates() {
-    return [...this.byName.entries()]
-      .map(([key, jids]) => ({
-        key,
-        jids: [...jids].filter((jid) => jid.endsWith('@g.us'))
-      }))
-      .filter((item) => item.jids.length > 1)
-      .map((item) => ({
-        name: this.byJid.get(item.jids[0])?.name || item.key,
-        jids: item.jids
-      }));
-  }
-
-  hasJid(jid) {
-    return this.byJid.has(String(jid || '').trim());
-  }
-}
-
-// View-once media usually never reaches a linked device: WhatsApp only sends a placeholder
-// (Baileys marks it key.isViewOnce without content). Both kinds are kept so a reply/react
-// can be matched and explained instead of being ignored silently.
-class ViewOnceCache {
-  constructor({ maxPerTarget = 20, ttlMs = 24 * 60 * 60 * 1000 } = {}) {
-    this.maxPerTarget = maxPerTarget;
-    this.ttlMs = ttlMs;
-    this.byTarget = new Map();
-  }
-
-  remember(message) {
-    const hasMedia = isViewOnceMediaMessage(message);
-    if (!hasMedia && !(message?.key?.isViewOnce && message.key.id)) return;
-    const now = Date.now();
-    const key = message.key || {};
-    const targets = new Set([key.remoteJid, key.remoteJidAlt, key.participant, key.participantAlt].filter(Boolean));
-    for (const target of targets) {
-      const entries = this.pruned(target, now).filter((entry) => entry.message.key?.id !== key.id || (!hasMedia && !entry.placeholder));
-      if (!hasMedia && entries.some((entry) => entry.message.key?.id === key.id)) continue;
-      entries.unshift({ message, seenAt: now, placeholder: !hasMedia });
-      this.byTarget.set(target, entries.slice(0, this.maxPerTarget));
-    }
-  }
-
-  latest(target) {
-    return this.pruned(target, Date.now()).find((entry) => !entry.placeholder)?.message || null;
-  }
-
-  latestPlaceholder(target) {
-    return this.pruned(target, Date.now())[0]?.placeholder ? this.pruned(target, Date.now())[0].message : null;
-  }
-
-  findByKey(key) {
-    const entry = this.findEntry(key);
-    return entry && !entry.placeholder ? entry.message : null;
-  }
-
-  // Matches by id and chat, accepting the LID and phone-number forms of chat and sender.
-  findEntry(key) {
-    if (!key?.id) return null;
-    const chats = [key.remoteJid, key.remoteJidAlt].filter(Boolean);
-    if (!chats.length) return null;
-    const now = Date.now();
-    const senders = [key.participant, key.participantAlt].filter(Boolean);
-    let placeholder = null;
-    for (const chat of chats) {
-      for (const entry of this.pruned(chat, now)) {
-        const found = entry.message.key || {};
-        if (found.id !== key.id) continue;
-        const foundChats = [found.remoteJid, found.remoteJidAlt].filter(Boolean);
-        if (!foundChats.some((jid) => chats.some((other) => sameJid(jid, other) || jid === other))) continue;
-        const foundSenders = [found.participant, found.participantAlt].filter(Boolean);
-        if (senders.length && foundSenders.length
-            && !senders.some((left) => foundSenders.some((right) => sameActor(left, right)))) continue;
-        if (!entry.placeholder) return entry;
-        placeholder ||= entry;
-      }
-    }
-    return placeholder;
-  }
-
-  pruned(target, now) {
-    const entries = this.byTarget.get(target) || [];
-    const fresh = entries.filter((entry) => now - entry.seenAt <= this.ttlMs);
-    if (fresh.length) this.byTarget.set(target, fresh);
-    else this.byTarget.delete(target);
-    return fresh;
-  }
-}
-
-const workerScope = new AsyncLocalStorage();
-// Set while a command typed in the Web UI composer runs: see src/webCompose.js.
-const webContext = new AsyncLocalStorage();
-const aiChat = new AiChat();
-const ollamaChat = new OllamaChat();
 // Tipe config yang aman diubah dari web UI (scalar). Tujuan/path diatur lewat ,setup.
 const AI_WEB_EDITABLE_CONFIG = new Set(['boolean', 'time', 'positiveInteger', 'positiveNumber']);
-
-const ownerState = {
-  sock: null,
-  connected: false,
-  groups: new Map(),
-  contactNames: new Map(),
-  setupNotices: new Set(),
-  localArchive: new LocalArchive(),
-  statusInbox: null,
-  errorReporter: null,
-  sessionPrompts: new Map(),
-  tools: null,
-  chatDirectory: new ChatDirectory(),
-  viewOnceCache: new ViewOnceCache(),
-  soundStickerCache: createSoundStickerCache(path.join(ROOT_DIR, 'data')),
-  forwardedViewOnceReactions: new Set(),
-  scheduler: null,
-  reminderScheduler: null,
-  pdfSessions: null,
-  toVideoSessions: null,
-  stimpaSessions: null,
-  qrSessions: null,
-  restoreSessions: null,
-  saveRecorder: null,
-  taskRecorder: null,
-  backupScheduler: null,
-  confirmStore: new PendingConfirmStore(),
-  reactionActions: new ReactionActionStore(),
-  runtimeConfig: null,
-  changedMessages: null,
-  statusSave: null,
-  commandAccess: null,
-  botState: null,
-  anticall: null,
-  typing: null,
-  rejectedCallIds: new Set(),
-  ignoredOwnMessageIds: new Set(),
-  reconnecting: false,
-  notesFile: NOTES_FILE,
-  linksFile: LINKS_FILE,
-  promptKeysFile: path.join(ROOT_DIR, 'data', 'prompt-keys.json'),
-  workerStore: null,
-  important: null,
-  webhook: null,
-  webhookConfig: null,
-  workerHelpGif: null
-};
-
-// While a worker message is handled, state.<key> reads the worker's own value
-// (socket, sessions, data files) when the worker scope defines that key.
-const state = new Proxy(ownerState, {
-  get(target, key) {
-    const scope = workerScope.getStore();
-    if (scope && key in scope.state) return scope.state[key];
-    return target[key];
-  },
-  set(target, key, value) {
-    const scope = workerScope.getStore();
-    if (scope && key in scope.state) scope.state[key] = value;
-    else target[key] = value;
-    return true;
-  }
-});
-
-function normalizeLookupText(value) {
-  return String(value || '').trim().replace(/\s+/g, ' ').toLowerCase();
-}
 
 function shouldReconnect(lastDisconnect) {
   const statusCode = lastDisconnect?.error?.output?.statusCode;
   return statusCode !== DisconnectReason.loggedOut;
-}
-
-function ownUserJid() {
-  const raw = state.sock?.user?.id || state.sock?.authState?.creds?.me?.id || '';
-  return raw ? jidNormalizedUser(raw) : 'me';
 }
 
 function messageActorJid(message) {
@@ -437,11 +197,6 @@ function messageActorJid(message) {
 function reactionActorJid(update) {
   const raw = getKeyAuthor(update?.reaction?.key, ownUserJid());
   return raw ? jidNormalizedUser(raw) : '';
-}
-
-function sameActor(left, right) {
-  if (!left || !right) return false;
-  return left === right || areJidsSameUser(left, right) || sameJid(left, right);
 }
 
 function commandContext(message) {
@@ -456,10 +211,6 @@ function commandContext(message) {
   };
 }
 
-function isBotEnabled() {
-  return state.botState?.isEnabled?.() !== false;
-}
-
 function applyBotRuntimeState() {
   if (!isBotEnabled()) {
     state.scheduler?.stop();
@@ -472,89 +223,6 @@ function applyBotRuntimeState() {
     state.reminderScheduler?.start();
   }
   state.backupScheduler?.start();
-}
-
-async function sendText(jid, text) {
-  return sendBotMessage(jid, { text });
-}
-
-async function editText(jid, messageKey, text) {
-  if (!messageKey) return sendText(jid, text);
-  return sendBotMessage(jid, { text, edit: messageKey });
-}
-
-function withAdminHeader(content) {
-  const header = workerScope.getStore()?.adminHeader;
-  if (!header || content.react || content.delete) return content;
-  if (typeof content.text === 'string') return { ...content, text: `${header}\n${content.text}` };
-  if (typeof content.caption === 'string' && content.caption) return { ...content, caption: `${header}\n${content.caption}` };
-  if (content.image || content.video || content.document) return { ...content, caption: header };
-  return content;
-}
-
-async function sendBotMessage(jid, content, { plain = false, ...options } = {}) {
-  const web = webContext.getStore();
-  if (web) {
-    if (webOutputPolicy(content, web) === 'hold') return holdWebOutput(web, jid, content);
-    options = rewriteQuotedOption(options, web);
-  }
-  const messageId = options.messageId || generateMessageIDV2(ownUserJid());
-  rememberOwnOutput({ key: { id: messageId } });
-  const sent = await state.sock.sendMessage(jid, plain ? content : withAdminHeader(content), { ...options, messageId });
-  rememberOwnOutput(sent);
-  if (web && sent?.key?.id) web.sent.push(sent.key.id);
-  return sent;
-}
-
-// Bot chatter during a Web UI command goes to the Web UI log instead of WhatsApp. The fake key
-// lets handlers keep editing/reacting to "their" progress message without anything being sent.
-function holdWebOutput(web, jid, content) {
-  const id = `WEBHELD${web.heldIds.size + 1}${Date.now().toString(36).toUpperCase()}`;
-  web.heldIds.add(id);
-  const text = outgoingText(content);
-  if (text) {
-    web.log.push(text);
-    if (looksLikeError(text)) web.errors.push(text);
-  }
-  return { key: { remoteJid: jid, fromMe: true, id }, message: { conversation: text }, held: true };
-}
-
-// Sends a sticker; with audio it becomes a WhatsApp sound sticker. strict=false falls back to a silent sticker.
-async function sendStickerResult(jid, sticker, { isAnimated = false, audio = null, strict = false } = {}) {
-  if (!audio?.path) return sendBotMessage(jid, { sticker, mimetype: 'image/webp', isAnimated: isAnimated || undefined });
-  // Sync the sound to the animation: trim the audio to the sticker's real frame length so it stops
-  // on the last frame instead of playing on past a frozen (or looping) picture. A still sticker has
-  // no frame length, so its audio plays in full.
-  if (isAnimated) {
-    const visualSeconds = await stickerBufferSeconds(sticker).catch(() => null);
-    if (visualSeconds) await trimStickerAudio(state.tools, audio, visualSeconds).catch(async (error) => {
-      await logger.warn('Sound sticker audio trim failed; sending untrimmed', { error: error?.message });
-    });
-  }
-  const messageId = generateMessageIDV2(ownUserJid());
-  rememberOwnOutput({ key: { id: messageId } });
-  try {
-    const sent = await sendSoundSticker(state.sock, jid, sticker, audio, { isAnimated, messageId });
-    rememberSoundSticker(sent);
-    if (sent?.key?.id) webContext.getStore()?.sent.push(sent.key.id);
-    return sent;
-  } catch (error) {
-    if (strict) throw error;
-    await logger.warn('Sound sticker send failed; sending without audio', { jid, error: error?.message });
-    return sendBotMessage(jid, { sticker, mimetype: 'image/webp', isAnimated: isAnimated || undefined });
-  }
-}
-
-function createSoundStickerCache(dataDir) {
-  return new SoundStickerAudioCache({
-    file: path.join(dataDir, 'sound-sticker-cache.json'),
-    onError: (error) => logger.warn('Sound sticker cache unavailable', { error: error.message })
-  });
-}
-
-function rememberSoundSticker(message) {
-  const found = mediaNode(message);
-  if (found?.type === 'stickerMessage') state.soundStickerCache?.remember(message, found.node);
 }
 
 // A replied sticker's quote usually lacks the sound; restore it from the cached original.
@@ -574,26 +242,6 @@ async function sourceStickerAudio(media, { strict = false, quality = 100 } = {})
     if (strict) throw new UserInputError('Audio stiker sumber gagal diproses. Coba kirim ulang stiker sumber.');
     return null;
   }
-}
-
-function rememberOwnOutput(message) {
-  const id = message?.key?.id;
-  if (!id) return;
-  state.ignoredOwnMessageIds.add(id);
-  setTimeout(() => state.ignoredOwnMessageIds.delete(id), 5 * 60 * 1000).unref?.();
-}
-
-function botSender() {
-  return {
-    sendMessage: (jid, content, options) => sendBotMessage(jid, content, options),
-    sendSoundSticker: (jid, sticker, audio, options = {}) => sendStickerResult(jid, sticker, { ...options, audio })
-  };
-}
-
-function isIgnoredOwnOutput(message) {
-  const id = message?.key?.id;
-  if (!id || !state.ignoredOwnMessageIds.has(id)) return false;
-  return true;
 }
 
 const HELP_SECTIONS = [
@@ -2420,10 +2068,6 @@ function normalizePhoneToJid(input) {
   }
 }
 
-function tryNormalizePhoneToJid(input) {
-  return tryNormalizePhoneToWhatsAppJid(input);
-}
-
 async function handleInfo(message, command) {
   const jid = message.key.remoteJid;
   const target = normalizePhoneToJid(command.rawArgs);
@@ -4051,204 +3695,6 @@ function isNamedMutation(command) {
   return command.args.length > 1;
 }
 
-function aiStatusText() {
-  if (!aiChatEnabled()) {
-    return userErrorText('Fitur AI belum diaktifkan di server (AI_CODEX_ENABLED belum di-set).');
-  }
-  const mode = aiChat.isEnabled() ? 'AKTIF — membalas DM otomatis saat kamu AFK' : 'nonaktif';
-  const persona = aiChat.persona?.trim() ? 'tersimpan' : 'belum diatur';
-  const lines = [
-    `Mode AI: ${mode}.`,
-    `Instruksi/persona: ${persona}.`
-  ];
-  if (aiChat.schedules?.length) {
-    lines.push(`Jadwal otomatis: ${aiChat.schedules.map((s) => `${s.start}-${s.end}`).join(', ')} (jadwal yang menentukan on/off).`);
-  } else {
-    lines.push(`Ketik ${COMMAND_PREFIX}ai on / ${COMMAND_PREFIX}ai off untuk menyalakan/mematikan.`);
-  }
-  lines.push(`Persona: ${COMMAND_PREFIX}ai persona <teks>. Jadwal diatur di web UI.`);
-  return lines.join('\n');
-}
-
-// Jaga indikator "mengetik…" tetap tampil selama menunggu jawaban model (bisa lama).
-async function withTypingIndicator(jid, fn) {
-  let active = true;
-  await state.sock.sendPresenceUpdate('composing', jid).catch(() => {});
-  const keep = setInterval(() => {
-    if (active) state.sock.sendPresenceUpdate('composing', jid).catch(() => {});
-  }, 8000);
-  keep.unref?.();
-  try {
-    return await fn();
-  } finally {
-    active = false;
-    clearInterval(keep);
-    await state.sock.sendPresenceUpdate('paused', jid).catch(() => {});
-  }
-}
-
-// Ambil gambar dari pesan ,chat atau pesan yang di-reply (gambar/stiker), untuk vision.
-// Dinormalisasi jadi PNG base64 supaya model vision menerimanya.
-async function collectChatImages(message) {
-  const media = await downloadQuotedOrOwnMedia(state.sock, message, 'ollama-chat').catch((error) => {
-    logger.debug('chat image download failed', { error: error?.message });
-    return null;
-  });
-  if (!media?.path) return [];
-  const isImageLike = media.type === 'imageMessage' || media.type === 'stickerMessage'
-    || /^image\//i.test(media.mimetype || '');
-  if (!isImageLike) return [];
-  try {
-    const png = await sharp(media.path, { animated: false }).png().toBuffer();
-    return [png.toString('base64')];
-  } catch (error) {
-    logger.debug('chat image convert failed', { error: error?.message });
-    try {
-      const raw = await fs.readFile(media.path);
-      return [raw.toString('base64')];
-    } catch {
-      return [];
-    }
-  }
-}
-
-// ,ai (alias ,chat): one command for both AI features. Text (or a replied image) asks the Ollama
-// model; flags change the owner's Codex AFK auto-reply or the Ollama settings. See src/aiCommand.js.
-async function handleAi(message, command, context) {
-  const jid = message.key.remoteJid;
-  const canConfigure = context.isOwner || context.isAdmin;
-  const reply = (text) => sendBotMessage(jid, { text }, { quoted: message });
-  const parsed = parseAiCommand(command.rawArgs);
-  const images = parsed.legacy ? [] : await collectChatImages(message);
-  const asking = Boolean(parsed.text || images.length);
-
-  // -think / -nothink with a question only affect that one answer; alone they are a saved setting.
-  const thinkOverride = parsed.chat.think ? true : parsed.chat.nothink ? false : undefined;
-  const chatChanges = { ...parsed.chat };
-  if (asking) { delete chatChanges.think; delete chatChanges.nothink; }
-
-  const notes = [];
-  if (hasKeys(parsed.afk)) {
-    if (!canConfigure) throw new UserInputError('Hanya owner/admin yang bisa mengatur AI AFK.');
-    if (workerScope.getStore()) throw new UserInputError('AI AFK hanya untuk akun utama.');
-    if (!aiChatEnabled()) throw new UserInputError('AI AFK belum diaktifkan di server (AI_CODEX_ENABLED belum di-set).');
-    notes.push(...await applyAfkChanges(jid, parsed.afk, context));
-  }
-  if (hasKeys(chatChanges)) {
-    if (!canConfigure) throw new UserInputError('Hanya owner/admin yang bisa mengubah pengaturan model AI.');
-    const changes = await ollamaChat.setConfig(chatChanges);
-    notes.push(...(changes.length ? changes : ['(pengaturan model tidak berubah)']));
-  }
-
-  if (!asking) {
-    if (notes.length) await reply(`✅ AI diperbarui:\n${notes.map((note) => `• ${note}`).join('\n')}`);
-    else if (parsed.status) await reply(aiFullStatusText(canConfigure));
-    else await reply(aiUsageText(canConfigure));
-    return;
-  }
-
-  // While asking is switched off, owner/admin may still ask; everyone else is ignored silently.
-  if (!ollamaChat.isEnabled() && !canConfigure) return;
-  await askAiModel(message, { text: parsed.text, images, think: thinkOverride });
-}
-
-async function applyAfkChanges(jid, afk, context) {
-  const notes = [];
-  if (afk.enabled !== undefined) {
-    await aiChat.setEnabled(afk.enabled);
-    await logger.info('AI mode toggled', { enabled: afk.enabled, actor: context.actorJid }).catch(() => {});
-    notes.push(afk.enabled ? 'AFK: AKTIF — DM dibalas otomatis menggantikanmu.' : 'AFK: nonaktif.');
-  }
-  if (afk.dm !== undefined) { await aiChat.setDmEnabled(afk.dm); notes.push(`AFK balas DM: ${afk.dm ? 'on' : 'off'}.`); }
-  if (afk.sticker !== undefined) { await aiChat.setStickerReplies(afk.sticker); notes.push(`AFK balas stiker: ${afk.sticker ? 'on' : 'off'}.`); }
-  if (afk.groupMode !== undefined) { await aiChat.setGroupMode(afk.groupMode); notes.push(`AFK mode grup: ${afk.groupMode}.`); }
-  if (afk.group !== undefined) notes.push(await applyAfkGroup(jid, afk.group));
-  if (afk.persona !== undefined) {
-    await aiChat.setPersona(afk.persona);
-    notes.push(afk.persona ? `Persona disimpan (${Array.from(afk.persona).length} karakter).` : 'Persona dihapus, kembali ke gaya default.');
-  }
-  if (afk.showPersona) {
-    const current = aiChat.persona?.trim() || '(belum diatur)';
-    notes.push(`Persona saat ini:\n${current}\nUbah: ${COMMAND_PREFIX}ai -persona "<teks>" · hapus: ${COMMAND_PREFIX}ai -persona clear`);
-  }
-  return notes;
-}
-
-// on/off for this group; null only reports the current state.
-async function applyAfkGroup(jid, enabled) {
-  if (!jid.endsWith('@g.us')) throw new UserInputError(`Jalankan ${COMMAND_PREFIX}ai -group on di dalam grup yang ingin diaktifkan.`);
-  if (isSystemGroupJid(jid)) throw new UserInputError('Grup ini terkonfigurasi sebagai tujuan sistem, tidak bisa diikutkan AI.');
-  const store = state.important?.store;
-  if (enabled === null) {
-    const on = Boolean((await store?.chat?.('me', jid))?.aiReply);
-    return `AFK di grup ini: ${on ? 'AKTIF' : 'nonaktif'}. Ubah: ${COMMAND_PREFIX}ai -group on|off`;
-  }
-  await store?.updateChat?.('me', jid, { aiReply: enabled ? true : undefined, isGroup: true, lastTs: Date.now() });
-  const extra = enabled && aiChat.groupMode === 'mention' ? ' (hanya saat di-tag)' : '';
-  return enabled ? `AFK diaktifkan di grup ini${extra}. Aktif selama AFK nyala.` : 'AFK dimatikan di grup ini.';
-}
-
-function aiUsageText(canConfigure) {
-  const lines = [
-    `🤖 *${COMMAND_PREFIX}ai <teks>* — tanya model AI (Ollama di PC utama). Alias: ${COMMAND_PREFIX}chat.`,
-    `Reply gambar/stiker + ${COMMAND_PREFIX}ai untuk vision. Tiap pertanyaan berdiri sendiri.`,
-    '-think / -nothink: nyalakan/matikan "mikir" untuk pertanyaan itu.'
-  ];
-  if (canConfigure) {
-    lines.push(
-      '',
-      '*AFK (balas otomatis menggantikanmu, akun utama):*',
-      '-afk on|off · -dm on|off · -sticker on|off · -groupmode off|mention|active',
-      '-group on|off (di dalam grup) · -persona "<teks>" | clear',
-      '',
-      '*Model:* -on/-off (izin tanya publik) · -model · -ip · -role · -num · -temp · -think/-nothink · -opt "k=v;k=v" · -reset',
-      `-status untuk lihat semua. Sintaks lama (${COMMAND_PREFIX}ai on, ${COMMAND_PREFIX}ai persona …) tetap jalan.`
-    );
-  }
-  return lines.join('\n');
-}
-
-function aiFullStatusText(canConfigure) {
-  const parts = [];
-  if (canConfigure) parts.push(aiStatusText());
-  parts.push(formatOllamaConfig(ollamaChat.config));
-  return parts.join('\n\n');
-}
-
-async function askAiModel(message, { text, images, think }) {
-  const jid = message.key.remoteJid;
-  // Shares the AFK persona so both features answer in the same style.
-  const persona = aiChat.persona?.trim() || '';
-  const sendAnswer = async (answer) => {
-    // Long answers are split into ordered parts so WhatsApp doesn't cut them off.
-    const parts = splitMessage(answer);
-    for (let i = 0; i < parts.length; i++) {
-      await sendBotMessage(jid, { text: parts[i] }, i === 0 ? { quoted: message } : {});
-    }
-  };
-
-  try {
-    const answer = await withTypingIndicator(jid, () => ollamaChat.ask({ text, images, persona, think }));
-    await sendAnswer(answer);
-  } catch (error) {
-    // The PC running Ollama is often off. If the Codex model is available and there is text,
-    // answer with it instead so the question still gets a reply.
-    if (aiChatEnabled() && text.trim()) {
-      try {
-        const prompt = images.length
-          ? `${text}\n\n(Catatan: ada gambar/stiker dilampirkan, tapi model cadangan ini belum bisa melihat gambar — jawab dari teksnya saja.)`
-          : text;
-        const answer = await withTypingIndicator(jid, () => aiChat.ask(prompt, null, { persona }));
-        await sendAnswer(answer);
-        return;
-      } catch (fallbackError) {
-        await logger.warn('Chat fallback ke ChatGPT gagal', { error: fallbackError?.message }).catch(() => {});
-      }
-    }
-    await sendBotMessage(jid, { text: `⚠️ ${error?.message || 'Gagal menghubungi model.'}` }, { quoted: message });
-  }
-}
-
 // --- AI auto-reply ("balas menggantikan saya saat AFK"). Fase 1: DM teks saja. ---
 const aiPeerComposing = new Map(); // jid -> timestamp lawan terakhir terlihat mengetik
 const aiReplyTimers = new Map();   // jid -> { timer, message }
@@ -4648,19 +4094,6 @@ function recordMainAccountDm(event) {
       .catch((error) => logger.warn('Main-account record failed', { error: error?.message }).catch(() => {}));
   }
   for (const m of groups) void registerMainAccountGroup(event, m);
-}
-
-// Grup sistem/terkonfigurasi (tujuan logs/errors/changedmsg/saved/backup) — jangan masukkan ke
-// tab 'me' dan jangan dibalas AI.
-function isSystemGroupJid(jid) {
-  if (!jid || !jid.endsWith('@g.us')) return false;
-  for (const key of ['dest.errors', 'dest.logs', 'dest.changedmsg', 'dest.saved', 'dest.backup']) {
-    let dest;
-    try { dest = state.runtimeConfig?.get?.(key); } catch { dest = null; }
-    const dj = typeof dest === 'string' ? dest : dest?.jid;
-    if (dj && (sameJid(dj, jid) || dj === jid)) return true;
-  }
-  return false;
 }
 
 // Make a group visible in the 'me' tab (metadata only) with logging OFF by default; record its
@@ -5120,7 +4553,6 @@ const JADIBOT_LOGIN_WAIT_LIMIT = 4;
 const JADIBOT_APPROVE_WORDS = ['accept', 'yes', 'ya'];
 const JADIBOT_REJECT_WORDS = ['no', 'tolak', 'reject', 'tidak'];
 
-const workerRuntimes = new Map();
 const jadibotRequests = new Map();
 const jadibotApprovals = new Map();
 const jadibotCooldowns = new Map();
@@ -5130,10 +4562,6 @@ let adminWorkerSession = null;
 
 function wait(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
-}
-
-function runAsOwner(fn) {
-  return workerScope.exit(fn);
 }
 
 function ownerAccountJids() {
