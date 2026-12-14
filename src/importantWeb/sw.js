@@ -2,7 +2,7 @@
 // Service worker for the home-screen app. Pages and assets are fetched from the network first so
 // an update is live on the next open; the cached copy is only used when the server cannot be reached.
 // /api/ is never cached: chat data stays on the server.
-const CACHE = 'irobot-shell-v2';
+const CACHE = 'irobot-shell-v3';
 const SHELL = ['/', '/ai', '/status', '/saved', '/style.css', '/app.js', '/ai.js', '/status.js', '/saved.js', '/pwa.js', '/icon.svg', '/icon-192.png'];
 
 self.addEventListener('install', (event) => {
@@ -28,4 +28,19 @@ self.addEventListener('fetch', (event) => {
     })
     .catch(() => caches.match(event.request, { ignoreSearch: true })
       .then((cached) => cached || new Response('Server bot tidak terjangkau.', { status: 503, headers: { 'Content-Type': 'text/plain; charset=utf-8' } }))));
+});
+
+// A message notification (shown by app.js): focus an open Web UI and open that chat there, or
+// open a new window on it.
+self.addEventListener('notificationclick', (event) => {
+  event.notification.close();
+  const { w, chat } = event.notification.data || {};
+  event.waitUntil(self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((list) => {
+    const client = list.find((item) => new URL(item.url).pathname === '/') || list[0];
+    if (client) {
+      client.postMessage({ type: 'open-chat', w, chat });
+      return client.focus();
+    }
+    return self.clients.openWindow(w && chat ? `/?w=${encodeURIComponent(w)}&chat=${encodeURIComponent(chat)}` : '/');
+  }));
 });

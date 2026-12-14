@@ -394,6 +394,13 @@ Service `important`:
   sudo tailscale serve --bg --https=443 "http://$(tailscale ip -4):8790"
   ```
   (server web hanya listen di IP VPN, jadi arahkan ke IP Tailscale, bukan `127.0.0.1`; HTTPS harus aktif di tailnet: admin console → DNS → HTTPS Certificates). Lalu buka `https://minipc.<tailnet>.ts.net` di Chrome Android → menu ⋮ → **Instal aplikasi** / **Tambahkan ke layar utama**. Lewat `http://` biasa, "Tambahkan ke layar utama" hanya membuat pintasan yang terbuka di tab browser.
+- **Notifikasi** (⚙️ Pengaturan → Notifikasi): per akun pilih *Mati*, *Semua pesan*, atau *Hanya trigger word* (default: akun utama semua pesan, worker mati). Trigger word (mis. `paket`) satu per baris, cocok per kata utuh tanpa peduli huruf besar/kecil. Notifikasi browser muncul selama Web UI/aplikasi terbuka (juga di latar belakang, butuh HTTPS dan izin browser); saat halaman terlihat muncul toast. Klik notifikasi membuka chatnya. Di panel stiker, stiker ditata 10 per baris (5 di HP).
+
+Service `second`:
+
+- Sama seperti `important` (semua chat dicatat dan tampil di Web UI), ditambah: worker ini mengirim notifikasi ke **DM akun utama**, jadi HP berbunyi (pesan yang dikirim akun utama ke dirinya sendiri tidak memunculkan notifikasi).
+- Yang dikirim: pesan dengan **trigger word** dari akun mana pun yang notifikasinya tidak mati (maksimal 1 per chat per menit), **reminder** `,remind` (kalau worker second offline, reminder tetap ke grup target seperti biasa), dan **notifikasi bot** ke pemilik (worker terhubung/logout, dsb.). Persetujuan `,jadibot` tetap di chat akun utama.
+- Pasang dengan `,worker service <id|nomor> second` atau lewat Web UI.
 
 Pengaman anti-banned (khusus worker):
 

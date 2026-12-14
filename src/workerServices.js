@@ -22,6 +22,11 @@ export const WORKER_SERVICES = [
     commands: []
   },
   {
+    name: 'second',
+    description: 'Seperti important (chat dicatat di Web UI), plus mengirim notifikasi ke DM akun utama supaya HP berbunyi: trigger word, reminder, notifikasi bot.',
+    commands: []
+  },
+  {
     name: 'audit',
     description: 'Pasif: worker tidak punya command. Admin menjalankan command lewat sesi worker (mis. ,test) dan worker membalas dari nomornya.',
     commands: ['test']
@@ -74,6 +79,13 @@ Silakan kirim format berikut:
 💬 Admin akan segera membalas untuk konfirmasi pesanan, ketersediaan menu, dan total pembayaran.
 
 Terima kasih sudah memilih *Tako-Wae!* ❤️`;
+
+// Services whose chats are logged into the encrypted Important store and shown in the Web UI.
+export const RECORDING_SERVICES = new Set(['important', 'second']);
+
+export function recordsChats(service) {
+  return RECORDING_SERVICES.has(String(service || ''));
+}
 
 export function findWorkerService(name) {
   const key = String(name || '').trim().toLowerCase();

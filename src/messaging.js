@@ -79,11 +79,24 @@ export async function sendStickerResult(jid, sticker, { isAnimated = false, audi
     const sent = await sendSoundSticker(state.sock, jid, sticker, audio, { isAnimated, messageId });
     rememberSoundSticker(sent);
     if (sent?.key?.id) webContext.getStore()?.sent.push(sent.key.id);
+    // relayMessage (unlike sendMessage) emits no upsert for our own message, so the Important log
+    // never saw sound stickers. Emit it the way Baileys does for sendMessage; the id is already in
+    // ignoredOwnMessageIds, so no handler treats it as a command.
+    emitOwnUpsert(sent);
     return sent;
   } catch (error) {
     if (strict) throw error;
     await logger.warn('Sound sticker send failed; sending without audio', { jid, error: error?.message });
     return sendBotMessage(jid, { sticker, mimetype: 'image/webp', isAnimated: isAnimated || undefined });
+  }
+}
+
+export function emitOwnUpsert(message, sock = state.sock) {
+  if (!message?.key?.id || typeof sock?.ev?.emit !== 'function') return;
+  try {
+    sock.ev.emit('messages.upsert', { type: 'append', messages: [message] });
+  } catch (error) {
+    logger.warn('Own upsert emit failed', { error: error?.message }).catch?.(() => {});
   }
 }
 

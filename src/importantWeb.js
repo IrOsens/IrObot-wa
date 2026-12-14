@@ -303,6 +303,11 @@ export class ImportantWeb {
     }
   }
 
+  // An incoming message the account's notification setting asks for (see src/notifications.js).
+  notify(payload) {
+    this.broadcast('notify', payload);
+  }
+
   broadcastAll(type, payload) {
     const data = `event: ${type}\ndata: ${JSON.stringify(payload)}\n\n`;
     for (const client of this.clients) {
@@ -390,6 +395,20 @@ export class ImportantWeb {
         json(res, 400, { error: error.message });
       }
       return;
+    }
+    if (pathname === '/api/notify-settings') {
+      if (!this.workers.notifySettings) { json(res, 404, { error: 'Tidak tersedia.' }); return; }
+      try {
+        if (req.method === 'GET') { json(res, 200, await this.workers.notifySettings()); return; }
+        if (req.method === 'PUT') {
+          const body = await readJson(req);
+          json(res, 200, { ok: true, ...(await this.workers.setNotifySettings(body || {})) });
+          return;
+        }
+      } catch (error) {
+        json(res, 400, { error: error.message });
+        return;
+      }
     }
     if (pathname === '/api/ai') {
       if (!this.ai) { json(res, 404, { error: 'AI tidak tersedia.' }); return; }

@@ -68,8 +68,12 @@ export async function listReminders() {
 }
 
 export class ReminderScheduler {
-  constructor(sock, chatDirectory, appLogger) {
+  // deliver(text) -> true when it delivered the reminder itself (the "second" worker messaging the
+  // main account, so the phone rings); false falls back to the target chat.
+  constructor(sock, chatDirectory, appLogger, { deliver = null, file = REMINDERS_FILE } = {}) {
     this.sock = sock;
+    this.file = file;
+    this.deliver = deliver;
     this.chatDirectory = chatDirectory;
     this.logger = appLogger;
     this.timer = null;
@@ -97,11 +101,17 @@ export class ReminderScheduler {
     if (this.running) return;
     this.running = true;
     try {
-      const store = await readCollection(REMINDERS_FILE);
+      const store = await readCollection(this.file);
       const now = Date.now();
       let changed = false;
       for (const reminder of [...store.items]) {
         if (new Date(reminder.dueAt).getTime() > now) continue;
+        const text = `Reminder: ${reminder.text}`;
+        if (this.deliver && await this.deliver(text).catch(() => false)) {
+          store.items = store.items.filter((item) => item.id !== reminder.id);
+          changed = true;
+          continue;
+        }
         const targets = REMINDER_TARGET_NAMES
           .map((name) => this.chatDirectory.findByName(name))
           .filter(Boolean);
@@ -110,12 +120,12 @@ export class ReminderScheduler {
           continue;
         }
         for (const jid of targets) {
-          await this.sock.sendMessage(jid, { text: `Reminder: ${reminder.text}` });
+          await this.sock.sendMessage(jid, { text });
         }
         store.items = store.items.filter((item) => item.id !== reminder.id);
         changed = true;
       }
-      if (changed) await writeCollection(REMINDERS_FILE, store);
+      if (changed) await writeCollection(this.file, store);
     } finally {
       this.running = false;
     }

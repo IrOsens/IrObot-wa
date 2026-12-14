@@ -604,9 +604,19 @@ function renderMessages(scroll) {
     newer.addEventListener('click', () => loadNewer());
     pane.append(newer);
   }
-  if (scroll === 'bottom' || (scroll === 'auto' && atBottom)) pane.scrollTop = pane.scrollHeight;
-  else if (scroll === 'older') pane.scrollTop = pane.scrollHeight - oldHeight + oldTop;
+  if (scroll === 'bottom' || (scroll === 'auto' && atBottom)) {
+    pane.scrollTop = pane.scrollHeight;
+    state.pinnedBottom = true;
+  } else if (scroll === 'older') pane.scrollTop = pane.scrollHeight - oldHeight + oldTop;
   else pane.scrollTop = oldTop;
+  // Stickers, photos and videos get their height only once loaded. While the view sits at the
+  // bottom, keep it there, or a new sticker ends up below the visible area.
+  for (const media of pane.querySelectorAll('img, video')) {
+    if (media.complete || media.readyState >= 1) continue;
+    media.addEventListener(media.tagName === 'VIDEO' ? 'loadedmetadata' : 'load', () => {
+      if (state.pinnedBottom) pane.scrollTop = pane.scrollHeight;
+    }, { once: true });
+  }
 }
 
 function mediaUrl(media, extra = '') {
@@ -918,6 +928,7 @@ for (const type of ['wheel', 'touchmove', 'keydown', 'pointerdown']) {
 }
 $('messages').addEventListener('scroll', (event) => {
   const pane = event.target;
+  state.pinnedBottom = pane.scrollHeight - pane.scrollTop - pane.clientHeight < 80;
   if (pane.scrollTop <= 80 && !state.olderError) loadOlder();
   if (state.history && state.hasNewer && !state.newerError && Date.now() - state.lastUserScroll < 1500
     && pane.scrollHeight - pane.scrollTop - pane.clientHeight < 80) loadNewer();
@@ -1143,6 +1154,141 @@ $('open-settings').addEventListener('click', () => {
   $('settings').showModal();
   loadSettings(worker.id);
   loadServices();
+  loadNotify();
+});
+
+// ---------- notifications ----------
+// Which accounts notify (off / every message / trigger words only) and the trigger words live on
+// the server (src/notifications.js); it sends a "notify" event per message to show. While the page
+// is hidden that becomes a system notification (permission needed), otherwise a toast.
+const NOTIFY_MODES = [['off', 'Mati'], ['all', 'Semua pesan'], ['triggers', 'Hanya trigger word']];
+const baseTitle = document.title;
+let unseenNotify = 0;
+
+function notifySupported() {
+  return 'Notification' in window && window.isSecureContext;
+}
+
+function renderNotifyPermission() {
+  const button = $('notify-permission');
+  const text = $('notify-permission-text');
+  if (!notifySupported()) {
+    text.textContent = 'Browser ini tidak mendukung notifikasi (butuh HTTPS). Notifikasi hanya muncul di halaman.';
+    button.hidden = true;
+    return;
+  }
+  const permission = Notification.permission;
+  text.textContent = permission === 'granted' ? 'Notifikasi browser aktif.'
+    : permission === 'denied' ? 'Notifikasi diblokir. Izinkan lewat pengaturan situs di browser.'
+      : 'Notifikasi browser belum diizinkan.';
+  button.hidden = permission !== 'default';
+}
+
+$('notify-permission').addEventListener('click', async () => {
+  if (!notifySupported()) return;
+  await Notification.requestPermission().catch(() => {});
+  renderNotifyPermission();
+});
+
+async function loadNotify() {
+  renderNotifyPermission();
+  $('notify-status').textContent = 'Memuat…';
+  try {
+    renderNotify(await api('/api/notify-settings'));
+  } catch (error) {
+    $('notify-status').textContent = `Gagal memuat notifikasi. ${error.message}`;
+  }
+}
+
+function renderNotify({ accounts = [], triggers = [], second = null }) {
+  $('notify-status').textContent = second
+    ? `Trigger word juga dikirim ke WhatsApp akun utama oleh worker #${second.id} (second).`
+    : 'Belum ada worker second yang terhubung: trigger word hanya muncul di browser.';
+  const list = $('notify-list');
+  list.replaceChildren();
+  for (const account of accounts) {
+    const row = el('label', 'service-row');
+    const name = el('span', '', `${account.name} `);
+    if (account.id !== 'me') name.append(el('small', '', `#${account.id}${account.service === 'second' ? ' · second' : ''}`));
+    const select = el('select');
+    select.setAttribute('aria-label', `Notifikasi ${account.name}`);
+    for (const [value, label] of NOTIFY_MODES) select.append(new Option(label, value));
+    select.value = account.mode;
+    select.addEventListener('change', () => saveNotify({ accounts: { [account.id]: select.value } }, select));
+    row.append(name, select);
+    list.append(row);
+  }
+  $('notify-triggers').value = triggers.join('\n');
+}
+
+async function saveNotify(body, control) {
+  if (control) control.disabled = true;
+  displayError('settings-error');
+  try {
+    renderNotify(await api('/api/notify-settings', { method: 'PUT', body: JSON.stringify(body) }));
+    if (body.triggers != null) $('notify-status').textContent = 'Trigger disimpan.';
+  } catch (error) {
+    displayError('settings-error', error.message);
+    loadNotify();
+  } finally {
+    if (control) control.disabled = false;
+  }
+}
+
+$('notify-triggers-save').addEventListener('click', () => saveNotify({ triggers: $('notify-triggers').value }, $('notify-triggers-save')));
+
+function showIncomingNotify(payload) {
+  const visible = document.visibilityState === 'visible';
+  if (visible && payload.workerId === state.workerId && payload.chat === state.chatJid) return; // already on screen
+  const title = payload.trigger ? `🔔 ${payload.trigger} · ${payload.chatName}` : payload.chatName;
+  const body = `${payload.sender ? `${payload.sender}: ` : ''}${payload.preview || ''}`;
+  if (visible) {
+    showToast(title, body, payload);
+    return;
+  }
+  unseenNotify += 1;
+  document.title = `(${unseenNotify}) ${baseTitle}`;
+  if (!notifySupported() || Notification.permission !== 'granted') return;
+  const options = {
+    body,
+    tag: `${payload.workerId}|${payload.chat}`,
+    renotify: true,
+    icon: '/icon-192.png',
+    data: { w: String(payload.workerId), chat: payload.chat }
+  };
+  const fallback = () => {
+    const note = new Notification(title, options);
+    note.onclick = () => { window.focus(); openFromNotify(payload.workerId, payload.chat); note.close(); };
+  };
+  if (navigator.serviceWorker?.controller) navigator.serviceWorker.ready.then((reg) => reg.showNotification(title, options)).catch(fallback);
+  else fallback();
+}
+
+function showToast(title, body, payload) {
+  const box = $('toasts');
+  const toast = el('button', `toast${payload.trigger ? ' trigger' : ''}`);
+  toast.type = 'button';
+  toast.append(el('strong', '', title), el('span', '', body));
+  toast.addEventListener('click', () => { toast.remove(); openFromNotify(payload.workerId, payload.chat); });
+  box.append(toast);
+  while (box.children.length > 4) box.firstChild.remove();
+  setTimeout(() => toast.remove(), payload.trigger ? 12_000 : 6000);
+}
+
+async function openFromNotify(workerId, chat) {
+  const id = workerId === 'me' ? 'me' : Number(workerId);
+  if (!state.workers.some((item) => item.id === id)) return;
+  if (state.workerId !== id) await selectWorker(id);
+  await openChat(chat);
+}
+
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState !== 'visible') return;
+  unseenNotify = 0;
+  document.title = baseTitle;
+});
+navigator.serviceWorker?.addEventListener('message', (event) => {
+  if (event.data?.type === 'open-chat') openFromNotify(event.data.w, event.data.chat);
 });
 
 // ---------- worker service switch ----------
@@ -1191,10 +1337,12 @@ async function changeService(worker, select) {
   try {
     await api(`/api/worker-services/${worker.id}`, { method: 'PUT', body: JSON.stringify({ service: next || null }) });
     worker.service = next || null;
-    $('service-status').textContent = next === 'important'
+    const records = (name) => name === 'important' || name === 'second';
+    $('service-status').textContent = records(next) && !records(previous)
       ? `${workerName(worker)} mulai dicatat lagi.`
-      : previous === 'important' ? `${workerName(worker)} berhenti dicatat. Log lama tetap tersimpan.` : 'Service disimpan.';
+      : records(previous) && !records(next) ? `${workerName(worker)} berhenti dicatat. Log lama tetap tersimpan.` : 'Service disimpan.';
     await refreshWorkers();
+    loadNotify();
   } catch (error) {
     select.value = previous;
     displayError('settings-error', error.message);
@@ -1311,6 +1459,10 @@ function connectEvents() {
     state.stickersStale = true;
     if (!$('sticker-panel').hidden) loadStickers().catch(() => {});
   });
+  source.addEventListener('notify', (event) => {
+    connected();
+    showIncomingNotify(JSON.parse(event.data));
+  });
   source.addEventListener('message', (event) => {
     connected();
     const payload = JSON.parse(event.data);
@@ -1340,11 +1492,16 @@ function connectEvents() {
   });
 }
 
+function followSent() {
+  state.followSentUntil = Date.now() + 15_000;
+}
+
 async function refreshLiveMessages() {
   if (!state.chatJid || state.history) return;
   const request = state.chatLoad;
   try {
-    await loadMessages({ scroll: 'auto' });
+    // Right after a send from here, the new message (recorded a moment later) is always shown.
+    await loadMessages({ scroll: Date.now() < (state.followSentUntil || 0) ? 'bottom' : 'auto' });
   } catch (error) {
     if (request === state.chatLoad) showMessageError(error, refreshLiveMessages);
   }
@@ -1373,7 +1530,14 @@ async function boot() {
   $('open-settings').disabled = false;
   $('last-live').textContent = '';
   const saved = Number(localStorage.getItem('iw-worker'));
-  await selectWorker(state.workers.some((item) => item.id === saved) ? saved : state.workers[0].id);
+  const link = new URLSearchParams(location.search);
+  if (link.get('w') && link.get('chat')) {
+    history.replaceState(null, '', location.pathname);
+    await selectWorker(state.workers.some((item) => item.id === saved) ? saved : state.workers[0].id);
+    await openFromNotify(link.get('w'), link.get('chat'));
+  } else {
+    await selectWorker(state.workers.some((item) => item.id === saved) ? saved : state.workers[0].id);
+  }
   connectEvents();
 }
 
@@ -1491,6 +1655,7 @@ async function sendCompose() {
     else if (result.session) composeStatus(result.sent?.length ? `✅ Diterima sesi ${result.session}, ${result.sent.length} hasil terkirim.` : `✅ Diterima sesi ${result.session}. Tidak dikirim ke chat.`);
     else if (result.command) composeStatus(result.sent?.length ? `✅ ${result.sent.length} hasil terkirim.` : '✅ Selesai (tidak ada hasil untuk dikirim).');
     else composeStatus(result.deletedForMe ? 'Terkirim dan dihapus untuk saya.' : '');
+    followSent();
     refreshLiveMessages().catch(() => {});
   } catch (error) {
     composeStatus(`❌ ${error.message}`, { error: true });
@@ -1624,6 +1789,7 @@ async function sendSticker(item, button) {
     clearReply();
     const suffix = state.deleteForMe ? ' Dihapus untuk saya.' : '';
     composeStatus((item.sound ? 'Stiker bersuara terkirim (tanpa balasan kutipan).' : 'Stiker terkirim.') + suffix);
+    followSent();
     refreshLiveMessages().catch(() => {});
   } catch (error) {
     composeStatus(`❌ ${error.message}`, { error: true });

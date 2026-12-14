@@ -187,9 +187,23 @@
     </label>
     <section class="service-panel" aria-labelledby="service-title">
       <strong id="service-title">Service worker</strong>
-      <small>Hanya worker dengan service <b>important</b> yang chatnya dicatat. Ganti ke service lain atau "Tanpa service" untuk berhenti mencatat; log lama tetap ada dan pencatatan lanjut lagi saat dikembalikan ke important.</small>
+      <small>Hanya worker dengan service <b>important</b> atau <b>second</b> yang chatnya dicatat. <b>second</b> juga mengirim notifikasi (trigger word, reminder, notifikasi bot) ke WhatsApp akun utama supaya HP berbunyi. Ganti ke service lain atau "Tanpa service" untuk berhenti mencatat; log lama tetap ada dan pencatatan lanjut lagi saat dikembalikan.</small>
       <p id="service-status" class="muted" role="status"></p>
       <div id="service-list" class="service-list"></div>
+    </section>
+    <section class="service-panel notify-panel" aria-labelledby="notify-title">
+      <strong id="notify-title">Notifikasi</strong>
+      <small>Notifikasi browser untuk pesan masuk, selama Web UI terbuka (juga di latar belakang). Pilih per akun: semua pesan, atau hanya pesan yang mengandung trigger word.</small>
+      <div class="notify-permission">
+        <span id="notify-permission-text" class="muted"></span>
+        <button id="notify-permission" type="button" class="btn-plain">Izinkan notifikasi browser</button>
+      </div>
+      <p id="notify-status" class="muted" role="status"></p>
+      <div id="notify-list" class="service-list"></div>
+      <label class="notify-triggers">Trigger word <small>Satu per baris, cocok per kata utuh (huruf besar/kecil sama). Juga dikirim ke WhatsApp akun utama lewat worker second.</small>
+        <textarea id="notify-triggers" rows="3" placeholder="paket"></textarea>
+      </label>
+      <button id="notify-triggers-save" type="button" class="btn-plain">Simpan trigger</button>
     </section>
     <div class="settings-actions">
       <button value="close" class="btn-plain">Tutup</button>
@@ -258,6 +272,7 @@
   <form method="dialog"><button class="viewer-close">Tutup foto</button></form>
   <img id="viewer-image" alt="Foto dari percakapan">
 </dialog>
+<div id="toasts" class="toasts" aria-live="polite"></div>
 <script src="/pwa.js"></script>
 <script src="/app.js" type="module"></script>
 </body>

@@ -570,6 +570,45 @@ test('Web UI compose and status routes pass payloads through and require login',
   }
 });
 
+test('Web UI notify settings route reads and saves through the workers adapter', async () => {
+  const { store } = await makeStore();
+  const dir = await tempDir();
+  const auth = await new ImportantAuth(path.join(dir, 'auth.json')).load();
+  const key = await auth.createKey();
+  let saved = { accounts: [{ id: 'me', name: 'Saya', mode: 'all' }], triggers: [], second: null };
+  const web = new ImportantWeb({
+    auth, store, port: 0, host: '127.0.0.1',
+    workers: {
+      isImportant: (id) => id === 'me', list: async () => [], avatar: async () => null, retention: () => false, setRetention: async () => {},
+      notifySettings: async () => saved,
+      setNotifySettings: async (body) => {
+        if (body.accounts?.me === 'bad') throw new Error('Mode notifikasi tidak dikenal.');
+        saved = { ...saved, triggers: body.triggers ? body.triggers.split('\n') : saved.triggers, accounts: [{ id: 'me', name: 'Saya', mode: body.accounts?.me || 'all' }] };
+        return saved;
+      }
+    }
+  });
+  await web.start();
+  const { port } = web.server.address();
+  const base = `http://127.0.0.1:${port}`;
+  try {
+    const headers = { 'X-Requested-With': 'iw', 'Content-Type': 'application/json' };
+    assert.equal((await fetch(`${base}/api/notify-settings`)).status, 401);
+    const login = await fetch(`${base}/api/login`, { method: 'POST', headers, body: JSON.stringify({ key }) });
+    const withCookie = { ...headers, cookie: login.headers.get('set-cookie').split(';')[0] };
+    assert.deepEqual((await (await fetch(`${base}/api/notify-settings`, { headers: withCookie })).json()).triggers, []);
+    const put = await fetch(`${base}/api/notify-settings`, { method: 'PUT', headers: withCookie, body: JSON.stringify({ accounts: { me: 'triggers' }, triggers: 'paket\nkurir' }) });
+    const body = await put.json();
+    assert.equal(body.ok, true);
+    assert.deepEqual(body.triggers, ['paket', 'kurir']);
+    assert.equal(body.accounts[0].mode, 'triggers');
+    const bad = await fetch(`${base}/api/notify-settings`, { method: 'PUT', headers: withCookie, body: JSON.stringify({ accounts: { me: 'bad' } }) });
+    assert.equal(bad.status, 400);
+  } finally {
+    await web.stop();
+  }
+});
+
 test('Web UI is installable: manifest, icons and service worker are served without login', async () => {
   const { store } = await makeStore();
   const dir = await tempDir();

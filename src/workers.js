@@ -247,7 +247,7 @@ export function formatWorkerInfo(worker, { folder, notesCount = 0, linksCount = 
     `• Service: ${worker.service || 'default'} · command default ${defaultCommands}`,
     `• Akses publik: ${(worker.publicChats || []).length} chat · sesi admin ${adminSession ? 'aktif' : 'mati'}`,
     worker.service === 'cinta' ? `• Balasan cinta: ${worker.stats?.cintaReplies || 0}` : null,
-    worker.service === 'important' ? `• Auto-hapus 7 hari: ${worker.serviceConfig?.important?.retention7d ? 'aktif' : 'mati'}` : null,
+    ['important', 'second'].includes(worker.service) ? `• Auto-hapus 7 hari: ${worker.serviceConfig?.important?.retention7d ? 'aktif' : 'mati'}` : null,
     '',
     '🕒 *Waktu*',
     `• Pertama login: ${formatTime(worker.createdAt)}`,

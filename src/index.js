@@ -18,6 +18,7 @@ import QRCode from 'qrcode';
 import makeWASocket, {
   DisconnectReason,
   getKeyAuthor,
+  generateMessageIDV2,
   generateWAMessageFromContent,
   jidNormalizedUser,
   proto,
@@ -88,7 +89,8 @@ import { ToVideoSessions, parseToVideoOptions, videoMediaKind } from './toVideo.
 import { StimpaSessions } from './stimpa.js';
 import { instagramPostUrl, isSocialUrl, parseStartTime, startTimeFromArgs, SOCIAL_DOWNLOAD_MAX_BYTES, withInstagramStickerMedia, withSocialAudio, withSocialClip, withSocialDownload } from './socialAudio.js';
 import { canUseImportantMediaLink, ImportantStore, ImportantVault, parseImportantMediaLink } from './importantStore.js';
-import { IMPORTANT_MAX_MEDIA_BYTES, ImportantRecorder } from './importantRecorder.js';
+import { IMPORTANT_MAX_MEDIA_BYTES, ImportantRecorder, normalizeMessage } from './importantRecorder.js';
+import { NotifyLimiter, normalizeNotifyMode, shouldNotify } from './notifications.js';
 import { ImportantAuth } from './importantAuth.js';
 import { ImportantWeb } from './importantWeb.js';
 import { WebhookServer, WebhookConfigStore } from './webhook.js';
@@ -121,7 +123,7 @@ import {
   webContext, workerRuntimes, workerScope
 } from './runtime.js';
 import {
-  botSender, editText, isIgnoredOwnOutput, rememberSoundSticker, sendBotMessage, sendStickerResult, sendText
+  botSender, editText, isIgnoredOwnOutput, rememberOwnOutput, rememberSoundSticker, sendBotMessage, sendStickerResult, sendText
 } from './messaging.js';
 import { handleAi } from './commands/ai.js';
 import { collectDashboardStatus, handleServerInfo, runAuthBackup } from './commands/system.js';
@@ -181,6 +183,7 @@ import {
   workerCommandAllowed,
   workerPublicCommandAllowed,
   WORKER_SERVICES,
+  recordsChats,
   WORKER_PUBLIC_COMMANDS,
   WORKER_PUBLIC_CHAT_LIMIT
 } from './workerServices.js';
@@ -4009,6 +4012,7 @@ async function registerMainAccountGroup(event, message) {
 
 async function onMessageUpsert(event) {
   if (!event.web) recordMainAccountDm(event);
+  if (!event.web) queueIncomingNotify('me', event);
   for (const message of event.messages || []) {
     if (!message.message && message.key?.isViewOnce && message.key.remoteJid && isBotEnabled()) {
       // WhatsApp kept the view-once media on the phone; remember the placeholder for reply/react hints.
@@ -4302,7 +4306,7 @@ async function connect() {
   state.scheduler?.stop();
   state.scheduler = new TaskScheduler(botSender(), state.chatDirectory, logger);
   state.reminderScheduler?.stop();
-  state.reminderScheduler = new ReminderScheduler(botSender(), state.chatDirectory, logger);
+  state.reminderScheduler = new ReminderScheduler(botSender(), state.chatDirectory, logger, { deliver: (text) => notifyViaSecond(`⏰ ${text}`) });
 
   sock.ev.on('creds.update', saveCreds);
   sock.ev.on('contacts.upsert', (contacts) => rememberContacts(contacts).catch((error) => handleFailure(error)));
@@ -4464,6 +4468,8 @@ function isOwnerAccountJid(jid) {
 }
 
 async function notifyOwner(text) {
+  // A message from the "second" worker rings the phone; one the main account sends itself does not.
+  if (await notifyViaSecond(text)) return;
   await runAsOwner(async () => {
     if (!state.connected) return;
     try {
@@ -5015,6 +5021,7 @@ async function showWorkerTyping(jid, delayRange) {
 
 async function onWorkerMessageUpsert(runtime, event) {
   if (!event.web) recordImportant(runtime, event);
+  if (!event.web) queueIncomingNotify(runtime.workerId, event);
   if (event.type !== 'notify') return;
   for (const message of event.messages || []) {
     if (!message.message || !message.key?.remoteJid) continue;
@@ -5408,11 +5415,15 @@ async function handleWorkerServiceCommand(jid, args) {
   if (!service) throw new UserInputError(`Service "${serviceName}" tidak ada. Lihat ,worker service list`);
   await state.workerStore.update(worker.id, { service: service.name });
   await syncImportantWeb();
-  if (service.name === 'important') {
+  if (recordsChats(service.name)) {
     await sendText(jid, card({
       icon: ICON.ok,
-      title: `Worker #${worker.id} pakai service important`,
-      lines: ['Semua chat masuk & keluar dicatat terenkripsi.', ...importantUrls().map((url) => `• ${url}`)],
+      title: `Worker #${worker.id} pakai service ${service.name}`,
+      lines: [
+        'Semua chat masuk & keluar dicatat terenkripsi.',
+        service.name === 'second' ? 'Worker ini juga mengirim notifikasi (trigger word, reminder, notifikasi bot) ke DM akun utama.' : null,
+        ...importantUrls().map((url) => `• ${url}`)
+      ],
       hint: `Key login: ${cmd(',worker key')}`
     }));
     return;
@@ -5439,7 +5450,7 @@ async function handleWorkerDefaultCommand(jid, args) {
 const IMPORTANT_RETENTION_DAYS = 7;
 
 function importantWorkers() {
-  return (state.workerStore?.list() || []).filter((worker) => worker.service === 'important' && worker.status !== 'logged_out');
+  return (state.workerStore?.list() || []).filter((worker) => recordsChats(worker.service) && worker.status !== 'logged_out');
 }
 
 function isImportantWorker(id) {
@@ -5672,6 +5683,8 @@ async function setupImportant() {
         }))
       }),
       setService: (id, name) => setWorkerServiceFromWeb(id, name),
+      notifySettings: () => notifySettings(),
+      setNotifySettings: (body) => setNotifySettings(body),
       remove: async (id) => {
         const worker = state.workerStore.get(Number(id));
         if (!worker) throw new UserInputError('Worker tidak ditemukan.');
@@ -5869,6 +5882,154 @@ async function dashboardAction(action) {
   throw new UserInputError('Aksi tidak dikenal.');
 }
 
+// ---------- Notifications: Web UI + the "second" worker ----------
+// Mode per account: the main account in bot-state.json (default: every message), a worker on its
+// own record (default: off). Trigger words are shared. See src/notifications.js.
+const NOTIFY_MAX_AGE_MS = 5 * 60 * 1000;
+const triggerLimiter = new NotifyLimiter(60_000);
+// Ids of the messages the second worker sent to the main account: they arrive there as incoming
+// messages, and their text contains the trigger word, so they must not trigger again.
+const secondSentIds = new Set();
+
+function notifyModeOf(workerId) {
+  if (workerId === 'me') return ownerState.botState?.webNotifyMode?.() || 'all';
+  const worker = ownerState.workerStore?.get(Number(workerId));
+  if (!worker || !recordsChats(worker.service)) return 'off';
+  return normalizeNotifyMode(worker.notifyMode, 'off');
+}
+
+function notifyTriggers() {
+  return ownerState.botState?.notifyTriggers?.() || [];
+}
+
+async function notifySettings() {
+  const accounts = [{ id: 'me', name: 'Saya (akun utama)', service: null, mode: notifyModeOf('me') }];
+  for (const worker of importantWorkers()) {
+    accounts.push({ id: worker.id, name: worker.name || worker.phone || `Worker ${worker.id}`, service: worker.service, mode: notifyModeOf(worker.id) });
+  }
+  const second = secondRuntime();
+  return { accounts, triggers: notifyTriggers(), second: second ? { id: second.workerId } : null };
+}
+
+async function setNotifySettings({ accounts = null, triggers = null } = {}) {
+  if (triggers != null) await ownerState.botState.setNotifyTriggers(triggers);
+  for (const [id, value] of Object.entries(accounts || {})) {
+    const mode = normalizeNotifyMode(value, '');
+    if (!mode) throw new UserInputError('Mode notifikasi tidak dikenal.');
+    if (id === 'me') {
+      await ownerState.botState.setWebNotifyMode(mode);
+      continue;
+    }
+    const worker = ownerState.workerStore.get(Number(id));
+    if (!worker) throw new UserInputError('Worker tidak ditemukan.');
+    await ownerState.workerStore.update(worker.id, { notifyMode: mode });
+  }
+  return notifySettings();
+}
+
+function queueIncomingNotify(workerId, event) {
+  if (event?.type !== 'notify') return;
+  if (notifyModeOf(workerId) === 'off') return;
+  for (const message of event.messages || []) {
+    handleIncomingNotify(workerId, message)
+      .catch((error) => logger.warn('Incoming notify failed', { workerId, error: error?.message }).catch(() => {}));
+  }
+}
+
+async function handleIncomingNotify(workerId, message) {
+  if (!message?.message || message.key?.fromMe) return;
+  if (workerId === 'me' && secondSentIds.has(message.key?.id)) return;
+  const ts = Number(message.messageTimestamp) * 1000;
+  if (ts && Date.now() - ts > NOTIFY_MAX_AGE_MS) return; // offline backlog after a reconnect
+  const event = normalizeMessage(message);
+  if (!event || event.t !== 'msg') return;
+  const mode = notifyModeOf(workerId);
+  const triggers = notifyTriggers();
+  const { notify, trigger } = shouldNotify(mode, event.text, triggers);
+  if (!notify) return;
+  const chatName = await notifyChatName(workerId, event.chat, message);
+  const senderName = event.pushName || displayPhoneFromJid(event.senderAlt || event.sender) || '';
+  const preview = (event.text || KIND_LABELS[event.kind] || 'Pesan').replace(/\s+/g, ' ').trim();
+  state.important?.web?.notify?.({
+    workerId,
+    chat: event.chat,
+    chatName,
+    sender: event.chat.endsWith('@g.us') ? senderName : '',
+    preview: preview.slice(0, 140),
+    trigger: trigger || null,
+    ts: event.ts
+  });
+  // A trigger word also goes to WhatsApp, sent by the second worker so the phone rings.
+  if (trigger && !isSecondWorkerChat(workerId, event.chat) && triggerLimiter.allow(`${workerId}|${event.chat}`)) {
+    const account = workerId === 'me' ? 'akun utama' : `worker #${workerId}`;
+    const lines = [
+      `🔔 Trigger "${trigger}"`,
+      `${chatName}${event.chat.endsWith('@g.us') && senderName ? ` · ${senderName}` : ''} (${account})`,
+      '',
+      preview.slice(0, 300)
+    ];
+    await notifyViaSecond(lines.join('\n'));
+  }
+}
+
+const KIND_LABELS = { image: '📷 Foto', video: '🎥 Video', gif: 'GIF', audio: '🎵 Audio', voice: '🎤 Pesan suara', sticker: 'Stiker', document: '📄 Dokumen', location: '📍 Lokasi', contact: '👤 Kontak', poll: '📊 Polling' };
+
+async function notifyChatName(workerId, jid, message) {
+  const stored = await state.important?.store?.chat(workerId, jid).catch(() => null);
+  if (stored?.name) return stored.name;
+  if (jid.endsWith('@g.us')) return state.groups?.get(jid)?.subject || 'Grup';
+  return message.pushName || state.chatDirectory?.nameFor?.(jid) || displayPhoneFromJid(message.key?.remoteJidAlt || jid) || 'Chat';
+}
+
+// The main account's chat with a second worker: its messages are our own notifications.
+function isSecondWorkerChat(workerId, jid) {
+  if (workerId !== 'me') return false;
+  const plain = String(jid || '').split('@')[0].split(':')[0];
+  for (const worker of ownerState.workerStore?.list() || []) {
+    if (worker.service !== 'second') continue;
+    const sock = workerRuntimes.get(worker.id)?.scope?.state?.sock;
+    const lid = String(sock?.user?.lid || '').split('@')[0].split(':')[0];
+    if (plain && (plain === String(worker.phone || '') || plain === lid)) return true;
+  }
+  return false;
+}
+
+// The connected worker with the "second" service (lowest id), if any.
+function secondRuntime() {
+  const workers = (ownerState.workerStore?.list() || [])
+    .filter((worker) => worker.service === 'second' && worker.status !== 'logged_out')
+    .sort((a, b) => a.id - b.id);
+  for (const worker of workers) {
+    const runtime = workerRuntimes.get(worker.id);
+    if (runtime?.scope?.state?.connected && runtime.scope.state.sock) return runtime;
+  }
+  return null;
+}
+
+// Sends `text` from the second worker to the main account's own number, so the phone rings.
+// Returns false (the caller falls back) when there is no connected second worker or sending fails.
+async function notifyViaSecond(text) {
+  const runtime = secondRuntime();
+  if (!runtime) return false;
+  const target = runAsOwner(() => (ownerState.sock ? ownUserJid() : null));
+  if (!target || target === 'me') return false;
+  try {
+    await workerScope.run(runtime.scope, async () => {
+      // The id is known before sending: the main account may receive the message before
+      // sendMessage returns.
+      const messageId = generateMessageIDV2(ownUserJid());
+      secondSentIds.add(messageId);
+      rememberOwnOutput({ key: { id: messageId } }); // the worker's own echo is not an operator command
+      if (secondSentIds.size > 500) secondSentIds.delete(secondSentIds.values().next().value);
+      await state.sock.sendMessage(target, { text }, { messageId });
+    });
+    return true;
+  } catch (error) {
+    await logger.warn('Second worker notification failed', { workerId: runtime.workerId, error: error?.message });
+    return false;
+  }
+}
+
 // ---------- Web UI composer ----------
 // "Delete for me" mode, kept per account: the main account in bot-state.json, a worker on its own
 // record (so it follows the worker when ids are renumbered). While on, every message, media or
@@ -6013,12 +6174,12 @@ async function preloadArchiveMedia(workerId, mediaId) {
 
 function recordImportant(runtime, event) {
   const worker = state.workerStore?.get(runtime.workerId);
-  if (worker?.service !== 'important' || !state.important) return;
+  if (!recordsChats(worker?.service) || !state.important) return;
   state.important.recorder.record(worker.id, runtime.connection?.sock, event);
 }
 
 function rememberImportantContacts(runtime, contacts) {
-  if (state.workerStore?.get(runtime.workerId)?.service !== 'important' || !state.important) return;
+  if (!recordsChats(state.workerStore?.get(runtime.workerId)?.service) || !state.important) return;
   state.important.recorder.rememberContacts(runtime.workerId, contacts).catch(() => {});
 }
 
