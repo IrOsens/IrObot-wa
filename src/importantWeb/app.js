@@ -1079,7 +1079,75 @@ $('open-settings').addEventListener('click', () => {
   $('settings-title').textContent = `Pengaturan · ${workerName(worker)}`;
   $('settings').showModal();
   loadSettings(worker.id);
+  loadServices();
 });
+
+// ---------- worker service switch ----------
+async function loadServices() {
+  const list = $('service-list');
+  $('service-status').textContent = 'Memuat worker…';
+  list.replaceChildren();
+  try {
+    const data = await api('/api/worker-services');
+    renderServices(data);
+  } catch (error) {
+    $('service-status').textContent = `Gagal memuat service. ${error.message}`;
+  }
+}
+
+function renderServices({ services = [], workers = [] }) {
+  const list = $('service-list');
+  list.replaceChildren();
+  $('service-status').textContent = workers.length ? '' : 'Belum ada worker. Tambah lewat ,jadibot.';
+  for (const worker of workers) {
+    const row = el('label', 'service-row');
+    const name = el('span', '', `${worker.name || prettyNumber(worker.phone)} `);
+    name.append(el('small', '', `#${worker.id}`));
+    const select = el('select');
+    select.setAttribute('aria-label', `Service worker #${worker.id}`);
+    select.append(new Option('Tanpa service', ''));
+    for (const service of services) select.append(new Option(service.name, service.name));
+    select.value = worker.service || '';
+    select.addEventListener('change', () => changeService(worker, select));
+    row.append(name, select);
+    list.append(row);
+  }
+}
+
+async function changeService(worker, select) {
+  const previous = worker.service || '';
+  const next = select.value;
+  select.disabled = true;
+  displayError('settings-error');
+  try {
+    await api(`/api/worker-services/${worker.id}`, { method: 'PUT', body: JSON.stringify({ service: next || null }) });
+    worker.service = next || null;
+    $('service-status').textContent = next === 'important'
+      ? `${workerName(worker)} mulai dicatat lagi.`
+      : previous === 'important' ? `${workerName(worker)} berhenti dicatat. Log lama tetap tersimpan.` : 'Service disimpan.';
+    await refreshWorkers();
+  } catch (error) {
+    select.value = previous;
+    displayError('settings-error', error.message);
+  } finally {
+    select.disabled = false;
+  }
+}
+
+// The tab list holds only workers that are recorded; after a service change it is re-read, and
+// if the open worker left it, the first remaining tab is opened.
+async function refreshWorkers() {
+  const data = await api('/api/workers');
+  state.workers = data.workers;
+  renderTabs();
+  if (state.workers.some((item) => item.id === state.workerId)) { renderWorkerCard(); return; }
+  if (state.workers.length) {
+    const first = state.workers[0];
+    $('settings-title').textContent = `Pengaturan · ${workerName(first)}`;
+    await selectWorker(first.id);
+    loadSettings(first.id);
+  }
+}
 
 $('retention').addEventListener('change', async (event) => {
   const control = event.target;

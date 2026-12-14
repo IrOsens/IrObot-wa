@@ -179,6 +179,7 @@ import {
   randomDelayMs,
   workerCommandAllowed,
   workerPublicCommandAllowed,
+  WORKER_SERVICES,
   WORKER_PUBLIC_COMMANDS,
   WORKER_PUBLIC_CHAT_LIMIT
 } from './workerServices.js';
@@ -438,9 +439,9 @@ const HELP_DETAILS = {
   ],
   jadibot: [
     'Format: ,jadibot atau ,jadibot -kode',
-    'Permintaan dikirim ke admin. Setelah disetujui, QR (atau kode tautan) dikirim dan berlaku 60 detik.',
+    'Permintaan dikirim ke admin. Setelah disetujui, QR (atau kode tautan) muncul di chat tempat kamu mengetik ,jadibot dan berlaku 60 detik.',
     'Satu nomor hanya bisa menjadi satu worker. Berhenti jadi worker: logout perangkat tertaut di WhatsApp.',
-    'Admin: ,jadibot (QR) atau ,jadibot -kode <nomor calon worker> tanpa persetujuan. QR/kode dikirim ke admin untuk diteruskan ke calon worker.'
+    'Admin: ,jadibot (QR) atau ,jadibot -kode <nomor calon worker> tanpa persetujuan. QR/kode langsung muncul di chat tempat command diketik.'
   ],
   test: [
     'Format: ,test (hanya admin lewat ,worker session pada worker dengan service audit)',
@@ -4517,7 +4518,8 @@ async function handleJadibot(message, command, context) {
   request.id = nextJadibotRequestId++;
   request.createdAt = Date.now();
   jadibotRequests.set(request.id, request);
-  await sendText(jid, botText('Permintaan jadibot dikirim ke admin. Tunggu persetujuan, ya.'));
+  const ack = await sendText(jid, botText('Permintaan jadibot dikirim ke admin. Tunggu persetujuan, ya.'));
+  request.ackKey = ack?.key || null;
   const notice = await sendText(ownUserJid(), formatJadibotNotice(request));
   request.noticeKey = notice?.key || null;
 }
@@ -4575,7 +4577,7 @@ function formatJadibotNotice(request) {
     `Chat: ${chat}`,
     `Mode: ${request.mode === 'code' ? 'kode tautan' : 'QR'}`,
     '',
-    'Setujui: reply pesan ini dengan accept/yes/ya, atau react ✅/👍/❤️ di pesan ini atau di pesan ,jadibot user.',
+    'Setujui: reply pesan ini dengan accept/yes/ya, atau react ✅/👍/❤️ di pesan ini atau di pesan ,jadibot user (balas ya/tolak di chat user juga bisa).',
     'Tolak: reply no/tolak, atau react ❌/👎/❎.',
     'Kedaluwarsa dalam 10 menit.'
   ].join('\n');
@@ -4587,15 +4589,19 @@ function findJadibotRequestByRequester(requesterJid) {
 
 function findJadibotRequestByMessage(key) {
   if (!key?.id) return null;
-  return [...jadibotRequests.values()].find((request) => request.messageKey?.id === key.id || request.noticeKey?.id === key.id) || null;
+  return [...jadibotRequests.values()].find((request) => [request.messageKey, request.noticeKey, request.ackKey].some((item) => item?.id === key.id)) || null;
 }
 
 async function maybeHandleJadibotReaction(update) {
   if (!jadibotRequests.size || !update.reaction?.key?.fromMe) return false;
   const request = findJadibotRequestByMessage(update.key);
-  if (!request) return false;
   const intent = reactionIntent(update.reaction.text);
-  if (!intent) return false;
+  if (!request || !intent) {
+    if (request || [...jadibotRequests.values()].some((item) => item.chatJid === update.key?.remoteJid)) {
+      await logger.info('Jadibot reaction ignored', { jid: update.key?.remoteJid, id: update.key?.id, emoji: update.reaction.text, matched: Boolean(request) });
+    }
+    return false;
+  }
   if (intent === 'confirm') await approveJadibotRequest(request);
   else await rejectJadibotRequest(request);
   return true;
@@ -4613,6 +4619,11 @@ async function maybeHandleJadibotTextApproval(message, text) {
   // Without a reply, a plain answer in the owner's own chat is accepted only when one request is waiting.
   if (!request && !quoted && isOwnerAccountJid(message.key.remoteJid) && jadibotRequests.size === 1) {
     request = [...jadibotRequests.values()][0];
+  }
+  // A plain answer typed by the admin in the chat the request came from, when only one is waiting there.
+  if (!request && !quoted) {
+    const here = [...jadibotRequests.values()].filter((item) => item.chatJid === message.key.remoteJid);
+    if (here.length === 1) request = here[0];
   }
   if (!request) return false;
   if (approve) await approveJadibotRequest(request);
@@ -4647,9 +4658,8 @@ async function cleanupJadibotState() {
 }
 
 async function startJadibotPairing(request) {
-  const isPrivateChat = !request.chatJid.endsWith('@g.us');
-  const groupDmJid = request.byAdmin ? ownUserJid() : (request.phoneJid || request.requesterJid);
-  const dmJid = isPrivateChat ? request.chatJid : groupDmJid;
+  // The QR/code is shown in the chat where ,jadibot was typed (group or private), for the admin and users alike.
+  const dmJid = request.chatJid;
   const pairing = {
     request,
     dmJid,
@@ -4674,11 +4684,9 @@ async function startJadibotPairing(request) {
   jadibotPairings.set(request.requesterJid, pairing);
   const target = request.mode === 'code' ? 'Kode tautan' : 'QR';
   if (request.byAdmin) {
-    await sendText(request.chatJid, botText(`${target} untuk calon worker dikirim ${isPrivateChat ? 'di chat ini' : 'ke chat pribadi kamu'}. Berlaku 60 detik.`));
+    await sendText(request.chatJid, botText(`${target} untuk calon worker muncul di chat ini sebentar lagi. Berlaku 60 detik.`));
   } else {
-    await sendText(request.chatJid, isPrivateChat
-      ? `Disetujui admin! ${target} dikirim di chat ini.`
-      : `Disetujui admin! ${target} dikirim lewat chat pribadi.`);
+    await sendText(request.chatJid, `Disetujui admin! ${target} muncul di chat ini sebentar lagi.`);
   }
   pairing.timer = setTimeout(() => expireJadibotPairing(pairing).catch((error) => handleFailure(error)), JADIBOT_QR_TTL_MS);
   await runAsOwner(() => pairing.connection.start());
@@ -4696,7 +4704,7 @@ async function sendPairingQr(pairing, qr, sock) {
     }
   } catch (error) {
     await logger.error('Pairing delivery failed', { requester: pairing.request.requesterJid, dmJid: pairing.dmJid, mode: pairing.request.mode, error: error.message });
-    await failJadibotPairing(pairing, 'Gagal mengirim QR/kode ke chat pribadi kamu. Kirim pesan apa saja ke nomor bot ini lewat chat pribadi, lalu ketik ,jadibot lagi.', pairing.request.chatJid);
+    await failJadibotPairing(pairing, 'Gagal mengirim QR/kode ke chat ini. Ketik ,jadibot lagi sebentar lagi.', pairing.request.chatJid);
     return;
   }
   // The countdown starts when the QR/code reaches the user, not when the connection is opened.
@@ -5597,7 +5605,15 @@ async function setupImportant() {
         return worker ? fs.readFile(state.workerStore.profilePath(worker)).catch(() => null) : null;
       },
       retention: (id) => (id === 'me' ? false : Boolean(state.workerStore.get(id)?.serviceConfig?.important?.retention7d)),
-      setRetention: (id, enabled) => (id === 'me' ? undefined : setImportantRetention(id, enabled))
+      setRetention: (id, enabled) => (id === 'me' ? undefined : setImportantRetention(id, enabled)),
+      // Service switcher in the Web UI settings: every connected worker, not only the important ones.
+      services: () => ({
+        services: WORKER_SERVICES.map(({ name, description }) => ({ name, description })),
+        workers: (state.workerStore?.list() || []).filter((worker) => worker.status !== 'logged_out').map((worker) => ({
+          id: worker.id, name: worker.name || '', phone: worker.phone, status: worker.status, service: worker.service || null
+        }))
+      }),
+      setService: (id, name) => setWorkerServiceFromWeb(id, name)
     }
   });
   state.important = { store, auth, recorder, web, stickers };
@@ -5744,6 +5760,21 @@ async function handleWebhookCommand(message, command) {
 }
 
 // The Web UI only runs while at least one worker uses the service.
+// Web UI service switch. Leaving "important" only stops new recording: the stored log stays and
+// recording resumes when the worker is set back to "important". The web server is kept running
+// here (never stopped) so the page that made the change does not lose its connection.
+async function setWorkerServiceFromWeb(id, name) {
+  const worker = state.workerStore.get(Number(id));
+  if (!worker || worker.status === 'logged_out') throw new UserInputError('Worker tidak ditemukan.');
+  const key = String(name || '').trim().toLowerCase();
+  const service = key && key !== 'off' ? findWorkerService(key) : null;
+  if (key && key !== 'off' && !service) throw new UserInputError(`Service "${key}" tidak ada.`);
+  await state.workerStore.update(worker.id, { service: service?.name || null });
+  await state.important?.web?.start().catch(() => {});
+  await logger.info('Worker service changed from Web UI', { workerId: worker.id, service: service?.name || null });
+  return { id: worker.id, service: service?.name || null };
+}
+
 async function syncImportantWeb() {
   const web = state.important?.web;
   if (!web) return;

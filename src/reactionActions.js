@@ -64,9 +64,18 @@ export function reactionTargetKey(messageKey) {
   return `${jid}:${id}`;
 }
 
+// Phones send the same emoji in several forms: 👍🏻 (skin tone), ❤ (no variation selector) or
+// ❤️. Strip skin tones and variation selectors before comparing, on both sides.
+function normalizeEmoji(text) {
+  return String(text || '').trim().replace(/[\u{1F3FB}-\u{1F3FF}\uFE0E\uFE0F]/gu, '');
+}
+const CONFIRM_NORMALIZED = new Set([...CONFIRM_REACTIONS].map(normalizeEmoji));
+const CANCEL_NORMALIZED = new Set([...CANCEL_REACTIONS].map(normalizeEmoji));
+
 export function reactionIntent(emoji) {
-  const text = String(emoji || '').trim();
-  if (CONFIRM_REACTIONS.has(text)) return 'confirm';
-  if (CANCEL_REACTIONS.has(text)) return 'cancel';
+  const text = normalizeEmoji(emoji);
+  if (!text) return null;
+  if (CONFIRM_NORMALIZED.has(text)) return 'confirm';
+  if (CANCEL_NORMALIZED.has(text)) return 'cancel';
   return null;
 }

@@ -367,6 +367,21 @@ export class ImportantWeb {
       json(res, 200, { workers: await this.workers.list() });
       return;
     }
+    if (pathname === '/api/worker-services' && req.method === 'GET') {
+      json(res, 200, this.workers.services ? await this.workers.services() : { services: [], workers: [] });
+      return;
+    }
+    const serviceMatch = pathname.match(/^\/api\/worker-services\/(\d+)$/);
+    if (serviceMatch && req.method === 'PUT') {
+      if (!this.workers.setService) { json(res, 404, { error: 'Tidak tersedia.' }); return; }
+      const body = await readJson(req);
+      try {
+        json(res, 200, { ok: true, ...(await this.workers.setService(Number(serviceMatch[1]), body?.service ?? null)) });
+      } catch (error) {
+        json(res, 400, { error: error.message });
+      }
+      return;
+    }
     if (pathname === '/api/ai') {
       if (!this.ai) { json(res, 404, { error: 'AI tidak tersedia.' }); return; }
       if (req.method === 'GET') { json(res, 200, this.ai.get()); return; }

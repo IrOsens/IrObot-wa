@@ -221,6 +221,13 @@ dialog::backdrop { background: rgba(11,20,26,.5); }
 .danger { padding: 12px; border-radius: 8px; border: 1px solid color-mix(in srgb, var(--danger) 40%, transparent); }
 .btn-danger { margin-top: 10px; border: 0; border-radius: 20px; padding: 8px 16px; background: var(--danger); color: #fff; font-weight: 600; }
 .settings-actions { display: flex; justify-content: flex-end; }
+.service-panel { padding: 12px; border-radius: 8px; background: var(--panel-2); }
+.service-panel > small { display: block; color: var(--muted); margin-top: 2px; }
+.service-list { display: flex; flex-direction: column; gap: 8px; margin-top: 8px; }
+.service-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.service-row span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.service-row small { color: var(--muted); }
+.service-row select { flex: none; max-width: 50%; }
 .btn-plain { border: 0; background: transparent; color: var(--green); font-weight: 600; padding: 8px 12px; border-radius: 20px; }
 .btn-plain:hover { background: var(--panel-2); }
 
