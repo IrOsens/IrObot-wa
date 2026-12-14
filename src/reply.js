@@ -30,20 +30,6 @@ export function card({ icon = '', title: heading = '', lines = [], hint: footer 
   return blocks.join('\n\n');
 }
 
-export function progressBar(percent, size = 8) {
-  const value = Math.max(0, Math.min(100, Number(percent) || 0));
-  const filled = Math.round((value / 100) * size);
-  return `${'▰'.repeat(filled)}${'▱'.repeat(size - filled)}`;
-}
-
-// ⏳ *Membuat stiker* ▰▰▰▰▱▱▱▱ 50%
-// _Menyusun frame_
-export function progress(label, percent, step = '') {
-  const value = Math.floor(Math.max(0, Math.min(100, Number(percent) || 0)));
-  const head = `${value >= 100 ? ICON.ok : ICON.wait} *${label}* ${progressBar(value)} ${value}%`;
-  return step ? `${head}\n${hint(step)}` : head;
-}
-
 export const okText = (heading, ...lines) => card({ icon: ICON.ok, title: heading, lines });
 export const warnText = (heading, ...lines) => card({ icon: ICON.warn, title: heading, lines });
 export const failText = (heading, ...lines) => card({ icon: ICON.fail, title: heading, lines });

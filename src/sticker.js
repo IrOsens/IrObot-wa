@@ -1,6 +1,6 @@
 import { parseMediaRange } from './mediaRange.js';
 import { clipStartFromArgs } from './socialAudio.js';
-import { readCommandFlags } from './commandFlags.js';
+import { commandTokens, readCommandFlags } from './commandFlags.js';
 import { UserInputError } from './errors.js';
 import fs from 'node:fs/promises';
 import { createRequire } from 'node:module';
@@ -1521,9 +1521,37 @@ export function parseStickerArgs(input, options = {}) {
   };
 }
 
+// -sb and -m take a search phrase: "-m bohemian rhapsody" reads every word up to the next flag
+// or link, as if it were quoted, so song titles need no quotes.
+const PHRASE_FLAGS = new Set(['sb', 'm']);
+
+function quotePhraseFlags(input) {
+  const raw = String(input ?? '');
+  const tokens = commandTokens(raw);
+  const spans = [];
+  for (let index = 0; index < tokens.length; index++) {
+    const name = !tokens[index].quoted && tokens[index].value.match(/^--?([a-z]+)$/i)?.[1].toLowerCase();
+    if (!PHRASE_FLAGS.has(name)) continue;
+    let last = index;
+    while (last + 1 < tokens.length) {
+      const next = tokens[last + 1];
+      if (next.quoted || /^--?[a-z]/i.test(next.value) || /^https?:\/\//i.test(next.value)) break;
+      last++;
+    }
+    if (last > index + 1) spans.push({ start: tokens[index + 1].start, end: tokens[last].end });
+    index = last;
+  }
+  let text = raw;
+  for (const { start, end } of spans.reverse()) {
+    const phrase = raw.slice(start, end).replace(/\s+/g, ' ').replace(/["\\]/g, '\\$&');
+    text = `${text.slice(0, start)}"${phrase}"${text.slice(end)}`;
+  }
+  return text;
+}
+
 export function parseStickerCommand(input, defaults) {
-  const { flags, positional } = readCommandFlags(input, {
-    values: ['author', 'title', 'q', 'px', 'blur', 'fx', 'speed', 'slow', 'start', 'end', 'sb'],
+  const { flags, positional } = readCommandFlags(quotePhraseFlags(input), {
+    values: ['author', 'title', 'q', 'px', 'blur', 'fx', 'speed', 'slow', 'start', 'end', 'sb', 'm'],
     switches: ['audio'], aliases: { '-a': 'audio' }, legacyEquals: ['q', 'px', 'blur', 'fx', 'speed', 'slow'],
     strict: true
   });
@@ -1534,11 +1562,14 @@ export function parseStickerCommand(input, defaults) {
   const text = positional.filter((token) => token !== urlToken && token !== legacy).map(({ value }) => value).join(' ');
   const settings = stickerEffectSettings(flags);
   const sb = typeof flags.sb === 'string' ? flags.sb.trim() : undefined;
+  const music = typeof flags.m === 'string' ? flags.m.trim() : undefined;
+  if (sb && music) throw new UserInputError('Pilih salah satu: -sb (SFX) atau -m (lagu).');
   return {
     url: urlToken?.value,
     range,
     audio: Boolean(flags.audio),
     sb: sb || undefined,
+    music: music || undefined,
     options: {
       ...parseStickerMeta(text, defaults), ...settings,
       ...(flags.author !== undefined && { author: flags.author }),

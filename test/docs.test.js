@@ -10,7 +10,7 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 // fall behind the code again.
 test('README mentions every dispatched command', async () => {
   const source = await fs.readFile(path.join(root, 'src', 'index.js'), 'utf8');
-  const body = source.slice(source.indexOf('async function handleCommand('));
+  const body = source.slice(source.indexOf('async function runCommand('));
   const switchBody = body.slice(0, body.indexOf('\n}\n'));
   const commands = [...switchBody.matchAll(/^\s+case '([a-z]+)':/gm)].map((match) => match[1]);
   assert.ok(commands.length > 40, 'found the command switch');

@@ -79,7 +79,7 @@ import {
 import { animatedStickerSeconds, applyStickerMetadata, crushStickerBuffer, detectBlackBars, isAnimatedMedia, makeSmemeSticker, makeSticker, parseSmemeArgs, parseStickerCommand, parseQualityValue, reverseSticker, stickerToAudioVideo, stickerToDownload } from './sticker.js';
 import { stickerEffectSettings, probeStickerStream, STICKER_DURATION_SECONDS } from './stickerEffects.js';
 import { searchSfx, fetchSfxBuffer, mp3ToOpus, nextSfxIndex } from './sfx.js';
-import { fetchMusic, parseMusicQuality } from './music.js';
+import { fetchMusic, parseMusicQuality, searchMusic } from './music.js';
 import {
   audioFromMedia, downloadStickerAudio, isAudioSourceMedia, prepareStickerAudio, stickerAudioOf
 } from './soundSticker.js';
@@ -96,7 +96,7 @@ import { ImportantAuth } from './importantAuth.js';
 import { ImportantWeb } from './importantWeb.js';
 import { WebhookServer, WebhookConfigStore } from './webhook.js';
 import { TAILSCALE_HOSTNAME } from './services.js';
-import { ICON, botText, card, cmd, hint as replyHint, monoCommands, progress as progressText, userErrorText } from './reply.js';
+import { ICON, botText, card, cmd, hint as replyHint, monoCommands, userErrorText } from './reply.js';
 import { pdfToImages } from './pdfImages.js';
 import {
   SaveRecorder,
@@ -137,6 +137,7 @@ import { PendingConfirmStore } from './confirm.js';
 import { CommandAccessStore, PUBLIC_COMMANDS, parseAllowArgs } from './commandAccess.js';
 import { BotStateStore } from './botState.js';
 import { ReactionActionStore, reactionIntent } from './reactionActions.js';
+import { currentProgress, runWithProgress } from './commandProgress.js';
 import { RuntimeConfigStore, configKeyList, formatConfigValue } from './runtimeConfig.js';
 import { AI_DM_QUOTE_CHANCE, isDirectChatJid, isBotMentioned, groupShouldReply } from './aiReply.js';
 import {
@@ -258,7 +259,7 @@ const HELP_SECTIONS = [
     title: 'Media',
     items: [
       { name: 'stext', text: ',stext Stiker teks' },
-      { name: 's', text: ',s        Buat stiker (,s -a = stiker video beraudio, ,s -sb <kata> = pakai SFX)' },
+      { name: 's', text: ',s        Buat stiker (,s -a = stiker video beraudio, ,s -sb <kata> = pakai SFX, ,s -m <judul> = pakai lagu)' },
       { name: 'sb', text: ',sb       Kirim SFX (opus) dari myinstants (cari kata kunci)' },
       { name: 'm', text: ',m        Kirim lagu (MP3) dari YouTube Music/YouTube (cari judul)' },
       { name: 'smeme', text: ',smeme    Buat stiker meme dari gambar' },
@@ -372,6 +373,8 @@ const HELP_DETAILS = {
     '-q menurunkan bitrate, -px memperbesar kotak piksel, -blur mengaburkan. Semua relatif ke sumber: reply stiker lalu ulangi untuk makin rendah (mis. -px 1 berulang sampai 1 piksel).',
     'Pakai ,s -audio untuk suara video. Sambil reply media, ,s -audio <link audio> [-start 1:05] [-end 1:12] mengganti audionya.',
     'Pakai ,s -sb <kata kunci> untuk memasang SFX teratas dari myinstants sebagai audio stiker (reply gambar/video/stiker).',
+    'Pakai ,s -m <judul lagu> untuk memasang lagu (seperti ,m) sebagai audio stiker; -start 1:05 memilih bagian lagunya. Contoh: ,s -m evaluasi hindia -start 0:42.',
+    'Progres terlihat dari reaction di pesan command: 🤔 menunggu, 1️⃣–🔟 berjalan, ✅ selesai, ❌ gagal.',
     'Pakai ,s <link> untuk media langsung atau sosmed. Postingan carousel Instagram mengirim satu stiker per item, hingga 10.',
     'Efek audio: -fx chipmunk, -fx deep, -fx earrape, atau -fx off. Level 2–5 membuat efek lebih kuat, misalnya -fx deep4. Contoh: ,s -audio -fx chipmunk -q 80.',
     '-speed 2 mempercepat animasi dan audionya, -slow 2 memperlambat. Faktor 1–4.',
@@ -391,6 +394,7 @@ const HELP_DETAILS = {
     'Format: ,m <judul lagu>',
     'Mencari di YouTube Music dan YouTube sekaligus, lalu mengirim hasil yang judulnya paling cocok sebagai audio MP3, dibalas ke pesanmu. Lagu YouTube Music diutamakan; video YouTube dipakai kalau judulnya jelas lebih persis (mis. mashup/remix yang tidak ada di YouTube Music). Maksimal 15 menit; hasil yang lebih panjang dilewati.',
     'Kirim judul yang sama lagi untuk hasil berikutnya (ke-2, ke-3, dst). Ganti judul = mulai lagi dari hasil teratas.',
+    'Pakai lagu sebagai audio stiker: ,s -m <judul lagu> (reply gambar/video/stiker).',
     'Kualitas otomatis: lagu ≤4 menit 192 kbps, ≤8 menit 128 kbps, lebih panjang 96 kbps. Atur sendiri dengan -q <kbps> (48–320), contoh ,m -q 320 evaluasi hindia.',
     'File tidak disimpan di server — hanya diteruskan sekali.',
     'Contoh: ,m hindia evaluasi'
@@ -845,7 +849,9 @@ function registerSessionPrompt(messageKey, jid, actorJid) {
     actorJid,
     scope: `session:${jid}:${actorJid}`,
     ttlMs: 30 * 60 * 1000,
-    onConfirm: async () => handleEndSession(jid, actorJid),
+    onConfirm: async () => (tracksProgress(jid, 'end')
+      ? withReactionProgress(jid, messageKey, () => handleEndSession(jid, actorJid))
+      : handleEndSession(jid, actorJid)),
     onCancel: async () => handleCancelByJid(jid, actorJid)
   });
 }
@@ -1074,7 +1080,7 @@ async function readArchivedStickerMedia(link) {
 
 async function handleSticker(message, command, context) {
   const jid = message.key.remoteJid;
-  const { url, range, audio, sb, options } = parseStickerCommand(command.rawArgs, {
+  const { url, range, audio, sb, music, options } = parseStickerCommand(command.rawArgs, {
     defaultAuthor: DEFAULT_STICKER_AUTHOR, defaultTitle: null
   });
   const withAudio = audio || Boolean(options.effect);
@@ -1088,14 +1094,26 @@ async function handleSticker(message, command, context) {
     media = await downloadQuotedOrOwnMedia(state.sock, message, 'sticker-source');
     if (sb) {
       if (!media) throw new UserInputError('Reply gambar/video/stiker lalu pakai -sb <kata kunci>.');
-      return await withStickerProgress(jid, `Cari SFX · ${sb}`, async () => {
+      return await withStickerProgress(async () => {
         const { url: sbUrl } = await searchSfx(sb);
+        currentProgress().update(20);
         return withStickerLinkAudio(sbUrl, { range, speed: options.speed }, (audioSource) =>
           makeStickerFromSource(jid, media, options, { audioSource }));
       });
     }
+    // ,s -m <judul>: the sound is the song ,m would send (YouTube Music / YouTube), cut to the
+    // sticker length; -start/-end pick the part of the song.
+    if (music) {
+      if (!media) throw new UserInputError('Reply gambar/video/stiker lalu pakai -m <judul lagu>.');
+      return await withStickerProgress(async () => {
+        const [song] = await searchMusic(state.tools, music);
+        currentProgress().update(20);
+        return withStickerLinkAudio(song.url, { range, speed: options.speed }, (audioSource) =>
+          makeStickerFromSource(jid, media, options, { audioSource }));
+      });
+    }
     if (media && url && withAudio) {
-      return await withStickerProgress(jid, 'Ambil audio dari link', async () => {
+      return await withStickerProgress(async () => {
         if (archived) {
           const audio = await readArchivedStickerMedia(archived);
           try {
@@ -1110,7 +1128,7 @@ async function handleSticker(message, command, context) {
     }
     const instagram = !media && instagramPostUrl(url);
     if (instagram) {
-      await withStickerProgress(jid, 'Ambil media Instagram', () =>
+      await withStickerProgress(() =>
         withInstagramStickerMedia(state.tools, instagram, {}, async (files) => {
           let sent = 0;
           let hadVideo = false;
@@ -1143,7 +1161,7 @@ async function handleSticker(message, command, context) {
       return;
     }
     if (!media && isSocialUrl(url)) {
-      await withStickerProgress(jid, withAudio ? 'Ambil video dan audio' : 'Ambil video', async () => {
+      await withStickerProgress(async () => {
         const convert = async (clip, clipRange = null) => {
           clip.crop = await detectBlackBars(state.tools, clip.path);
           await makeStickerFromSource(jid, clip, options, { withAudio, range: clipRange });
@@ -1174,16 +1192,10 @@ function stickerSocialSection(range, speed) {
   };
 }
 
-async function withStickerProgress(jid, label, action) {
-  const progress = await sendText(jid, `⏳ *${label}…*`);
-  try {
-    const count = await action();
-    const result = count > 1 ? `${count} stiker jadi` : 'Stiker jadi';
-    await editText(jid, progress.key, `✅ *${result}*`).catch(() => {});
-  } catch (error) {
-    await editText(jid, progress.key, userErrorText(error.message)).catch(() => {});
-    if (!(error instanceof UserInputError)) throw error;
-  }
+// Progress is the reaction on the command (see withReactionProgress); errors reach handleFailure.
+async function withStickerProgress(action) {
+  currentProgress().update(10);
+  await action();
 }
 
 async function makeStickerFromSource(jid, media, options, {
@@ -1194,6 +1206,7 @@ async function makeStickerFromSource(jid, media, options, {
     throw new UserInputError('Pakai gambar, video, atau stiker sebagai sumber visual.');
   }
   const tools = state.tools;
+  currentProgress().update(30);
   withCachedStickerAudio(media);
   const fromSticker = stickerAudioOf(media);
   const fromVideo = !audioSource && !fromSticker && withAudio && isVideoSourceMedia(media);
@@ -1226,6 +1239,7 @@ async function makeStickerFromSource(jid, media, options, {
         (tools.ffprobe && (await probeStickerStream(tools, media.path, 'v:0'))?.seconds);
       mediaRangeLength(range, seconds);
     }
+    currentProgress().update(50);
     const [stickerResult, audioResult] = await Promise.allSettled([
       makeSticker(media, { ...options, speed, ...range, animated, tools }),
       audioInput
@@ -1239,6 +1253,7 @@ async function makeStickerFromSource(jid, media, options, {
     if (audioResult.status === 'fulfilled') audio = audioResult.value;
     if (stickerResult.status === 'rejected') throw stickerResult.reason;
     if (audioResult.status === 'rejected') throw audioResult.reason;
+    currentProgress().update(90);
     await sendStickerResult(jid, stickerResult.value, { isAnimated: animated, audio, strict: true });
   } finally {
     await cleanupFiles([audio?.path, downloadedAudio?.path]);
@@ -2154,13 +2169,17 @@ async function handleSfx(message, command) {
   const jid = message.key.remoteJid;
   const keyword = String(command.rawArgs || '').trim();
   if (!keyword) throw new UserInputError(`Kasih kata kunci: ${cmd(`${COMMAND_PREFIX}sb <teks>`)}.`);
-  // No progress/confirmation message: the audio reply itself is the result, so a separate
-  // "sent" note would just clutter the chat. Only errors get a message.
+  // No progress/confirmation message: progress is the reaction on the command and the audio
+  // reply itself is the result. Only errors get a message.
+  const progress = currentProgress();
   const index = nextSfxIndex(`${jid}|${messageActorJid(message)}`, keyword);
   const { url, title } = await searchSfx(keyword, { index });
+  progress.update(30);
   const mp3 = await fetchSfxBuffer(url);
+  progress.update(60);
   // Send as Ogg/Opus (WhatsApp voice codec), converted in memory with no file on the server.
   const { buffer, mimetype, ext } = await mp3ToOpus(mp3, state.tools?.ffmpeg);
+  progress.update(90);
   await sendBotMessage(jid, {
     audio: buffer, mimetype, ptt: false, fileName: `${(title || keyword).slice(0, 80)}.${ext}`
   }, { quoted: message });
@@ -2178,7 +2197,9 @@ async function handleMusic(message, command) {
   const index = nextSfxIndex(`m|${jid}|${messageActorJid(message)}`, query);
   state.sock?.sendPresenceUpdate?.('recording', jid).catch(() => {});
   try {
-    const song = await fetchMusic(state.tools, query, { index, quality });
+    const progress = currentProgress();
+    const song = await fetchMusic(state.tools, query, { index, quality, onProgress: (percent) => progress.update(percent) });
+    progress.update(90);
     await sendBotMessage(jid, { audio: song.buffer, mimetype: 'audio/mpeg', ptt: false, fileName: song.fileName }, { quoted: message });
   } finally {
     state.sock?.sendPresenceUpdate?.('paused', jid).catch(() => {});
@@ -2197,13 +2218,16 @@ async function handleSocialDownload(message, command) {
   const url = firstUrl(rest) || firstUrl(quoted ? getMessageText(quoted) : '');
   if (!url) throw new UserInputError(`Kirim link-nya: ${cmd(`${COMMAND_PREFIX}${command.name} <link>`)} atau ${cmd(`${COMMAND_PREFIX}${command.name} -mp3 <link>`)} untuk audio saja. Bisa juga reply pesan yang berisi link.`);
   const audioOnly = Boolean(flags.mp3);
-  const progress = await sendText(jid, `⏳ *Mengunduh${audioOnly ? ' audio' : ''}…*\n${replyHint(new URL(url).hostname.replace(/^www\./, ''))}`);
+  const progress = currentProgress();
+  progress.update(10);
   await withSocialDownload(state.tools, url, { audioOnly }, async ({ title, uploader, files }) => {
+    progress.update(50);
     const caption = [title ? `*${title.slice(0, 200)}*` : '', uploader ? replyHint(uploader) : ''].filter(Boolean).join('\n');
     let sent = 0;
     let skipped = 0;
     const errors = [];
-    for (const file of files) {
+    for (const [position, file] of files.entries()) {
+      progress.update(50 + Math.floor((position / files.length) * 40));
       if (range && file.kind === 'image') { skipped++; continue; }
       const text = sent === 0 ? caption : '';
       try {
@@ -2224,10 +2248,7 @@ async function handleSocialDownload(message, command) {
     if (!sent) throw new UserInputError(errors[0] || 'Pemotongan memerlukan video atau audio.');
     const notes = [...new Set(errors)];
     if (skipped) notes.unshift(`${skipped} foto dilewati karena pemotongan memerlukan media berdurasi.`);
-    await editText(jid, progress.key, [`✅ *Terkirim* · ${sent} file`, ...notes].join('\n')).catch(() => {});
-  }).catch(async (error) => {
-    await editText(jid, progress.key, userErrorText(error.message)).catch(() => {});
-    if (!(error instanceof UserInputError)) throw error;
+    if (notes.length) await sendText(jid, userErrorText(notes.join('\n')));
   });
 }
 
@@ -2390,16 +2411,10 @@ async function finishStimpaByJid(jid, actorJid) {
     await sendText(jid, `⚠️ Ubah gambar, audio, atau kecepatan sebelum ${cmd(',end')}. Sesi masih jalan.`);
     return true;
   }
-  const label = session.animated ? 'stiker bergerak' : 'stiker';
-  const title = `Membuat ${label}`;
-  const progress = await sendText(jid, progressText(title, 0, 'Menunggu antrean'));
-  let lastPercent = -1;
+  const progress = currentProgress();
   try {
-    await state.stimpaSessions.finish(jid, actorJid, async (percent, step) => {
-      const value = Math.floor(percent);
-      if (value <= lastPercent) return;
-      lastPercent = value;
-      await editText(jid, progress.key, progressText(value >= 100 ? `${label[0].toUpperCase()}${label.slice(1)} jadi` : title, value, step)).catch(() => {});
+    await state.stimpaSessions.finish(jid, actorJid, async (percent) => {
+      progress.update(percent);
     }, async (sticker, audio, { isAnimated = true } = {}) => {
       const quality = session.quality ?? 100;
       const finalAudio = audio ? await prepareStickerAudio(state.tools, audio.path, {
@@ -2412,7 +2427,8 @@ async function finishStimpaByJid(jid, actorJid) {
       }
     });
   } catch (error) {
-    await editText(jid, progress.key, [`❌ *Stiker gagal dibuat*`, error.message, '', replyHint('Sesi masih jalan. Kirim gambar edit baru, lalu ,end lagi.')].join('\n'));
+    await progress.fail();
+    await sendText(jid, [`❌ *Stiker gagal dibuat*`, error.message, '', replyHint('Sesi masih jalan. Kirim gambar edit baru, lalu ,end lagi.')].join('\n'));
     if (error instanceof UserInputError) return true;
     throw error;
   }
@@ -2486,19 +2502,8 @@ async function finishToVideoByJid(jid, actorJid) {
     await sendText(jid, `⚠️ Kirim dulu gambar/video template, baru ${cmd(',end')}. Sesi masih jalan.`);
     return true;
   }
-  const progress = await sendText(jid, progressText('Membuat video', 0, 'Menunggu antrean'));
-  let lastPercent = -1;
-  let lastEdit = 0;
-  let progressQueue = Promise.resolve();
-  const update = async (percent, label) => {
-    const now = Date.now();
-    const value = Math.max(lastPercent, 0, Math.min(100, Math.floor(percent)));
-    if (value !== 100 && value <= lastPercent + 1 && now - lastEdit < 2000) return;
-    lastPercent = value;
-    lastEdit = now;
-    progressQueue = progressQueue.then(() => editText(jid, progress.key, progressText(value >= 100 ? 'Video jadi' : 'Membuat video', value, label))).catch(() => {});
-    await progressQueue;
-  };
+  const progress = currentProgress();
+  const update = async (percent) => { progress.update(percent); };
   try {
     await state.toVideoSessions.finish(jid, actorJid, update, async (output, format) => {
       await sendBotMessage(jid, {
@@ -2508,8 +2513,8 @@ async function finishToVideoByJid(jid, actorJid) {
       });
     });
   } catch (error) {
-    await progressQueue;
-    await editText(jid, progress.key, [`❌ *Video gagal dibuat*`, error.message, '', replyHint('Sesi masih jalan. Perbaiki sumber/opsi, lalu ,end lagi.')].join('\n'));
+    await progress.fail();
+    await sendText(jid, [`❌ *Video gagal dibuat*`, error.message, '', replyHint('Sesi masih jalan. Perbaiki sumber/opsi, lalu ,end lagi.')].join('\n'));
     if (error instanceof UserInputError) return true;
     throw error;
   }
@@ -3758,7 +3763,28 @@ async function runAiReply(jid, message, quoted = null, texts = null) {
   }
 }
 
+// Commands that take a while: their progress shows as reactions on the command message
+// (🤔 → 1️⃣…🔟 → ✅/❌) instead of a progress message that keeps being edited.
+const PROGRESS_COMMANDS = new Set(['s', 'smeme', 'sb', 'm', 'rs', 'resend', 'stext', 'toimg', 'dl', 'yt', 'ig', 'tt']);
+// ,end only renders something (and takes a while) in these sessions; the others just save.
+const PROGRESS_SESSIONS = new Set(['video', 'stimpa', 'PDF']);
+
+function tracksProgress(jid, name) {
+  return PROGRESS_COMMANDS.has(name) || (name === 'end' && PROGRESS_SESSIONS.has(activeSessionType(jid)));
+}
+
+// Runs fn with reaction progress on messageKey (a command, or the session prompt reacted to).
+function withReactionProgress(jid, messageKey, fn) {
+  if (!messageKey?.id) return fn();
+  return runWithProgress((emoji) => sendBotMessage(jid, { react: { text: emoji, key: messageKey } }), fn);
+}
+
 async function handleCommand(message, command, context = commandContext(message)) {
+  if (!tracksProgress(message.key.remoteJid, command.name)) return runCommand(message, command, context);
+  return withReactionProgress(message.key.remoteJid, message.key, () => runCommand(message, command, context));
+}
+
+async function runCommand(message, command, context) {
   const jid = message.key.remoteJid;
   switch (command.name) {
     case 'setup':
@@ -4200,6 +4226,8 @@ async function onMessagesReaction(updates) {
   if (!isBotEnabled()) return;
   for (const update of updates || []) {
     try {
+      // The bot's own reactions (command progress 🤔/1️⃣…/✅/❌) are never a cancel/confirm.
+      if (isIgnoredOwnOutput({ key: update.reaction?.key })) continue;
       if (await maybeHandleJadibotReaction(update)) continue;
       if (adminWorkerSession && update.reaction?.key?.fromMe && await handleAdminSessionReaction(update)) continue;
       if (await maybeForwardReactedViewOnce(update)) continue;

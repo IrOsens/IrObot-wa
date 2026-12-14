@@ -186,9 +186,12 @@ export async function downloadMusic(tools, url, { quality = null, run = runTool 
 }
 
 // The index-th search result (wrapping around), skipping songs over 15 minutes.
-export async function fetchMusic(tools, query, { index = 0, quality = null, run = runTool } = {}) {
+// onProgress(percent) hears the coarse steps: search done, each download attempt.
+export async function fetchMusic(tools, query, { index = 0, quality = null, run = runTool, onProgress = () => {} } = {}) {
   const list = await searchMusic(tools, query, { run });
+  onProgress(30);
   for (let attempt = 0; attempt < Math.min(MAX_ATTEMPTS, list.length); attempt += 1) {
+    if (attempt) onProgress(30 + attempt * 10);
     const position = (index + attempt) % list.length;
     const song = await downloadMusic(tools, list[position].url, { quality, run });
     if (song) return { ...song, index: position, total: list.length };

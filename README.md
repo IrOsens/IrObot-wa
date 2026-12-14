@@ -138,6 +138,8 @@ Pakai `npm run service:install -- --as-root` kalau memang ingin tetap root. Saat
 ## Command
 
 - Media: `,s`, `,stext`, `,smeme`, `,sb`, `,m`, `,resend`, `,qr`, `,topdf`, `,toimg`, `,tovideo`, `,stimpa`, `,dl` (alias `,yt`, `,ig`, `,tt`)
+- Progres command yang butuh waktu (`,s`, `,smeme`, `,sb`, `,m`, `,rs`, `,stext`, `,toimg`, `,dl`/`,yt`/`,ig`/`,tt`, `,end` sesi stiker/video/PDF) tampil sebagai reaction di pesan command: 🤔 menunggu → 1️⃣…🔟 berjalan → ✅ selesai (❌ gagal, pesan error tetap dikirim). Tidak ada lagi pesan "⏳ …" yang diedit.
+- `,s -m <judul lagu>` (reply gambar/video/stiker) memakai lagu dari `,m` sebagai audio stiker; `-start`/`-end` memilih bagian lagunya. Judul untuk `-m`/`-sb` tidak perlu dikutip.
 - Reminder/task: `,task list|add|loop|repeat|record|pause|stop|resume|del`, `,remindme <teks> -duration <durasi>`
 - Save: `,save`, `,save update`, `,load`, `,load <id|judul>`, `,load del <id|judul>`, `,load rename <id|judul> <judul-baru>`
 - Note/link: `,note list|add|get|del|rename`, `,link list|add|get|del|rename`
