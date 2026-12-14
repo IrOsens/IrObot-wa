@@ -24,7 +24,10 @@ const state = {
   events: null,
   chatLoad: 0,
   chatListLoad: 0,
-  history: false
+  history: false,
+  replyTo: null,
+  file: null,
+  sending: false
 };
 
 const TZ = 'Asia/Jakarta';
@@ -319,6 +322,7 @@ async function openChat(jid, { date = '', anchor = null } = {}) {
   clearTimeout(messagesTimer);
   state.chatLoad += 1;
   const request = state.chatLoad;
+  if (state.chatJid !== jid) resetComposer();
   state.chatJid = jid;
   state.messages = [];
   state.hasMore = false;
@@ -406,9 +410,7 @@ function renderGroupAi(chat) {
 function renderLogging(on) {
   $('chat-logging').checked = on;
   $('chat-logging-label').textContent = on ? 'Log on' : 'Log off';
-  const footer = $('chat-footer');
-  footer.textContent = on ? 'Hanya baca · log dari worker' : '⏸ Log chat ini dimatikan · pesan baru tidak dicatat';
-  footer.classList.toggle('paused', !on);
+  composeStatus(on ? '' : '⏸ Log chat ini dimatikan · pesan baru tidak dicatat', { paused: !on });
 }
 
 $('chat-ai').addEventListener('change', async (event) => {
@@ -422,7 +424,7 @@ $('chat-ai').addEventListener('change', async (event) => {
     $('chat-ai-range').hidden = !enabled;
   } catch (error) {
     event.target.checked = !enabled;
-    $('chat-footer').textContent += ` · Gagal: ${error.message}`;
+    composeStatus(`Gagal: ${error.message}`, { error: true });
   } finally {
     event.target.disabled = false;
   }
@@ -438,7 +440,7 @@ $('chat-ai-range-save').addEventListener('click', async () => {
     if (chat) { chat.aiMin = d.aiMin || undefined; chat.aiMax = d.aiMax || undefined; }
     if (d.aiMin) { $('chat-ai-min').value = d.aiMin; $('chat-ai-max').value = d.aiMax; }
   } catch (error) {
-    $('chat-footer').textContent += ` · Gagal: ${error.message}`;
+    composeStatus(`Gagal: ${error.message}`, { error: true });
   }
 });
 
@@ -458,7 +460,7 @@ $('chat-logging').addEventListener('change', async (event) => {
   } catch (error) {
     if (request === state.chatLoad) {
       renderLogging(!enabled);
-      $('chat-footer').textContent += ` · Gagal menyimpan: ${error.message}`;
+      composeStatus(`Gagal menyimpan: ${error.message}`, { error: true });
     }
   } finally {
     if (request === state.chatLoad) event.target.disabled = false;
@@ -749,6 +751,12 @@ function renderMessage(message, { first, group }) {
   meta.append(document.createTextNode(fmtTime.format(new Date(message.ts))));
   if (showText) bubble.querySelector('.text').append(meta);
   else bubble.append(meta);
+  const replyButton = el('button', 'reply-btn', '↩');
+  replyButton.type = 'button';
+  replyButton.title = 'Balas';
+  replyButton.setAttribute('aria-label', 'Balas pesan ini');
+  replyButton.addEventListener('click', () => setReply(message));
+  bubble.append(replyButton);
   row.append(bubble);
   const reactions = Object.entries(message.reactions || {});
   if (reactions.length) {
@@ -1213,3 +1221,117 @@ setInterval(() => {
 }, 60_000);
 
 boot().catch((error) => showLogin(error.message === 'Belum login' ? '' : error.message));
+
+// ---------- composer ----------
+// Plain text/media goes out from the account of this tab ('me' = main account, or the worker).
+// A command (",s", ",stimpa" …) is not sent: it runs on the server and only its result is sent;
+// the bot's progress/instruction messages show in the "Log bot" box here instead.
+function composeStatus(text, { error = false, paused = false } = {}) {
+  const box = $('compose-status');
+  box.textContent = text || '';
+  box.hidden = !text;
+  box.classList.toggle('error', error);
+  box.classList.toggle('paused', paused);
+}
+
+function setReply(message) {
+  state.replyTo = message;
+  $('compose-reply').hidden = false;
+  $('compose-reply-name').textContent = message.fromMe ? 'Kamu' : nameFor(message.sender, message.pushName);
+  $('compose-reply-text').textContent = message.text || kindLabel(message.kind);
+  $('compose-text').focus();
+}
+
+function clearReply() {
+  state.replyTo = null;
+  $('compose-reply').hidden = true;
+}
+
+function clearFile() {
+  state.file = null;
+  $('compose-input-file').value = '';
+  $('compose-file').hidden = true;
+}
+
+function resetComposer() {
+  clearReply();
+  clearFile();
+  $('compose-text').value = '';
+  autoGrow();
+  $('compose-log').hidden = true;
+  composeStatus('');
+}
+
+function showComposeLog(lines, errors) {
+  const all = [...lines];
+  for (const error of errors) if (!all.includes(error)) all.push(error);
+  $('compose-log-body').textContent = all.join('\n\n');
+  $('compose-log').hidden = !all.length;
+  $('compose-log').classList.toggle('error', errors.length > 0);
+}
+
+function autoGrow() {
+  const box = $('compose-text');
+  box.style.height = 'auto';
+  box.style.height = `${Math.min(box.scrollHeight, 160)}px`;
+}
+
+async function sendCompose() {
+  if (state.sending || !state.chatJid) return;
+  const text = $('compose-text').value.trim();
+  const file = state.file;
+  if (!text && !file) return;
+  const path = chatPath();
+  const quotedId = state.replyTo?.id || null;
+  const isCommand = /^,\S/.test(text);
+  state.sending = true;
+  $('compose-send').disabled = true;
+  composeStatus(isCommand ? '⏳ Menjalankan command…' : '⏳ Mengirim…');
+  try {
+    const result = file
+      ? await api(`${path}/send-media`, {
+        method: 'POST',
+        body: file,
+        headers: {
+          'Content-Type': file.type || 'application/octet-stream',
+          'X-File-Name': encodeURIComponent(file.name || 'file'),
+          'X-Caption': encodeURIComponent(text),
+          ...(quotedId ? { 'X-Quoted-Id': encodeURIComponent(quotedId) } : {})
+        }
+      })
+      : await api(`${path}/send`, { method: 'POST', body: JSON.stringify({ text, quotedId }) });
+    $('compose-text').value = '';
+    autoGrow();
+    clearReply();
+    clearFile();
+    showComposeLog(result.log || [], result.errors || []);
+    if (!result.ok) composeStatus(`❌ Gagal: ${(result.errors || [])[0] || 'command gagal'} — tidak ada yang terkirim.`, { error: true });
+    else if (result.command) composeStatus(result.sent?.length ? `✅ ${result.sent.length} hasil terkirim.` : '✅ Selesai (tidak ada hasil untuk dikirim).');
+    else composeStatus('');
+    refreshLiveMessages().catch(() => {});
+  } catch (error) {
+    composeStatus(`❌ ${error.message}`, { error: true });
+  } finally {
+    state.sending = false;
+    $('compose-send').disabled = false;
+  }
+}
+
+$('compose-form').addEventListener('submit', (event) => { event.preventDefault(); sendCompose(); });
+$('compose-text').addEventListener('keydown', (event) => {
+  if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) { event.preventDefault(); sendCompose(); }
+  if (event.key === 'Escape') clearReply();
+});
+$('compose-text').addEventListener('input', autoGrow);
+$('compose-input-file').addEventListener('change', (event) => {
+  const file = event.target.files?.[0];
+  if (!file) return;
+  if (file.size > 64 * 1024 * 1024) { composeStatus('File terlalu besar (maks 64 MB).', { error: true }); clearFile(); return; }
+  state.file = file;
+  $('compose-file-name').textContent = `📎 ${file.name} · ${formatBytes(file.size)}`;
+  $('compose-file').hidden = false;
+  $('compose-text').focus();
+});
+$('compose-reply-cancel').addEventListener('click', clearReply);
+$('compose-file-cancel').addEventListener('click', clearFile);
+$('compose-log-close').addEventListener('click', () => { $('compose-log').hidden = true; });

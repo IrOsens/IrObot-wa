@@ -126,7 +126,26 @@ export async function downloadQuotedOrOwnMedia(sock, message, prefix = 'media') 
   return downloadMessageMedia(sock, message, prefix);
 }
 
+// Media that is already on this server (e.g. the Web UI's encrypted archive) can stand in for a
+// WhatsApp download: a synthetic message node carries `webMediaRef`, and the bytes come from here.
+const PRELOADED_TTL_MS = 30 * 60 * 1000;
+const preloadedMedia = new Map();
+
+export function registerPreloadedMedia(buffer, now = Date.now()) {
+  for (const [ref, entry] of preloadedMedia) if (now - entry.at > PRELOADED_TTL_MS) preloadedMedia.delete(ref);
+  const ref = `web-${now.toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+  preloadedMedia.set(ref, { buffer, at: now });
+  return ref;
+}
+
+export function preloadedMediaBuffer(node) {
+  const ref = node?.webMediaRef;
+  return ref ? preloadedMedia.get(ref)?.buffer || null : null;
+}
+
 async function downloadMediaBuffer(sock, found) {
+  const preloaded = preloadedMediaBuffer(found.node);
+  if (preloaded) return preloaded;
   let message = found.message;
   let reuploaded = false;
   let lastError = null;

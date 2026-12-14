@@ -75,6 +75,7 @@ import {
   isViewOnceMediaMessage,
   mediaNode,
   quotedMediaNode,
+  registerPreloadedMedia,
   saveBufferToTemp
 } from './media.js';
 import { animatedStickerSeconds, crushStickerBuffer, detectBlackBars, isAnimatedMedia, makeSmemeSticker, makeSticker, parseSmemeArgs, parseStickerCommand, parseQualityValue, reverseSticker, stickerBufferSeconds, stickerToAudioVideo, stickerToDownload } from './sticker.js';
@@ -117,6 +118,10 @@ import { handleWolCommand, listWol } from './wol.js';
 import { DailyBackupScheduler, sendDataBackupToWhatsApp, createDataBackupFiles } from './backup.js';
 import { AUTH_BACKUP_KEEP, createAuthBackup, listAuthBackups } from './authBackup.js';
 import { hasKeys, parseAiCommand } from './aiCommand.js';
+import {
+  TEXT_RESULT_COMMANDS, WEB_UPLOAD_MAX_BYTES, buildSyntheticMessage, contentForUpload, isWebSynthetic, keyFromEvent,
+  looksLikeError, newSyntheticId, outgoingText, protoFromEvent, rewriteQuotedOption, uploadNode, webOutputPolicy
+} from './webCompose.js';
 import { RestoreSessions } from './restore.js';
 import { PendingConfirmStore } from './confirm.js';
 import { CommandAccessStore, PUBLIC_COMMANDS, parseAllowArgs } from './commandAccess.js';
@@ -339,6 +344,8 @@ class ViewOnceCache {
 }
 
 const workerScope = new AsyncLocalStorage();
+// Set while a command typed in the Web UI composer runs: see src/webCompose.js.
+const webContext = new AsyncLocalStorage();
 const aiChat = new AiChat();
 const ollamaChat = new OllamaChat();
 // Tipe config yang aman diubah dari web UI (scalar). Tujuan/path diatur lewat ,setup.
@@ -486,11 +493,30 @@ function withAdminHeader(content) {
 }
 
 async function sendBotMessage(jid, content, { plain = false, ...options } = {}) {
+  const web = webContext.getStore();
+  if (web) {
+    if (webOutputPolicy(content, web) === 'hold') return holdWebOutput(web, jid, content);
+    options = rewriteQuotedOption(options, web);
+  }
   const messageId = options.messageId || generateMessageIDV2(ownUserJid());
   rememberOwnOutput({ key: { id: messageId } });
   const sent = await state.sock.sendMessage(jid, plain ? content : withAdminHeader(content), { ...options, messageId });
   rememberOwnOutput(sent);
+  if (web && sent?.key?.id) web.sent.push(sent.key.id);
   return sent;
+}
+
+// Bot chatter during a Web UI command goes to the Web UI log instead of WhatsApp. The fake key
+// lets handlers keep editing/reacting to "their" progress message without anything being sent.
+function holdWebOutput(web, jid, content) {
+  const id = `WEBHELD${web.heldIds.size + 1}${Date.now().toString(36).toUpperCase()}`;
+  web.heldIds.add(id);
+  const text = outgoingText(content);
+  if (text) {
+    web.log.push(text);
+    if (looksLikeError(text)) web.errors.push(text);
+  }
+  return { key: { remoteJid: jid, fromMe: true, id }, message: { conversation: text }, held: true };
 }
 
 // Sends a sticker; with audio it becomes a WhatsApp sound sticker. strict=false falls back to a silent sticker.
@@ -510,6 +536,7 @@ async function sendStickerResult(jid, sticker, { isAnimated = false, audio = nul
   try {
     const sent = await sendSoundSticker(state.sock, jid, sticker, audio, { isAnimated, messageId });
     rememberSoundSticker(sent);
+    if (sent?.key?.id) webContext.getStore()?.sent.push(sent.key.id);
     return sent;
   } catch (error) {
     if (strict) throw error;
@@ -2199,6 +2226,15 @@ async function notifyMissingSetup(feature) {
 }
 
 async function handleFailure(error, { jid, text, messageId } = {}) {
+  const web = webContext.getStore();
+  if (web) {
+    // Web UI command: report back to the browser; nothing is sent to the chat.
+    web.errors.push(error?.message || String(error));
+    if (!(error instanceof UserInputError) && !(error instanceof SetupRequiredError)) {
+      await logger.error('Web command failed', { jid, command: parseCommand(text || '')?.name, error: error?.message, stack: error?.stack });
+    }
+    return;
+  }
   if (error instanceof SetupRequiredError) {
     if (jid) await setupMenu(jid, error.feature);
     else await notifyMissingSetup(error.feature);
@@ -4704,7 +4740,7 @@ async function registerMainAccountGroup(event, message) {
 }
 
 async function onMessageUpsert(event) {
-  recordMainAccountDm(event);
+  if (!event.web) recordMainAccountDm(event);
   for (const message of event.messages || []) {
     if (!message.message && message.key?.isViewOnce && message.key.remoteJid && isBotEnabled()) {
       // WhatsApp kept the view-once media on the phone; remember the placeholder for reply/react hints.
@@ -4737,7 +4773,7 @@ async function onMessageUpsert(event) {
       rememberMessageDirectory(message);
       state.viewOnceCache.remember(message);
       rememberSoundSticker(message);
-      if (!message.message?.protocolMessage) await maybeMirrorChangedMessage(message);
+      if (!message.message?.protocolMessage && !isWebSynthetic(message)) await maybeMirrorChangedMessage(message);
       if (['ai', 'chat'].includes(command?.name) && event.type !== 'notify') continue;
       const archiveDm = command?.name === 's' && canUseArchivedSticker(message, context)
         && importantStickerLink(parseStickerCommand(command.rawArgs).url);
@@ -5660,7 +5696,7 @@ async function showWorkerTyping(jid, delayRange) {
 }
 
 async function onWorkerMessageUpsert(runtime, event) {
-  recordImportant(runtime, event);
+  if (!event.web) recordImportant(runtime, event);
   if (event.type !== 'notify') return;
   for (const message of event.messages || []) {
     if (!message.message || !message.key?.remoteJid) continue;
@@ -6147,7 +6183,7 @@ async function setupImportant() {
         scheduleActive: aiChat.scheduleActive,
         hasSchedule: (aiChat.schedules || []).length > 0
       }),
-      update: async ({ enabled, dmEnabled, persona, groupMode, groupMin, groupMax, sleep, schedules } = {}) => {
+      update: async ({ enabled, dmEnabled, stickerReplies, persona, groupMode, groupMin, groupMax, sleep, schedules } = {}) => {
         if (typeof persona === 'string') await aiChat.setPersona(persona);
         if (typeof groupMode === 'string') await aiChat.setGroupMode(groupMode);
         if (groupMin !== undefined || groupMax !== undefined) {
@@ -6206,6 +6242,7 @@ async function setupImportant() {
       }
     },
     control: { restart: () => restartBotProcess('web') },
+    compose: { send: (workerId, jid, payload) => composeFromWeb(workerId, jid, payload) },
     saved: {
       list: async () => (await listSaved()).map((item) => ({
         id: item.id,
@@ -6409,6 +6446,74 @@ async function runImportantRetention() {
     if (!worker.serviceConfig?.important?.retention7d) continue;
     await state.important.store.purgeOlderThan(worker.id, IMPORTANT_RETENTION_DAYS);
   }
+}
+
+// ---------- Web UI composer ----------
+// payload: { text, quotedId, upload: { buffer, mimetype, fileName } }. Plain messages are sent from
+// the chosen account; a command runs silently (see src/webCompose.js) and only its result is sent.
+async function composeFromWeb(workerId, chatJid, { text = '', quotedId = null, upload = null } = {}) {
+  const jid = String(chatJid || '');
+  if (!/@(s\.whatsapp\.net|g\.us|lid)$/.test(jid)) throw new UserInputError('Chat tidak valid.');
+  const body = String(text || '').trim();
+  if (!body && !upload?.buffer?.length) throw new UserInputError('Pesan kosong.');
+  if (upload?.buffer?.length > WEB_UPLOAD_MAX_BYTES) throw new UserInputError('File terlalu besar (maks 64 MB).');
+  const runtime = workerId === 'me' ? null : workerRuntimes.get(Number(workerId));
+  if (workerId !== 'me' && !runtime) throw new UserInputError('Worker tidak aktif.');
+  const inAccount = (fn) => (runtime ? workerScope.run(runtime.scope, fn) : runAsOwner(fn));
+
+  return inAccount(async () => {
+    if (!state.sock || !state.connected) throw new UserInputError('Akun ini sedang tidak terhubung ke WhatsApp.');
+    const quotedEvent = quotedId ? await findStoredMessage(workerId, jid, String(quotedId)) : null;
+    if (quotedId && !quotedEvent) throw new UserInputError('Pesan yang dibalas tidak ditemukan di arsip.');
+    const command = parseCommand(body);
+
+    if (!command) {
+      const content = upload?.buffer?.length
+        ? contentForUpload({ ...upload, caption: body })
+        : { text: body };
+      const quoted = quotedEvent ? { key: keyFromEvent(quotedEvent, jid, ownUserJid()), message: protoFromEvent(quotedEvent) } : undefined;
+      const sent = await state.sock.sendMessage(jid, content, quoted ? { quoted } : {});
+      return { ok: true, command: null, sent: sent?.key?.id ? [sent.key.id] : [], log: [], errors: [] };
+    }
+
+    // The replied-to message, with its media served from the archive instead of WhatsApp.
+    let quoted = null;
+    if (quotedEvent) {
+      const mediaRef = quotedEvent.media?.id ? await preloadArchiveMedia(workerId, quotedEvent.media.id) : null;
+      if (quotedEvent.media && !mediaRef && command.name !== 'ai' && command.name !== 'chat') {
+        throw new UserInputError('Media pesan itu tidak tersimpan di arsip, jadi tidak bisa dipakai command dari web.');
+      }
+      const audioRef = quotedEvent.media?.audioId ? await preloadArchiveMedia(workerId, quotedEvent.media.audioId) : null;
+      quoted = { key: keyFromEvent(quotedEvent, jid, ownUserJid()), message: protoFromEvent(quotedEvent, { mediaRef, audioRef }) };
+    }
+    const uploaded = upload?.buffer?.length ? uploadNode(upload, registerPreloadedMedia(upload.buffer)) : null;
+    const syntheticId = newSyntheticId();
+    const message = buildSyntheticMessage({ chatJid: jid, text: body, id: syntheticId, quoted, upload: uploaded });
+    const ctx = {
+      syntheticId,
+      heldIds: new Set(),
+      textResults: TEXT_RESULT_COMMANDS.has(command.name),
+      quotedTarget: quotedEvent ? { key: keyFromEvent(quotedEvent, jid, ownUserJid()), message: protoFromEvent(quotedEvent) } : null,
+      log: [],
+      errors: [],
+      sent: []
+    };
+    const event = { type: 'notify', messages: [message], web: true };
+    await webContext.run(ctx, () => (runtime ? onWorkerMessageUpsert(runtime, event) : onMessageUpsert(event)));
+    return { ok: !ctx.errors.length, command: command.name, sent: ctx.sent, log: ctx.log, errors: ctx.errors };
+  });
+}
+
+async function findStoredMessage(workerId, jid, id) {
+  const store = state.important?.store;
+  if (!store) return null;
+  const [found] = await store.messages(workerId, jid, { matches: (message) => message.id === id, limit: 1 });
+  return found || null;
+}
+
+async function preloadArchiveMedia(workerId, mediaId) {
+  const buffer = await state.important?.store.readMedia(workerId, mediaId).catch(() => null);
+  return buffer ? registerPreloadedMedia(buffer) : null;
 }
 
 function recordImportant(runtime, event) {
@@ -6809,7 +6914,7 @@ process.on('uncaughtException', (error) => {
     .finally(() => shutdown('uncaughtException', 1));
 });
 
-export { state, workerRuntimes, workerScope, createWorkerScope, onWorkerMessageUpsert, onWorkerReactions, onMessageUpsert, onMessagesReaction, onMessagesUpdate, handleSetup, handleFailure, storageTarget, archiveStatus, handleStatusBrowse, resolveErrorGroup, runConfiguredBackup, expireListeningSessions, rememberContacts };
+export { composeFromWeb, state, workerRuntimes, workerScope, createWorkerScope, onWorkerMessageUpsert, onWorkerReactions, onMessageUpsert, onMessagesReaction, onMessagesUpdate, handleSetup, handleFailure, storageTarget, archiveStatus, handleStatusBrowse, resolveErrorGroup, runConfiguredBackup, expireListeningSessions, rememberContacts };
 
 if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) main().catch(async (error) => {
   await logger.error('Fatal startup error', { error: error.message });

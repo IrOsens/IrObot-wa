@@ -25,6 +25,7 @@ const SECURITY_HEADERS = {
   'Cache-Control': 'no-store'
 };
 const MAX_BODY = 16 * 1024;
+const UPLOAD_MAX_BODY = 64 * 1024 * 1024;
 const RETRY_BIND_MS = 60_000;
 
 function dateRange(params) {
@@ -106,6 +107,19 @@ function send(res, status, body, headers = {}) {
 
 const json = (res, status, value, headers) => send(res, status, value, headers);
 
+async function readRaw(req, limit) {
+  const declared = Number(req.headers['content-length'] || 0);
+  if (declared > limit) throw Object.assign(new Error('File terlalu besar (maks 64 MB).'), { status: 413 });
+  let size = 0;
+  const chunks = [];
+  for await (const chunk of req) {
+    size += chunk.length;
+    if (size > limit) throw Object.assign(new Error('File terlalu besar (maks 64 MB).'), { status: 413 });
+    chunks.push(chunk);
+  }
+  return Buffer.concat(chunks);
+}
+
 async function readJson(req) {
   let size = 0;
   const chunks = [];
@@ -145,7 +159,7 @@ async function sendBinary(req, res, buffer, { fileName = '', download = false } 
 // The Web UI for workers with the "important" service. Listens only on the private VPN
 // addresses (Tailscale and NetBird), never on the LAN or public interfaces.
 export class ImportantWeb {
-  constructor({ auth, store, workers, ai = null, chat = null, config = null, control = null, saved = null, port = 8790, host = '', logger = null, resolveHost = vpnHosts, exportSticker = null }) {
+  constructor({ auth, store, workers, ai = null, chat = null, config = null, control = null, saved = null, compose = null, status = null, port = 8790, host = '', logger = null, resolveHost = vpnHosts, exportSticker = null }) {
     this.exportSticker = exportSticker;
     this.auth = auth;
     this.store = store;
@@ -154,6 +168,8 @@ export class ImportantWeb {
     this.chat = chat;
     this.config = config;
     this.control = control;
+    this.compose = compose;
+    this.statusProvider = status;
     this.saved = saved;
     this.port = port;
     this.fixedHost = host;
@@ -513,6 +529,33 @@ export class ImportantWeb {
         'Content-Disposition': `attachment; filename="chat-${fallback}.${format}"; filename*=UTF-8''${encodeURIComponent(`chat-${safe}.${format}`)}`
       });
       res.end(body);
+      return;
+    }
+    // Composer: send from this account. JSON { text, quotedId } or a raw file upload with
+    // X-File-Name / X-Caption / X-Quoted-Id headers.
+    const compose = rest.match(/^chats\/([^/]+)\/(send|send-media)$/);
+    if (compose && req.method === 'POST') {
+      if (!this.compose) { json(res, 501, { error: 'Composer tidak tersedia' }); return; }
+      const jid = decodeURIComponent(compose[1]);
+      let payload;
+      if (compose[2] === 'send') {
+        const body = await readJson(req);
+        payload = { text: String(body.text || ''), quotedId: body.quotedId ? String(body.quotedId) : null };
+      } else {
+        const header = (name) => { try { return decodeURIComponent(String(req.headers[name] || '')); } catch { return ''; } };
+        const buffer = await readRaw(req, UPLOAD_MAX_BODY);
+        payload = {
+          text: header('x-caption'),
+          quotedId: header('x-quoted-id') || null,
+          upload: { buffer, mimetype: String(req.headers['content-type'] || '').split(';')[0].trim(), fileName: header('x-file-name') }
+        };
+      }
+      try {
+        json(res, 200, await this.compose.send(workerId, jid, payload));
+      } catch (error) {
+        this.log('warn', 'Web compose failed', { workerId, error: error.message });
+        json(res, 400, { error: error.message || 'Gagal mengirim.' });
+      }
       return;
     }
     // Turn recording of one chat on or off.
