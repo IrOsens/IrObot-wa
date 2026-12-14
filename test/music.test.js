@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { MUSIC_MAX_BYTES, fetchMusic, musicBitrate, parseMusicQuality } from '../src/music.js';
+import { MUSIC_MAX_BYTES, fetchMusic, matchScore, musicBitrate, parseMusicQuality, rankCandidates, songTokens } from '../src/music.js';
 
 test('musicBitrate: short songs high, long songs lower, always fits', () => {
   assert.equal(musicBitrate(180), 192);
@@ -58,7 +58,7 @@ test('fetchMusic picks the index-th result, skips songs over 15 minutes, tags th
   const second = await fetchMusic(tools, 'lagu  test unik', { index: 2, quality: 320, run: fakeRun(calls) });
   assert.equal(second.index, 2);
   assert.equal(second.kbps, 320);
-  assert.equal(calls.filter(([, args]) => args.includes('--flat-playlist')).length, 1, 'search results are cached');
+  assert.equal(calls.filter(([, args]) => args.includes('--flat-playlist')).length, 2, 'one YouTube Music + one YouTube search, then cached');
 });
 
 test('fetchMusic gives up when every tried result is too long', async () => {
@@ -66,4 +66,35 @@ test('fetchMusic gives up when every tried result is too long', async () => {
     ? { stdout: JSON.stringify({ entries: [{ id: 'long' }] }), stderr: '' }
     : { stdout: '', stderr: '' });
   await assert.rejects(fetchMusic({ ytdlp: 'yt-dlp', ffmpeg: 'ffmpeg' }, 'cuma panjang', { run }), /lebih dari 15 menit/);
+});
+
+test('songTokens drops noise words and accents', () => {
+  assert.deepEqual(songTokens('Hindia - Evaluasi (Official Music Video)'), ['hindia', 'evaluasi']);
+  assert.deepEqual(songTokens('Industry baby x Verity x Tiki Tiki'), ['industry', 'baby', 'verity', 'tiki']);
+  assert.deepEqual(songTokens('Beyoncé'), ['beyonce']);
+});
+
+test('an exact YouTube title beats a loose YouTube Music song', () => {
+  const query = 'Industry baby x verity x thick if it x misery x verity x ting tang x pool x fandago x tiki tiki';
+  const ranked = rankCandidates(query, {
+    music: [{ id: 'm1', url: 'mu', title: 'INDUSTRY BABY (DANCE COVER REMIX)' }, { id: 'm2', url: 'mu2', title: 'INDUSTRY BABY' }],
+    youtube: [
+      { id: 'y1', url: 'yt', title: 'Thick of it x verity x tiki tiki x south park', channel: 'a', duration: 24 },
+      { id: 'y2', url: 'yt2', title: `${query}...`, channel: 'havoc', duration: 37 }
+    ]
+  });
+  assert.equal(ranked[0].id, 'y2');
+});
+
+test('YouTube Music wins when both match, and too long videos are dropped', () => {
+  const ranked = rankCandidates('hindia evaluasi', {
+    music: [{ id: 'm1', url: 'mu', title: 'Evaluasi' }],
+    youtube: [
+      { id: 'y1', url: 'yt', title: 'Hindia - Evaluasi (Official Music Video)', channel: 'Hindia', duration: 240 },
+      { id: 'y2', url: 'yt2', title: 'Hindia - Evaluasi (1 hour loop)', channel: 'x', duration: 3600 }
+    ]
+  });
+  assert.deepEqual(ranked.map((item) => item.id), ['m1', 'y1']);
+  assert.ok(matchScore('evaluasi', 'Evaluasi') === 1);
+  assert.ok(matchScore('evaluasi', 'Lagu Lain') === 0);
 });

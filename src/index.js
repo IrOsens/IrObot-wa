@@ -260,7 +260,7 @@ const HELP_SECTIONS = [
       { name: 'stext', text: ',stext Stiker teks' },
       { name: 's', text: ',s        Buat stiker (,s -a = stiker video beraudio, ,s -sb <kata> = pakai SFX)' },
       { name: 'sb', text: ',sb       Kirim SFX (opus) dari myinstants (cari kata kunci)' },
-      { name: 'm', text: ',m        Kirim lagu (MP3) dari YouTube Music (cari judul)' },
+      { name: 'm', text: ',m        Kirim lagu (MP3) dari YouTube Music/YouTube (cari judul)' },
       { name: 'smeme', text: ',smeme    Buat stiker meme dari gambar' },
       { name: 'resend', text: ',resend   Kirim ulang media/view-once' },
       { name: 'qr', text: ',qr       Buat QR dari pesan' },
@@ -389,7 +389,7 @@ const HELP_DETAILS = {
   ],
   m: [
     'Format: ,m <judul lagu>',
-    'Mencari lagu di YouTube Music dan mengirim hasil teratas sebagai audio MP3, dibalas ke pesanmu. Maksimal 15 menit; hasil yang lebih panjang dilewati.',
+    'Mencari di YouTube Music dan YouTube sekaligus, lalu mengirim hasil yang judulnya paling cocok sebagai audio MP3, dibalas ke pesanmu. Lagu YouTube Music diutamakan; video YouTube dipakai kalau judulnya jelas lebih persis (mis. mashup/remix yang tidak ada di YouTube Music). Maksimal 15 menit; hasil yang lebih panjang dilewati.',
     'Kirim judul yang sama lagi untuk hasil berikutnya (ke-2, ke-3, dst). Ganti judul = mulai lagi dari hasil teratas.',
     'Kualitas otomatis: lagu ≤4 menit 192 kbps, ≤8 menit 128 kbps, lebih panjang 96 kbps. Atur sendiri dengan -q <kbps> (48–320), contoh ,m -q 320 evaluasi hindia.',
     'File tidak disimpan di server — hanya diteruskan sekali.',

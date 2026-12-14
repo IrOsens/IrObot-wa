@@ -45,24 +45,75 @@ const YTDLP_BASE = ['--no-warnings', '--no-progress', '--socket-timeout', '20'];
 // plain download fails.
 const JS_RUNTIME = ['--js-runtimes', 'node'];
 
-// Song results ("Songs" shelf of YouTube Music search), in order: [{ id, url, title }].
+// Words that say nothing about which song it is, in a title or a query ("x" joins mashups).
+const NOISE_WORDS = new Set([
+  'x', 'official', 'video', 'music', 'audio', 'lyric', 'lyrics', 'lirik', 'mv', 'hd', 'hq', '4k',
+  'ft', 'feat', 'featuring', 'and', 'dan', 'lagu', 'song', 'full', 'version', 'visualizer', 'topic'
+]);
+
+export function songTokens(text) {
+  return [...new Set(String(text || '')
+    .normalize('NFKD').replace(/\p{M}/gu, '')
+    .toLowerCase()
+    .split(/[^\p{L}\p{N}]+/u)
+    .filter((word) => word && !NOISE_WORDS.has(word)))];
+}
+
+// How well a result's title matches the query, 0..1 (F1 of the shared words). The channel name
+// counts toward covering the query (an artist typed in it) but not against the title.
+export function matchScore(query, title, channel = '') {
+  const wanted = songTokens(query);
+  const titleWords = songTokens(title);
+  if (!wanted.length || !titleWords.length) return 0;
+  const has = new Set([...titleWords, ...songTokens(channel)]);
+  const recall = wanted.filter((word) => has.has(word)).length / wanted.length;
+  const wantedSet = new Set(wanted);
+  const precision = titleWords.filter((word) => wantedSet.has(word)).length / titleWords.length;
+  return recall + precision ? (2 * recall * precision) / (recall + precision) : 0;
+}
+
+// YouTube Music songs are clean audio and its search knows artists, but it only lists songs that
+// are on YouTube Music; a plain YouTube result wins only when its title is clearly closer.
+const MUSIC_BONUS = 0.35;
+
+export function rankCandidates(query, { music = [], youtube = [] } = {}) {
+  const seen = new Set();
+  const all = [];
+  music.forEach((item, order) => all.push({ ...item, source: 'music', order, score: matchScore(query, item.title) + MUSIC_BONUS }));
+  youtube.forEach((item, order) => all.push({ ...item, source: 'youtube', order, score: matchScore(query, item.title, item.channel) }));
+  return all
+    .filter((item) => !(item.duration > MUSIC_MAX_SECONDS))
+    .sort((a, b) => b.score - a.score || (a.source === b.source ? a.order - b.order : a.source === 'music' ? -1 : 1))
+    .filter((item) => (seen.has(item.id) ? false : seen.add(item.id)))
+    .map(({ id, url, title, source, score }) => ({ id, url, title, source, score: Math.round(score * 100) / 100 }));
+}
+
+async function flatSearch(tools, target, run) {
+  const { stdout } = await run(tools.ytdlp, [...YTDLP_BASE, '--flat-playlist', '-J', '--playlist-end', String(SEARCH_RESULTS), target], { timeout: 60_000 });
+  return (JSON.parse(String(stdout || '{}')).entries || []).filter((entry) => entry?.id);
+}
+
+// YouTube Music songs and plain YouTube videos, searched together and ranked by how closely the
+// title matches: [{ id, url, title, source, score }].
 export async function searchMusic(tools, query, { run = runTool, now = Date.now() } = {}) {
   const key = normalizeQuery(query);
   const cached = searchCache.get(key);
   if (cached && now - cached.at < SEARCH_CACHE_MS) return cached.list;
   await ensureYtdlp(tools);
-  const url = `https://music.youtube.com/search?q=${encodeURIComponent(query)}#songs`;
-  let stdout;
-  try {
-    ({ stdout } = await run(tools.ytdlp, [...YTDLP_BASE, '--flat-playlist', '-J', '--playlist-end', String(SEARCH_RESULTS), url], { timeout: 60_000 }));
-  } catch {
-    throw new UserInputError('Pencarian YouTube Music gagal, coba lagi sebentar.');
+  const [music, youtube] = await Promise.allSettled([
+    flatSearch(tools, `https://music.youtube.com/search?q=${encodeURIComponent(query)}#songs`, run),
+    flatSearch(tools, `ytsearch${SEARCH_RESULTS}:${query}`, run)
+  ]);
+  if (music.status === 'rejected' && youtube.status === 'rejected') {
+    throw new UserInputError('Pencarian YouTube gagal, coba lagi sebentar.');
   }
-  const data = JSON.parse(String(stdout || '{}'));
-  const list = (data.entries || [])
-    .filter((entry) => entry?.id)
-    .map((entry) => ({ id: entry.id, url: `https://music.youtube.com/watch?v=${entry.id}`, title: entry.title || '' }));
-  if (!list.length) throw new UserInputError(`Lagu "${query}" tidak ditemukan di YouTube Music.`);
+  const list = rankCandidates(query, {
+    music: (music.value || []).map((entry) => ({ id: entry.id, url: `https://music.youtube.com/watch?v=${entry.id}`, title: entry.title || '' })),
+    youtube: (youtube.value || []).map((entry) => ({
+      id: entry.id, url: `https://www.youtube.com/watch?v=${entry.id}`, title: entry.title || '', channel: entry.channel || entry.uploader || '', duration: Number(entry.duration) || 0
+    }))
+  });
+  if (!list.length) throw new UserInputError(`Lagu "${query}" tidak ditemukan di YouTube.`);
   searchCache.delete(key);
   searchCache.set(key, { at: now, list });
   while (searchCache.size > SEARCH_CACHE_MAX) searchCache.delete(searchCache.keys().next().value);
