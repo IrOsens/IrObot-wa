@@ -658,6 +658,20 @@ export class ImportantWeb {
       res.end(body);
       return;
     }
+    // Composer "delete for me" mode of this account (stored per account on the server).
+    if (rest === 'compose-mode') {
+      if (!this.compose?.getDeleteForMe) { json(res, 501, { error: 'Tidak tersedia' }); return; }
+      if (req.method === 'GET') { json(res, 200, { deleteForMe: this.compose.getDeleteForMe(workerId) }); return; }
+      if (req.method === 'PUT') {
+        const body = await readJson(req);
+        try {
+          json(res, 200, { deleteForMe: await this.compose.setDeleteForMe(workerId, Boolean(body?.deleteForMe)) });
+        } catch (error) {
+          json(res, 400, { error: error.message });
+        }
+        return;
+      }
+    }
     // Composer: send from this account. JSON { text, quotedId } or a raw file upload with
     // X-File-Name / X-Caption / X-Quoted-Id headers.
     const stickerSend = rest.match(/^chats\/([^/]+)\/send-sticker$/);

@@ -4,7 +4,8 @@ import { atomicJson, quarantineCorrupt } from './storage.js';
 
 const DEFAULT_STATE = {
   enabled: true,
-  updatedAt: null
+  updatedAt: null,
+  webDeleteForMe: false
 };
 
 export class BotStateStore {
@@ -36,6 +37,17 @@ export class BotStateStore {
     return this.snapshot();
   }
 
+  // Web UI composer mode of the main account: everything sent from the web is deleted for me.
+  webDeleteForMe() {
+    return this.data.webDeleteForMe === true;
+  }
+
+  async setWebDeleteForMe(enabled) {
+    this.data.webDeleteForMe = Boolean(enabled);
+    await this.save();
+    return this.webDeleteForMe();
+  }
+
   snapshot() {
     return {
       enabled: this.isEnabled(),
@@ -51,6 +63,7 @@ export class BotStateStore {
 function normalizeState(value) {
   return {
     enabled: value?.enabled !== false,
-    updatedAt: value?.updatedAt || null
+    updatedAt: value?.updatedAt || null,
+    webDeleteForMe: value?.webDeleteForMe === true
   };
 }

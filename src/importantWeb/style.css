@@ -547,6 +547,7 @@ select.field { max-width: 100%; }
 }
 
 /* ===== Sticker panel (composer) ===== */
+.compose-dfm[aria-pressed="true"] { color: var(--danger); background: color-mix(in srgb, var(--danger) 12%, transparent); }
 .compose-attach.active { color: var(--ink-accent); background: color-mix(in srgb, var(--green) 12%, transparent); }
 .sticker-panel { display: flex; flex-direction: column; max-height: min(340px, 45dvh); background: var(--panel); border: 1px solid var(--line); border-radius: 12px; overflow: hidden; }
 .sticker-tabs { display: flex; gap: 6px; padding: 8px; overflow-x: auto; scrollbar-width: none; border-bottom: 1px solid var(--line); flex-shrink: 0; }

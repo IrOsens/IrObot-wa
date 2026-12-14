@@ -5572,7 +5572,9 @@ async function setupImportant() {
     control: { restart: () => restartBotProcess('web') },
     compose: {
       send: (workerId, jid, payload) => composeFromWeb(workerId, jid, payload),
-      sendSticker: (workerId, jid, payload) => sendStickerFromWeb(workerId, jid, payload)
+      sendSticker: (workerId, jid, payload) => sendStickerFromWeb(workerId, jid, payload),
+      getDeleteForMe: (workerId) => webDeleteForMeEnabled(workerId),
+      setDeleteForMe: (workerId, enabled) => setWebDeleteForMe(workerId, enabled)
     },
     status: { get: () => collectDashboardStatus(), action: (name) => dashboardAction(name) },
     saved: {
@@ -5860,6 +5862,40 @@ async function dashboardAction(action) {
 }
 
 // ---------- Web UI composer ----------
+// "Delete for me" mode, kept per account: the main account in bot-state.json, a worker on its own
+// record (so it follows the worker when ids are renumbered). While on, every message, media or
+// sticker sent from the web composer is deleted for me right after it goes out: the chat partner
+// still has it, this account's phone does not. The Important log keeps its copy.
+function webDeleteForMeEnabled(workerId) {
+  if (workerId === 'me') return ownerState.botState?.webDeleteForMe?.() === true;
+  return ownerState.workerStore?.get(Number(workerId))?.webDeleteForMe === true;
+}
+
+async function setWebDeleteForMe(workerId, enabled) {
+  if (workerId === 'me') return ownerState.botState.setWebDeleteForMe(enabled);
+  const worker = ownerState.workerStore.get(Number(workerId));
+  if (!worker) throw new UserInputError('Worker tidak ditemukan.');
+  await ownerState.workerStore.update(worker.id, { webDeleteForMe: Boolean(enabled) });
+  return Boolean(enabled);
+}
+
+// Runs inside the sending account's scope. Failures are logged and reported, never thrown: the
+// message itself was already sent.
+async function deleteSentForMe(jid, sent) {
+  const list = (Array.isArray(sent) ? sent : [sent]).filter((item) => item?.key?.id);
+  let failed = 0;
+  for (const item of list) {
+    try {
+      const timestamp = Number(item.messageTimestamp) || Math.floor(Date.now() / 1000);
+      await state.sock.chatModify({ deleteForMe: { key: { ...item.key, fromMe: true }, timestamp, deleteMedia: false } }, jid);
+    } catch (error) {
+      failed += 1;
+      await logger.warn('Web delete-for-me failed', { jid, id: item.key.id, error: error.message });
+    }
+  }
+  return failed ? `Terkirim, tapi ${failed} pesan gagal dihapus untuk saya.` : null;
+}
+
 // payload: { text, quotedId, upload: { buffer, mimetype, fileName } }. Plain messages are sent from
 // the chosen account; a command runs silently (see src/webCompose.js) and only its result is sent.
 async function composeFromWeb(workerId, chatJid, { text = '', quotedId = null, upload = null } = {}) {
@@ -5888,7 +5924,8 @@ async function composeFromWeb(workerId, chatJid, { text = '', quotedId = null, u
         : { text: body };
       const quoted = quotedEvent ? { key: keyFromEvent(quotedEvent, jid, ownUserJid()), message: protoFromEvent(quotedEvent) } : undefined;
       const sent = await state.sock.sendMessage(jid, content, quoted ? { quoted } : {});
-      return { ok: true, command: null, sent: sent?.key?.id ? [sent.key.id] : [], log: [], errors: [] };
+      const warning = webDeleteForMeEnabled(workerId) ? await deleteSentForMe(jid, sent) : null;
+      return { ok: true, command: null, sent: sent?.key?.id ? [sent.key.id] : [], log: warning ? [warning] : [], errors: [], deletedForMe: webDeleteForMeEnabled(workerId) && !warning };
     }
 
     // The replied-to message, with its media served from the archive instead of WhatsApp.
@@ -5946,6 +5983,9 @@ async function sendStickerFromWeb(workerId, chatJid, { sticker = '', from = null
     const quotedEvent = quotedId ? await findStoredMessage(workerId, jid, String(quotedId)) : null;
     const quoted = quotedEvent ? { key: keyFromEvent(quotedEvent, jid, ownUserJid()), message: protoFromEvent(quotedEvent) } : undefined;
     return state.sock.sendMessage(jid, { sticker: item.buffer, isAnimated: item.animated || undefined }, quoted ? { quoted } : {});
+  }).then(async (result) => {
+    if (webDeleteForMeEnabled(workerId)) await inAccount(() => deleteSentForMe(jid, result));
+    return result;
   });
   await library.use(from ?? workerId, item.id).catch(() => {});
   return { ok: true, sent: sent?.key?.id ? [sent.key.id] : [] };

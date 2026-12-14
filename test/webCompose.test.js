@@ -252,3 +252,29 @@ test('a library sticker is sent from the tab account, quoting when asked, and mo
     await assert.rejects(sendStickerFromWeb('me', jid, { sticker: 'f'.repeat(32) }), /tidak ditemukan/);
   });
 });
+
+test('delete-for-me mode removes each web-sent message from this account right after sending', async () => {
+  const { ownerState } = await import('../src/runtime.js');
+  const originalBotState = ownerState.botState;
+  let mode = true;
+  ownerState.botState = { webDeleteForMe: () => mode };
+  try {
+    await withFakeAccount({ events: [], media: {} }, async (sent) => {
+      const modified = [];
+      state.sock.chatModify = async (mod, jid) => { modified.push({ mod, jid }); };
+      const on = await composeFromWeb('me', '62811@s.whatsapp.net', { text: 'rahasia' });
+      assert.equal(on.deletedForMe, true);
+      assert.equal(modified.length, 1);
+      assert.equal(modified[0].jid, '62811@s.whatsapp.net');
+      assert.equal(modified[0].mod.deleteForMe.key.id, sent[0].options.messageId || 'S1');
+      assert.equal(modified[0].mod.deleteForMe.key.fromMe, true);
+
+      mode = false;
+      const off = await composeFromWeb('me', '62811@s.whatsapp.net', { text: 'biasa' });
+      assert.equal(off.deletedForMe, false);
+      assert.equal(modified.length, 1, 'normal mode leaves the message alone');
+    });
+  } finally {
+    ownerState.botState = originalBotState;
+  }
+});
