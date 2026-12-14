@@ -137,7 +137,7 @@ Pakai `npm run service:install -- --as-root` kalau memang ingin tetap root. Saat
 
 ## Command
 
-- Media: `,s`, `,stext`, `,smeme`, `,sb`, `,resend`, `,qr`, `,topdf`, `,toimg`, `,tovideo`, `,stimpa`, `,dl` (alias `,yt`, `,ig`, `,tt`)
+- Media: `,s`, `,stext`, `,smeme`, `,sb`, `,m`, `,resend`, `,qr`, `,topdf`, `,toimg`, `,tovideo`, `,stimpa`, `,dl` (alias `,yt`, `,ig`, `,tt`)
 - Reminder/task: `,task list|add|loop|repeat|record|pause|stop|resume|del`, `,remindme <teks> -duration <durasi>`
 - Save: `,save`, `,save update`, `,load`, `,load <id|judul>`, `,load del <id|judul>`, `,load rename <id|judul> <judul-baru>`
 - Note/link: `,note list|add|get|del|rename`, `,link list|add|get|del|rename`

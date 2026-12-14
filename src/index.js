@@ -79,6 +79,7 @@ import {
 import { animatedStickerSeconds, applyStickerMetadata, crushStickerBuffer, detectBlackBars, isAnimatedMedia, makeSmemeSticker, makeSticker, parseSmemeArgs, parseStickerCommand, parseQualityValue, reverseSticker, stickerToAudioVideo, stickerToDownload } from './sticker.js';
 import { stickerEffectSettings, probeStickerStream, STICKER_DURATION_SECONDS } from './stickerEffects.js';
 import { searchSfx, fetchSfxBuffer, mp3ToOpus, nextSfxIndex } from './sfx.js';
+import { fetchMusic, parseMusicQuality } from './music.js';
 import {
   audioFromMedia, downloadStickerAudio, isAudioSourceMedia, prepareStickerAudio, stickerAudioOf
 } from './soundSticker.js';
@@ -259,6 +260,7 @@ const HELP_SECTIONS = [
       { name: 'stext', text: ',stext Stiker teks' },
       { name: 's', text: ',s        Buat stiker (,s -a = stiker video beraudio, ,s -sb <kata> = pakai SFX)' },
       { name: 'sb', text: ',sb       Kirim SFX (opus) dari myinstants (cari kata kunci)' },
+      { name: 'm', text: ',m        Kirim lagu (MP3) dari YouTube Music (cari judul)' },
       { name: 'smeme', text: ',smeme    Buat stiker meme dari gambar' },
       { name: 'resend', text: ',resend   Kirim ulang media/view-once' },
       { name: 'qr', text: ',qr       Buat QR dari pesan' },
@@ -384,6 +386,14 @@ const HELP_DETAILS = {
     'File tidak disimpan di server — hanya diteruskan sekali.',
     'Pakai SFX sebagai audio stiker: ,s -sb <kata kunci> (reply gambar/video/stiker). Pada ,stimpa: tambahkan -sb <kata kunci>.',
     'Contoh: ,sb tung tung sahur'
+  ],
+  m: [
+    'Format: ,m <judul lagu>',
+    'Mencari lagu di YouTube Music dan mengirim hasil teratas sebagai audio MP3, dibalas ke pesanmu. Maksimal 15 menit; hasil yang lebih panjang dilewati.',
+    'Kirim judul yang sama lagi untuk hasil berikutnya (ke-2, ke-3, dst). Ganti judul = mulai lagi dari hasil teratas.',
+    'Kualitas otomatis: lagu ≤4 menit 192 kbps, ≤8 menit 128 kbps, lebih panjang 96 kbps. Atur sendiri dengan -q <kbps> (48–320), contoh ,m -q 320 evaluasi hindia.',
+    'File tidak disimpan di server — hanya diteruskan sekali.',
+    'Contoh: ,m hindia evaluasi'
   ],
   smeme: ['Format: ,smeme -up <teks atas> -bottom <teks bawah>', 'Bisa salah satu saja: ,smeme -up <teks> atau ,smeme -bottom <teks> (format lama up/down tetap jalan).', 'Kualitas: tambah -q 1-99 (atau angka di akhir) untuk menurunkan bitrate gambar dan audio; 99 bagus, 1 hancur.', 'Audio stiker beraudio tetap ikut.'],
   resend: ['Format: ,resend', 'Legacy: ,rs', 'Reply media/view-once. Sticker statis dikirim sebagai PNG, sticker bergerak sebagai GIF.', 'Sticker beraudio dikirim sebagai video MP4 dengan audionya.'],
@@ -2156,6 +2166,25 @@ async function handleSfx(message, command) {
   }, { quoted: message });
 }
 
+// ,m [-q kbps] <judul lagu>: the song from YouTube Music as an MP3 audio reply. Like ,sb, the
+// same title again (same user, same chat) sends the next result; another title starts over.
+// Without -q the quality follows the length (short songs 192 kbps, long ones lower); max 15 min.
+async function handleMusic(message, command) {
+  const jid = message.key.remoteJid;
+  const { flags, rest } = readCommandFlags(command.rawArgs, { values: ['q'] });
+  const query = String(rest || '').trim();
+  if (!query) throw new UserInputError(`Kasih judul lagu: ${cmd(`${COMMAND_PREFIX}m <judul lagu>`)}.`);
+  const quality = parseMusicQuality(flags.q);
+  const index = nextSfxIndex(`m|${jid}|${messageActorJid(message)}`, query);
+  state.sock?.sendPresenceUpdate?.('recording', jid).catch(() => {});
+  try {
+    const song = await fetchMusic(state.tools, query, { index, quality });
+    await sendBotMessage(jid, { audio: song.buffer, mimetype: 'audio/mpeg', ptt: false, fileName: song.fileName }, { quoted: message });
+  } finally {
+    state.sock?.sendPresenceUpdate?.('paused', jid).catch(() => {});
+  }
+}
+
 // ,dl [-mp3] <link>: TikTok / Instagram / YouTube / ... -> video or photos (or audio) in the chat.
 // The download folder is removed right after sending.
 async function handleSocialDownload(message, command) {
@@ -3831,6 +3860,9 @@ async function handleCommand(message, command, context = commandContext(message)
       break;
     case 'sb':
       await handleSfx(message, command);
+      break;
+    case 'm':
+      await handleMusic(message, command);
       break;
     case 'rs':
     case 'resend':
