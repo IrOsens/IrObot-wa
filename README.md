@@ -122,16 +122,25 @@ systemctl --user restart irobot-wa
 systemctl --user disable --now irobot-wa
 ```
 
+System service berjalan sebagai **user pemilik folder project** (bukan root), supaya semua file yang ditulis bot tetap bisa diedit user itu. Installer juga membuat `/etc/sudoers.d/irobot-wa` yang hanya mengizinkan user itu me-restart service ini tanpa password, jadi `,update`/`,restartbot` tidak lagi butuh `LINUX_SUDO_PASSWORD`. Pindah dari service lama yang jalan sebagai root:
+
+```bash
+sudo chown -R $USER:$USER /home/iro/projects/IrObot-wa /home/iro/hdd35/services/Irobot-wa /home/iro/hdd25/services/Irobot-wa
+sudo npm run service:install
+```
+
+Pakai `npm run service:install -- --as-root` kalau memang ingin tetap root. Saat SIGTERM/SIGINT bot menyimpan semua data yang masih di memori, menutup koneksi WhatsApp dan server web, lalu keluar.
+
 `Restart=always` menjaga bot hidup lagi setelah crash. Jika internet mati lalu hidup lagi, reconnect tetap mengandalkan logic Baileys di bot; service hanya memastikan prosesnya menyala.
 
 ## Command
 
-- Media: `,s`, `,stext`, `,smeme`, `,resend`, `,qr`, `,topdf`, `,toimg`, `,tovideo`, `,stimpa`, `,dl` (alias `,yt`, `,ig`, `,tt`)
+- Media: `,s`, `,stext`, `,smeme`, `,sb`, `,resend`, `,qr`, `,topdf`, `,toimg`, `,tovideo`, `,stimpa`, `,dl` (alias `,yt`, `,ig`, `,tt`)
 - Reminder/task: `,task list|add|loop|repeat|record|pause|stop|resume|del`, `,remindme <teks> -duration <durasi>`
 - Save: `,save`, `,save update`, `,load`, `,load <id|judul>`, `,load del <id|judul>`, `,load rename <id|judul> <judul-baru>`
 - Note/link: `,note list|add|get|del|rename`, `,link list|add|get|del|rename`
-- AI (balas otomatis saat AFK): `,ai on|off`, `,ai` (status), `,ai persona <teks>|clear`, `,ai group on|off` (di dalam grup)
-- Utility: `,info`, `,typing`, `,status`, `,status bot`, `,health`, `,wol`, `,backup`, `,restore`, `,clear`, `,update`, `,pull`, `,restartbot`, `,allow`, `,admin`, `,pause`, `,resume`, `,anticall`, `,changedmsg`, `,statussave`, `,config`, `,webhook`, `,log`, `,net`, `,button`
+- AI: `,ai <teks>` (alias `,chat`) untuk bertanya; AFK lewat flag `,ai -afk on|off`, `-dm`, `-sticker`, `-groupmode`, `-group on|off`, `-persona`; `,ai -status`
+- Utility: `,info`, `,typing`, `,status`, `,status bot`, `,health`, `,serverinfo`, `,services`, `,wol`, `,backup`, `,backup auth`, `,restore`, `,clear`, `,update`, `,pull`, `,restartbot`, `,allow`, `,admin`, `,pause`, `,resume`, `,anticall`, `,changedmsg`, `,statussave`, `,config`, `,webhook`, `,log`, `,net`, `,button`
 - Worker: `,jadibot`, `,jadibot -kode`, `,worker list|info|session|exit|service|default|key`, `,cinta`
 - Session: `,end`, `,cancel`, `,confirm`
 
@@ -370,6 +379,10 @@ Service `important`:
 - Stiker beraudio: klik untuk putar audio, animasinya ikut mulai dari awal supaya sinkron.
 - Pesan yang diedit, dihapus, atau sekali lihat tampil abu-abu transparan (termasuk medianya) dengan label `edited`, `deleted`, atau `view once`; teks sebelum diedit ikut ditampilkan. Reaksi tampil di bawah bubble beserta nama yang bereaksi. Stiker beraudio diputar sekali saat diklik (tanpa pemutar terpisah, ikon 🔊 di pojok). Menu ⋮ di pojok stiker untuk download: stiker beraudio jadi MP4 dengan audionya, stiker bergerak jadi GIF, stiker diam jadi PNG.
 - Media di atas 50 MB hanya dicatat keterangannya. Pasang dengan `,worker service <id|nomor> important`.
+- Tab **Saya** (akun utama) tampil seperti worker lain, apa pun status AFK.
+- **Kirim dari web**: di bawah tiap chat ada kolom ketik, tombol 📎 (lampirkan media) di kiri, dan tombol kirim. Pesan terkirim dari akun tab itu (akun utama atau worker). Tombol ↩ di pojok bubble untuk membalas pesan.
+- **Command dari web**: teks diawali `,` tidak dikirim ke WhatsApp. Command dijalankan di server seolah diketik di HP, dan yang terkirim ke chat **hanya hasilnya** (stiker, media, jawaban `,ai`). Pesan progres, instruksi, dan error bot hanya muncul di kotak **Log bot** di web. Jika command gagal, tidak ada apa pun yang terkirim. Contoh: balas sebuah stiker di web lalu ketik `,stimpa …` atau `,s -q 50`. Media yang dibalas diambil dari arsip terenkripsi (harus sudah tercatat). Upload maksimal 64 MB.
+- **Dashboard `/status`** (tombol 📊): status bot, memori/load, disk (project, storage root, arsip Important), backup data & auth terakhir, status AI/Ollama, tool sistem, semua akun WhatsApp online/offline, dan error/peringatan terbaru dari log hari ini. Refresh tiap 10 detik. Tombol: backup auth sekarang, pause/resume, restart.
 
 Pengaman anti-banned (khusus worker):
 
@@ -403,28 +416,32 @@ Mirip webhook Discord: service lain melakukan `POST` ke sebuah link rahasia, lal
 - Format body: JSON `{"content":"pesan"}` (alias `text`/`message`), opsional `{"username":"sumber"}` sebagai label tebal; atau `Content-Type: text/plain` dengan teks mentah; atau form `content=...`. `GET` ke link mengembalikan identitas webhook tanpa mengirim apa pun. Pesan dibatasi 4096 karakter dan maksimal 20 pesan per 10 detik.
 - Contoh: `curl -X POST http://minipc.netbird.cloud:8791/hook/<token> -H 'Content-Type: application/json' --data '{"content":"deploy sukses","username":"CI"}'`. Token adalah satu-satunya pengaman, jadi rahasiakan link. Config disimpan di `data/webhook.json` (tidak ikut repo).
 
-## AI pengganti-diri saat AFK
+## AI: tanya jawab dan pengganti-diri saat AFK
 
-Fitur `,ai` menjadikan bot membalas pesan **menggantikan kamu** saat sedang pergi (AFK), dengan gaya chat yang meniru cara kamu menulis. Hanya untuk akun utama (owner); dikontrol dari WhatsApp dan dari web UI `/ai`.
+`,ai` (alias `,chat`) adalah satu command untuk dua fitur AI.
 
-**Perintah (owner/admin):**
-- `,ai on` / `,ai off` — nyalakan/matikan Mode AI. `,ai` tanpa argumen menampilkan status.
-- `,ai persona <teks>` — set instruksi/persona global; `,ai persona` melihat, `,ai persona clear` menghapus.
-- `,ai group on` / `,ai group off` — dijalankan **di dalam grup** untuk mengaktifkan/mematikan balasan AI di grup itu (atau lewat toggle **AI** di tab Saya pada web UI).
+**Tanya (Ollama di PC utama):** `,ai <teks>`; reply gambar/stiker untuk vision. `-think`/`-nothink` hanya untuk pertanyaan itu. Bisa dipakai siapa saja di chat yang dibuka dengan `,allow here`. Jika Ollama tidak terjangkau dan Codex aktif, jawaban memakai Codex sebagai cadangan.
 
-**Perilaku:**
-- **DM**: saat Mode AI nyala, AI membalas DM otomatis. Pesan beruntun dalam 5 detik dikumpulkan lalu dibalas sekali; AI menunggu lawan selesai mengetik, menampilkan indikator "mengetik", dan sesekali me-reply (quote) pesan.
-- **Grup**: hanya grup yang diaktifkan manual. Selalu membalas saat di-tag (@mention); selain itu tiap N pesan (interval acak, default 5–10, bisa diatur global atau per-grup). Grup sistem/terkonfigurasi (tujuan logs/errors/changedmsg/saved/backup) dikecualikan.
-- **Teks saja**: media (gambar/video/audio/stiker) tetap tercatat di web UI, tapi AI hanya membaca teks/caption.
-- **Gaya**: huruf kecil, santai, tanda baca longgar, boleh hanya bereaksi; meniru contoh chat kamu per-kontak jika ada. Bisa membalas dengan stiker lama di chat itu (opsional).
-- **Jadwal**: rentang jam aktif-otomatis (boleh beberapa). **Jam tidur** (default 23:00–05:00): tetap membalas tapi terdengar ngantuk dan menempel tanda "- pesan otomatis".
-- **Web UI `/ai`**: toggle Mode AI/DM/stiker, editor persona, jadwal, mode & interval grup, jam tidur, panel konfigurasi bot, tombol restart, dan daftar media `,save`.
+**AFK (Codex, owner/admin, akun utama saja):** bot membalas pesan **menggantikan kamu** saat pergi, meniru gaya chatmu.
+- `,ai -afk on|off` (lama: `,ai on|off`), `,ai -dm on|off`, `,ai -sticker on|off`, `,ai -groupmode off|mention|active`.
+- `,ai -group on|off` di **dalam grup** (lama: `,ai group on|off`), atau toggle **AI** di tab Saya pada web UI.
+- `,ai -persona "<teks>"` / `,ai -persona clear` (lama: `,ai persona <teks>`).
+- Pengaturan model: `-on/-off` (izin tanya untuk publik), `-model`, `-ip`, `-role`, `-num`, `-temp`, `-think/-nothink`, `-opt "k=v;k=v"`, `-reset`. `,ai -status` menampilkan semuanya.
 
-**Teknis & batas:**
-- Memakai Codex CLI (model `gpt-6-luna`, reasoning rendah) yang sudah login ChatGPT; semua permintaan memakai kuota akun tersebut. Model bisa diganti lewat `AI_CODEX_MODEL`.
-- Text-only, sandbox ketat (tanpa network/tool). Balasan dibatasi 900 karakter; rate limit per-chat dan global. Konteks percakapan per chat disimpan dan bertahan antar-restart.
+**Perilaku AFK:**
+- **DM**: pesan beruntun dalam 5 detik dikumpulkan lalu dibalas sekali; AI menunggu lawan selesai mengetik, menampilkan "mengetik", dan sesekali me-reply pesan.
+- **Grup**: hanya grup yang diaktifkan. Selalu membalas saat di-tag; selain itu tiap N pesan (acak, default 5–10). Grup tujuan sistem (logs/errors/changedmsg/saved/backup) dikecualikan.
+- **Teks saja**: AI hanya membaca teks/caption.
+- **Jadwal** jam aktif dan **jam tidur** (default 23:00–05:00, tetap membalas dengan tanda "- pesan otomatis").
+- **Web UI `/ai`**: toggle AFK/DM/stiker, persona, jadwal, mode grup, jam tidur, pengaturan model tanya-jawab, konfigurasi bot, restart, dan daftar `,save`.
 
-Untuk mengaktifkan, pastikan `codex login status` menunjukkan login ChatGPT pada akun Linux yang menjalankan Codex, lalu tambahkan `AI_CODEX_ENABLED=1` ke `.env` dan restart bot. Jika service berjalan sebagai root, set juga `AI_CODEX_USER` ke akun Linux tersebut dan `AI_CODEX_BIN` ke path absolut executable Codex, misalnya `/home/iro/.local/bin/codex`. Service memanggil Codex lewat `runuser` agar memakai login akun tersebut.
+**Teknis:** AFK memakai Codex CLI (model `gpt-6-luna`, reasoning rendah) yang login ChatGPT; ganti model lewat `AI_CODEX_MODEL`. Sandbox tanpa network/tool, balasan maks 900 karakter, rate limit per-chat dan global.
+
+Aktifkan AFK: pastikan `codex login status` sudah login di akun Linux yang menjalankan Codex, tambahkan `AI_CODEX_ENABLED=1` ke `.env`, lalu restart. Kalau service jalan sebagai root, set `AI_CODEX_USER` dan `AI_CODEX_BIN` (path absolut, mis. `/home/iro/.local/bin/codex`); bot memanggil Codex lewat `runuser`.
+
+## Backup sesi WhatsApp (auth)
+
+`,backup auth` membuat `auth-YYYYMMDD-HHmm.tar.gz` berisi `auth/`, `auth/` semua worker aktif, dan `data/workers.json` di `<storage.root>/auth-backup` (sekarang `/home/iro/hdd35/services/Irobot-wa/auth-backup`). Berjalan otomatis tiap hari bersama backup harian, menyimpan 14 arsip terbaru. Ubah lewat `backup.authDir` dan `backup.authKeep` di `data/config.json`. Restore: hentikan bot, ekstrak arsip di folder project (`tar -xzf auth-….tar.gz`), lalu nyalakan lagi.
 
 ## Fitur yang Bergantung Tool Sistem
 

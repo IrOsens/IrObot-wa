@@ -1817,7 +1817,7 @@ async function setupMenu(jid, feature = '') {
     const lines = ['*Setup tujuan*', `Root lokal: ${state.runtimeConfig.get('storage.root') || 'belum diset (opsional)'}`, ',setup root <path-server>'];
     for (const name of [...STORAGE_FEATURES, 'errors']) {
       let label = 'belum siap';
-      try { const target = name === 'errors' ? { mode: 'group', jid: destinationJid('errors') } : storageTarget(name); label = `${target.mode}: ${target.path || state.chatDirectory.nameFor(target.jid) || target.jid}`; } catch {}
+      try { const target = name === 'errors' ? { mode: 'group', jid: destinationJid('errors') } : storageTarget(name); label = `${target.mode}: ${target.path || state.chatDirectory.nameFor(target.jid) || target.jid}`; } catch { /* not set up yet: keep the default label */ }
       lines.push(`\n*${name}*: ${label}`, `,setup ${name}`);
     }
     return sendText(jid, lines.join('\n'));
@@ -1955,7 +1955,7 @@ async function handleStatusBrowse(message, command) {
     args = positional.slice(1).map(({ value }) => value);
     const author = args.length ? resolveStatusContact(args.join(' ')) : null;
     const items = state.statusInbox.list(author).sort((a, b) => a.author.localeCompare(b.author) || a.timestamp - b.timestamp);
-    let target; try { target = storageTarget('statussave'); } catch {}
+    let target; try { target = storageTarget('statussave'); } catch { /* not set up yet */ }
     const pages = Math.max(1, Math.ceil(items.length / 10));
     page = Math.min(page, pages);
     const lines = [`*Status aktif • ${page}/${pages}*`];
@@ -2055,7 +2055,7 @@ async function resolveErrorGroup() {
 
 function isDestinationChat(jid) {
   for (const feature of STORAGE_FEATURES) {
-    try { const target = storageTarget(feature); if (target.mode === 'group' && sameJid(jid, target.jid)) return true; } catch {}
+    try { const target = storageTarget(feature); if (target.mode === 'group' && sameJid(jid, target.jid)) return true; } catch { /* feature not set up */ }
   }
   try { return sameJid(jid, destinationJid('errors')); } catch { return false; }
 }
@@ -4473,7 +4473,7 @@ async function connect() {
       commands = (event.messages || []).map((message) => ({ message, command: message.message ? parseCommand(getMessageText(message)) : null }))
         .filter(({ command }) => command)
         .map(({ message, command }) => `${command.name}@${message.key?.remoteJid}${message.key?.fromMe ? ' (me)' : ''}`);
-    } catch {}
+    } catch { /* diagnostics only: never let logging break message handling */ }
     if (commands.length) logger.info('Command received', { type: event.type, commands }).catch(() => {});
     // Baileys runs with a silent logger, so a message it could not decrypt would vanish without a trace.
     for (const message of event.messages || []) {
@@ -6273,7 +6273,9 @@ async function main() {
   state.statusSave = new StatusSaveStore();
   await state.statusSave.load();
   state.statusInbox = await new StatusInbox(path.join(ROOT_DIR, 'data', 'status-inbox.json')).load();
-  try { state.contactNames = new Map(Object.entries(JSON.parse(await fs.readFile(path.join(ROOT_DIR, 'data', 'contact-names.json'), 'utf8')))); } catch {}
+  try { state.contactNames = new Map(Object.entries(JSON.parse(await fs.readFile(path.join(ROOT_DIR, 'data', 'contact-names.json'), 'utf8')))); } catch (error) {
+    if (error.code !== 'ENOENT') await logger.warn('contact-names.json unreadable; starting empty', { error: error.message });
+  }
   for (const [jid, name] of state.contactNames) state.chatDirectory.remember(jid, name);
   state.errorReporter = new ErrorReporter(path.join(ROOT_DIR, 'data', 'error-outbox.json'));
   await state.errorReporter.load();
@@ -6292,7 +6294,9 @@ async function main() {
   }
   setInterval(() => expireListeningSessions().catch((error) => handleFailure(error)), 30000).unref();
   setInterval(() => state.statusInbox.serial(() => state.statusInbox.save()).catch((error) => handleFailure(error)), 60000).unref();
-  try { state.reactionActions.prompts = new Set(JSON.parse(await fs.readFile(path.join(ROOT_DIR, 'data', 'prompt-keys.json'), 'utf8'))); } catch {}
+  try { state.reactionActions.prompts = new Set(JSON.parse(await fs.readFile(path.join(ROOT_DIR, 'data', 'prompt-keys.json'), 'utf8'))); } catch (error) {
+    if (error.code !== 'ENOENT') await logger.warn('prompt-keys.json unreadable; starting empty', { error: error.message });
+  }
   state.tools = await detectTools();
   await state.soundStickerCache.load();
   state.workerStore = await new WorkerStore().load();
