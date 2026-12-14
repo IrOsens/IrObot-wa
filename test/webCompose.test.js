@@ -8,7 +8,10 @@ import {
 } from '../src/webCompose.js';
 import { extractQuotedMessage } from '../src/text.js';
 import { mediaNode, preloadedMediaBuffer, registerPreloadedMedia } from '../src/media.js';
-import { collectDashboardStatus, composeFromWeb, state } from '../src/index.js';
+import os from 'node:os';
+import { collectDashboardStatus, composeFromWeb, sendStickerFromWeb, state } from '../src/index.js';
+import { ImportantVault } from '../src/importantStore.js';
+import { StickerLibrary } from '../src/stickerLibrary.js';
 import { StimpaSessions } from '../src/stimpa.js';
 import { workerRuntimes } from '../src/runtime.js';
 import { ChatDirectory, ViewOnceCache } from '../src/chatDirectory.js';
@@ -226,5 +229,26 @@ test('a worker tab sends as that worker: plain text for real, a command with onl
       workerRuntimes.delete(7);
       state.workerStore = originalStore;
     }
+  });
+});
+
+test('a library sticker is sent from the tab account, quoting when asked, and moves back to the top', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'web-stickers-'));
+  const vault = await new ImportantVault(path.join(dir, 'secret.json')).load();
+  const library = new StickerLibrary(path.join(dir, 'stickers'), vault, { limit: 3 });
+  const webp = await sharp({ create: { width: 32, height: 32, channels: 4, background: '#09f' } }).webp().toBuffer();
+  const { entry } = await library.add('me', webp, { animated: false });
+  await library.add('me', Buffer.from('other-sticker'));
+  const jid = '62811@s.whatsapp.net';
+  const stored = { events: [{ id: 'T1', chat: jid, fromMe: false, sender: jid, kind: 'text', text: 'kirim stiker dong' }], media: {} };
+  await withFakeAccount(stored, async (sent) => {
+    state.important.stickers = library;
+    const result = await sendStickerFromWeb('me', jid, { sticker: entry.id, from: 'me', quotedId: 'T1' });
+    assert.equal(result.ok, true);
+    assert.equal(sent.length, 1);
+    assert.equal(Buffer.compare(sent[0].content.sticker, webp), 0);
+    assert.equal(sent[0].options.quoted.key.id, 'T1');
+    assert.equal((await library.list()).accounts.me[0].id, entry.id, 'used sticker is back on top');
+    await assert.rejects(sendStickerFromWeb('me', jid, { sticker: 'f'.repeat(32) }), /tidak ditemukan/);
   });
 });

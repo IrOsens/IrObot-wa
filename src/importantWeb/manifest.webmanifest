@@ -18,6 +18,7 @@
   ],
   "shortcuts": [
     { "name": "Dashboard", "url": "/status", "icons": [{ "src": "/icon-192.png", "sizes": "192x192" }] },
+    { "name": "Media tersimpan", "url": "/saved", "icons": [{ "src": "/icon-192.png", "sizes": "192x192" }] },
     { "name": "Pengaturan AI", "url": "/ai", "icons": [{ "src": "/icon-192.png", "sizes": "192x192" }] }
   ]
 }

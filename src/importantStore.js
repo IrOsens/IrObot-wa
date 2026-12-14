@@ -409,7 +409,7 @@ export class ImportantStore extends EventEmitter {
       clearTimeout(value.secretTimer);
       this.workers.delete(workerKey(workerId));
       await fs.rm(this.dir(workerId), { recursive: true, force: true, maxRetries: 3 });
-      this.emit('purge', { workerId: publicWorkerId(workerId) });
+      this.emit('purge', { workerId: publicWorkerId(workerId), all: true });
     });
   }
 

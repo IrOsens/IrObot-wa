@@ -36,7 +36,10 @@ const state = {
   history: false,
   replyTo: null,
   file: null,
-  sending: false
+  sending: false,
+  stickers: null,
+  stickerTab: null,
+  stickersStale: true
 };
 
 const TZ = 'Asia/Jakarta';
@@ -1160,6 +1163,12 @@ function connectEvents() {
     if (navigator.onLine) api('/api/workers').catch(() => {});
   };
   source.addEventListener('heartbeat', connected);
+  // A new sticker came in (or one was used / favorited): refresh the panel if it is open.
+  source.addEventListener('stickers', () => {
+    connected();
+    state.stickersStale = true;
+    if (!$('sticker-panel').hidden) loadStickers().catch(() => {});
+  });
   source.addEventListener('message', (event) => {
     connected();
     const payload = JSON.parse(event.data);
@@ -1271,6 +1280,7 @@ function resetComposer() {
   autoGrow();
   $('compose-log').hidden = true;
   composeStatus('');
+  closeStickers();
 }
 
 // Instruction media (the stimpa canvas) comes back here instead of going to the chat: download it,
@@ -1366,6 +1376,136 @@ $('compose-input-file').addEventListener('change', (event) => {
 $('compose-reply-cancel').addEventListener('click', clearReply);
 $('compose-file-cancel').addEventListener('click', clearFile);
 $('compose-log-close').addEventListener('click', () => { $('compose-log').hidden = true; });
+
+// ---------- sticker library ----------
+// Stickers received by each Important account (newest 50 each) plus shared favorites. Any of
+// them can be sent from the open tab's account; sending one moves it back to the top of its list.
+const STAR = '<path d="M11.5 2.8a.6.6 0 0 1 1 0l2.6 5.3 5.8.8a.6.6 0 0 1 .3 1l-4.2 4.1 1 5.8a.6.6 0 0 1-.8.6L12 17.7l-5.2 2.7a.6.6 0 0 1-.8-.6l1-5.8-4.2-4.1a.6.6 0 0 1 .3-1l5.8-.8Z"/>';
+
+async function loadStickers() {
+  state.stickers = await api('/api/stickers');
+  state.stickersStale = false;
+  const tabs = ['favorites', ...state.stickers.accounts.map((account) => String(account.id))];
+  if (!tabs.includes(state.stickerTab)) state.stickerTab = tabs.includes(String(state.workerId)) ? String(state.workerId) : 'favorites';
+  renderStickers();
+}
+
+function stickerTabItems(tab) {
+  if (tab === 'favorites') return state.stickers.favorites;
+  return state.stickers.accounts.find((account) => String(account.id) === tab)?.items || [];
+}
+
+function renderStickers() {
+  const data = state.stickers;
+  if (!data) return;
+  const tabs = $('sticker-tabs');
+  tabs.replaceChildren();
+  const addTab = (key, label, count) => {
+    const button = el('button', 'sticker-tab');
+    button.type = 'button';
+    button.setAttribute('role', 'tab');
+    button.setAttribute('aria-selected', String(state.stickerTab === key));
+    if (key === 'favorites') button.append(icon(STAR));
+    button.append(el('span', '', label), el('small', '', String(count)));
+    button.addEventListener('click', () => { state.stickerTab = key; renderStickers(); });
+    tabs.append(button);
+  };
+  addTab('favorites', 'Favorit', data.favorites.length);
+  for (const account of data.accounts) addTab(String(account.id), account.name, account.items.length);
+
+  const items = stickerTabItems(state.stickerTab);
+  const account = data.accounts.find((item) => String(item.id) === state.stickerTab);
+  $('sticker-hint').textContent = state.stickerTab === 'favorites'
+    ? 'Favorit tidak ikut terhapus. Tekan bintang pada stiker untuk menambah atau melepasnya.'
+    : `Stiker yang diterima ${account?.name || 'akun ini'}: ${items.length} dari ${data.limit}. Yang terlama terhapus saat ada stiker baru, kecuali yang difavoritkan.`;
+  const grid = $('sticker-grid');
+  if (!items.length) {
+    grid.replaceChildren(el('p', 'sticker-empty', state.stickerTab === 'favorites'
+      ? 'Belum ada favorit.'
+      : 'Belum ada stiker masuk di akun ini.'));
+    return;
+  }
+  grid.replaceChildren(...items.map((item) => {
+    const cell = el('div', `sticker-cell${item.favorite ? ' is-favorite' : ''}`);
+    const send = el('button', 'sticker-send');
+    send.type = 'button';
+    send.title = `Kirim stiker${item.sound ? ' (bersuara)' : ''}${item.from ? `, dari ${item.from}` : ''}`;
+    const img = el('img');
+    img.src = `/api/stickers/${item.id}`;
+    img.alt = item.from ? `Stiker dari ${item.from}` : 'Stiker';
+    img.loading = 'lazy';
+    img.decoding = 'async';
+    send.append(img);
+    if (item.sound) send.append(el('span', 'sticker-sound', '♪'));
+    send.addEventListener('click', () => sendSticker(item, send));
+    const star = el('button', 'sticker-star');
+    star.type = 'button';
+    star.setAttribute('aria-pressed', String(Boolean(item.favorite)));
+    star.setAttribute('aria-label', item.favorite ? 'Lepas dari favorit' : 'Jadikan favorit');
+    star.title = star.getAttribute('aria-label');
+    star.append(icon(STAR));
+    star.addEventListener('click', () => toggleFavorite(item));
+    cell.append(send, star);
+    return cell;
+  }));
+}
+
+async function openStickers() {
+  $('sticker-panel').hidden = false;
+  $('compose-sticker').setAttribute('aria-expanded', 'true');
+  $('compose-sticker').classList.add('active');
+  if (!state.stickers || state.stickersStale) {
+    $('sticker-grid').replaceChildren(el('p', 'sticker-empty', 'Memuat stiker…'));
+    try { await loadStickers(); }
+    catch (error) { $('sticker-grid').replaceChildren(el('p', 'sticker-empty', `Stiker tidak bisa dimuat: ${error.message}`)); }
+  } else {
+    renderStickers();
+  }
+}
+
+function closeStickers() {
+  $('sticker-panel').hidden = true;
+  $('compose-sticker').setAttribute('aria-expanded', 'false');
+  $('compose-sticker').classList.remove('active');
+}
+
+async function sendSticker(item, button) {
+  if (state.sending || !state.chatJid) return;
+  state.sending = true;
+  button.disabled = true;
+  composeStatus('⏳ Mengirim stiker…');
+  try {
+    await api(`${chatPath()}/send-sticker`, {
+      method: 'POST',
+      body: JSON.stringify({ sticker: item.id, from: state.stickerTab, quotedId: state.replyTo?.id || null })
+    });
+    clearReply();
+    composeStatus(item.sound ? 'Stiker bersuara terkirim (tanpa balasan kutipan).' : 'Stiker terkirim.');
+    refreshLiveMessages().catch(() => {});
+  } catch (error) {
+    composeStatus(`❌ ${error.message}`, { error: true });
+  } finally {
+    state.sending = false;
+    button.disabled = false;
+  }
+}
+
+async function toggleFavorite(item) {
+  try {
+    await api(`/api/stickers/${item.id}/favorite`, { method: 'PUT', body: JSON.stringify({ favorite: !item.favorite }) });
+    await loadStickers();
+  } catch (error) {
+    composeStatus(`❌ ${error.message}`, { error: true });
+  }
+}
+
+$('compose-sticker').addEventListener('click', () => {
+  if ($('sticker-panel').hidden) openStickers();
+  else closeStickers();
+});
+document.addEventListener('keydown', (event) => {
+  if (event.key === 'Escape' && !$('sticker-panel').hidden) closeStickers();
+});
 
 // Touch: swipe a message to the right to reply to it, like the WhatsApp app.
 (() => {

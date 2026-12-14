@@ -92,7 +92,6 @@ async function load() {
     $('afk').classList.toggle('is-on', Boolean(d.enabled));
     await loadChatConfig();
     await loadConfig();
-    await loadSaved();
   } catch (error) {
     if (error.message !== 'unauth') toast(error.message);
   }
@@ -254,40 +253,6 @@ async function loadConfig() {
     save.addEventListener('click', () => persist(input.value));
     wrap.append(input, save);
     row.append(wrap);
-    box.append(row);
-  });
-}
-
-async function loadSaved() {
-  const box = $('saved-list');
-  box.textContent = '';
-  let items = [];
-  try { ({ items } = await api('/api/saved')); }
-  catch (error) { if (error.message !== 'unauth') toast(error.message); return; }
-  if (!items.length) {
-    box.append(el('p', 'empty-note', 'Belum ada. Balas media di WhatsApp dengan ,save <nama> untuk menyimpannya.'));
-    return;
-  }
-  items.forEach((item) => {
-    const row = el('div', 'set-row');
-    const label = el('span', 'row-text');
-    label.append(el('strong', '', item.title), el('small', '', `#${item.id}, ${item.count} item`));
-    const wrap = el('span', 'row-control');
-    const send = el('button', 'btn ghost sm', 'Kirim ke saya');
-    send.type = 'button';
-    send.addEventListener('click', async () => {
-      try { await api(`/api/saved/${encodeURIComponent(item.id)}/send`, 'POST', {}); toast(`"${item.title}" dikirim.`); }
-      catch (error) { if (error.message !== 'unauth') toast(error.message); }
-    });
-    const del = el('button', 'btn danger-ghost sm', 'Hapus');
-    del.type = 'button';
-    del.addEventListener('click', async () => {
-      if (!window.confirm(`Hapus save "${item.title}"?`)) return;
-      try { await api(`/api/saved/${encodeURIComponent(item.id)}`, 'DELETE'); toast('Dihapus.'); loadSaved(); }
-      catch (error) { if (error.message !== 'unauth') toast(error.message); }
-    });
-    wrap.append(send, del);
-    row.append(label, wrap);
     box.append(row);
   });
 }

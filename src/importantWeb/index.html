@@ -39,6 +39,9 @@
       <a href="/ai" class="icon-btn top-link" title="Pengaturan AI" aria-label="Pengaturan AI">
         <svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 8V4H8"/><rect x="4" y="8" width="16" height="12" rx="2"/><path d="M2 14h2M20 14h2M15 13v2M9 13v2"/></svg>
       </a>
+      <a href="/saved" class="icon-btn top-link" title="Media tersimpan" aria-label="Media tersimpan">
+        <svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="m19 21-7-4-7 4V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v16z"/></svg>
+      </a>
       <a href="/status" class="icon-btn top-link" title="Dashboard" aria-label="Dashboard">
         <svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 3v16a2 2 0 0 0 2 2h16"/><path d="M18 17V9M13 17V5M8 17v-3"/></svg>
       </a>
@@ -131,11 +134,19 @@
             <span id="compose-file-name"></span>
             <button type="button" id="compose-file-cancel" class="icon-btn" aria-label="Hapus lampiran">✕</button>
           </div>
+          <div id="sticker-panel" class="sticker-panel" hidden>
+            <div id="sticker-tabs" class="sticker-tabs" role="tablist" aria-label="Koleksi stiker"></div>
+            <p id="sticker-hint" class="sticker-hint"></p>
+            <div id="sticker-grid" class="sticker-grid" role="tabpanel" aria-labelledby="sticker-tabs"></div>
+          </div>
           <form id="compose-form" class="compose-form" autocomplete="off">
             <label class="icon-btn compose-attach" title="Tambah media" aria-label="Tambah media">
               <svg viewBox="0 0 24 24"><path d="M16.5 6.5v10a4.5 4.5 0 0 1-9 0V5a3 3 0 0 1 6 0v10.5a1.5 1.5 0 0 1-3 0V6.5H9v9a3 3 0 0 0 6 0V5a4.5 4.5 0 0 0-9 0v11.5a6 6 0 0 0 12 0v-10h-1.5Z"/></svg>
               <input id="compose-input-file" type="file" hidden>
             </label>
+            <button type="button" id="compose-sticker" class="icon-btn compose-attach" title="Stiker" aria-label="Stiker" aria-expanded="false" aria-controls="sticker-panel">
+              <svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M15.5 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V8.5L15.5 3Z"/><path d="M15 3v4a2 2 0 0 0 2 2h4"/><path d="M8 13h.01M16 13h.01"/><path d="M10 16.5s.8 1 2 1 2-1 2-1"/></svg>
+            </button>
             <textarea id="compose-text" rows="1" placeholder="Ketik pesan atau ,command" aria-label="Pesan"></textarea>
             <button id="compose-send" class="icon-btn compose-send" title="Kirim" aria-label="Kirim">
               <svg viewBox="0 0 24 24"><path d="M3 20.5V14l9-2-9-2V3.5L22 12 3 20.5Z"/></svg>
@@ -149,7 +160,7 @@
   <nav class="bottom-nav" aria-label="Navigasi">
     <a href="/" class="nav-item" aria-current="page"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M7.9 20A9 9 0 1 0 4 16.1L2 22Z"/></svg><span>Log chat</span></a>
     <a href="/ai" class="nav-item"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 8V4H8"/><rect x="4" y="8" width="16" height="12" rx="2"/><path d="M2 14h2M20 14h2M15 13v2M9 13v2"/></svg><span>AI</span></a>
-    <a href="/status" class="nav-item"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 3v16a2 2 0 0 0 2 2h16"/><path d="M18 17V9M13 17V5M8 17v-3"/></svg><span>Dashboard</span></a>
+    <a href="/saved" class="nav-item"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="m19 21-7-4-7 4V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v16z"/></svg><span>Tersimpan</span></a><a href="/status" class="nav-item"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 3v16a2 2 0 0 0 2 2h16"/><path d="M18 17V9M13 17V5M8 17v-3"/></svg><span>Dashboard</span></a>
   </nav>
 </section>
 

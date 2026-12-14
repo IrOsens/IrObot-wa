@@ -55,6 +55,7 @@ import {
   WORKERS_PENDING_DIR,
   cleanupStartupTemp,
   makeTempPath,
+  SAVED_MESSAGES_DIR,
   ensureRuntimeDirs
 } from './config.js';
 import { cleanupOldLogs, logger, setErrorSink } from './logger.js';
@@ -112,6 +113,7 @@ import { ReminderScheduler, parseDurationMs, createReminder, formatCountdown, li
 import { handleWolCommand, listWol } from './wol.js';
 import { DailyBackupScheduler, sendDataBackupToWhatsApp, createDataBackupFiles } from './backup.js';
 import { AUTH_BACKUP_KEEP } from './authBackup.js';
+import { StickerLibrary } from './stickerLibrary.js';
 import { ChatDirectory, ViewOnceCache, normalizeLookupText, sameActor } from './chatDirectory.js';
 import {
   aiChat, createSoundStickerCache, isBotEnabled, isSystemGroupJid, ollamaChat, ownUserJid, ownerState, runAsOwner, state,
@@ -5395,9 +5397,14 @@ async function setupImportant() {
   const store = new ImportantStore(root, vault);
   store.on('warn', (meta) => logger.warn('Important store warning', meta).catch(() => {}));
   const auth = await new ImportantAuth(path.join(ROOT_DIR, 'data', 'important-auth.json')).load();
+  const stickers = new StickerLibrary(path.join(root, 'stickers'), vault);
+  stickers.on('warn', (meta) => logger.warn('Sticker library warning', meta).catch(() => {}));
+  // "Hapus semua data" for an account in the Web UI also clears its received stickers (favorites stay).
+  store.on('purge', ({ workerId, all }) => { if (all) stickers.clearAccount(workerId).catch(() => {}); });
   const recorder = new ImportantRecorder({
     store,
     logger,
+    onSticker: ({ workerId, buffer, ...meta }) => stickers.add(workerId, buffer, meta),
     downloadMedia: async (sock, message) => {
       const media = await downloadMessageMedia(sock, message, 'important');
       if (!media) return null;
@@ -5418,6 +5425,12 @@ async function setupImportant() {
   const web = new ImportantWeb({
     auth,
     store,
+    stickers: {
+      list: () => stickers.list(),
+      read: (id) => stickers.read(id),
+      favorite: (id, on) => stickers.setFavorite(id, on),
+      onChange: (listener) => stickers.on('change', listener)
+    },
     exportSticker: exportImportantSticker,
     logger,
     host: IMPORTANT_HOST,
@@ -5498,7 +5511,10 @@ async function setupImportant() {
       }
     },
     control: { restart: () => restartBotProcess('web') },
-    compose: { send: (workerId, jid, payload) => composeFromWeb(workerId, jid, payload) },
+    compose: {
+      send: (workerId, jid, payload) => composeFromWeb(workerId, jid, payload),
+      sendSticker: (workerId, jid, payload) => sendStickerFromWeb(workerId, jid, payload)
+    },
     status: { get: () => collectDashboardStatus(), action: (name) => dashboardAction(name) },
     saved: {
       list: async () => (await listSaved()).map((item) => ({
@@ -5516,6 +5532,39 @@ async function setupImportant() {
       remove: async (id) => {
         const item = await deleteSaved(String(id));
         return item.title;
+      },
+      // What a save holds, for previews; media files are served one by one through entryFile.
+      detail: async (id) => {
+        const item = await getSaved(String(id));
+        if (!item) return null;
+        return {
+          id: item.id,
+          title: item.title,
+          createdAt: item.createdAt || null,
+          updatedAt: item.updatedAt || null,
+          entries: visibleRecordedEntries(item.entries || []).map((entry, index) => ({
+            index,
+            kind: entry.kind,
+            messageType: entry.messageType || null,
+            mimetype: entry.mimetype || null,
+            fileName: entry.fileName || null,
+            caption: entry.caption || '',
+            text: entry.kind === 'media' ? '' : String(entry.text || entry.data?.text || '').slice(0, 2000),
+            animated: Boolean(entry.isAnimated),
+            sound: Boolean(entry.audioPath),
+            ptt: Boolean(entry.ptt)
+          }))
+        };
+      },
+      entryFile: async (id, index) => {
+        const item = await getSaved(String(id));
+        const entry = item ? visibleRecordedEntries(item.entries || [])[Number(index)] : null;
+        if (!entry?.path) return null;
+        // Only files inside the saved-media folder, whatever the index says.
+        const resolved = path.resolve(entry.path);
+        if (!resolved.startsWith(path.resolve(SAVED_MESSAGES_DIR) + path.sep)) return null;
+        const buffer = await fs.readFile(resolved).catch(() => null);
+        return buffer ? { buffer, mimetype: entry.mimetype || 'application/octet-stream', fileName: entry.fileName || path.basename(resolved) } : null;
       }
     },
     workers: {
@@ -5524,6 +5573,8 @@ async function setupImportant() {
         {
           id: 'me',
           name: 'Saya (akun utama)',
+          // The account's WhatsApp name: labels its tab in the sticker library.
+          pushName: state.sock?.user?.name || state.sock?.user?.notify || '',
           phone: (ownUserJid() || '').split('@')[0] || '',
           status: state.connected ? 'online' : 'offline',
           hasAvatar: false,
@@ -5546,7 +5597,7 @@ async function setupImportant() {
       setRetention: (id, enabled) => (id === 'me' ? undefined : setImportantRetention(id, enabled))
     }
   });
-  state.important = { store, auth, recorder, web };
+  state.important = { store, auth, recorder, web, stickers };
   await syncImportantWeb();
   setInterval(() => runImportantRetention().catch((error) => handleFailure(error)), 60 * 60 * 1000).unref();
   runImportantRetention().catch((error) => handleFailure(error));
@@ -5778,6 +5829,37 @@ async function composeFromWeb(workerId, chatJid, { text = '', quotedId = null, u
     await webContext.run(ctx, () => (runtime ? onWorkerMessageUpsert(runtime, event) : onMessageUpsert(event)));
     return { ok: !ctx.errors.length, command: command?.name || null, session: feedsSession ? session : null, sent: ctx.sent, log: ctx.log, media: ctx.media, errors: ctx.errors };
   });
+}
+
+// A sticker from the Web UI sticker library, sent from the account of the open tab. Sending it
+// moves it back to the top of the list it came from (`from`), so it is not trimmed away.
+async function sendStickerFromWeb(workerId, chatJid, { sticker = '', from = null, quotedId = null } = {}) {
+  const jid = String(chatJid || '');
+  if (!/@(s\.whatsapp\.net|g\.us|lid)$/.test(jid)) throw new UserInputError('Chat tidak valid.');
+  const library = state.important?.stickers;
+  const item = library ? await library.read(String(sticker)) : null;
+  if (!item) throw new UserInputError('Stiker tidak ditemukan. Mungkin sudah tergeser stiker baru.');
+  const runtime = workerId === 'me' ? null : workerRuntimes.get(Number(workerId));
+  if (workerId !== 'me' && !runtime) throw new UserInputError('Worker tidak aktif.');
+  const inAccount = (fn) => (runtime ? workerScope.run(runtime.scope, fn) : runAsOwner(fn));
+  const sent = await inAccount(async () => {
+    if (!state.sock || !state.connected) throw new UserInputError('Akun ini sedang tidak terhubung ke WhatsApp.');
+    if (item.audio) {
+      // Sound stickers go out through the sound-sticker path, which does not quote.
+      const audioPath = makeTempPath('web-sticker-audio', '.ogg');
+      try {
+        await fs.writeFile(audioPath, item.audio);
+        return await sendStickerResult(jid, item.buffer, { isAnimated: item.animated, audio: { path: audioPath, seconds: item.audioSeconds || undefined } });
+      } finally {
+        await cleanupFiles([audioPath]);
+      }
+    }
+    const quotedEvent = quotedId ? await findStoredMessage(workerId, jid, String(quotedId)) : null;
+    const quoted = quotedEvent ? { key: keyFromEvent(quotedEvent, jid, ownUserJid()), message: protoFromEvent(quotedEvent) } : undefined;
+    return state.sock.sendMessage(jid, { sticker: item.buffer, isAnimated: item.animated || undefined }, quoted ? { quoted } : {});
+  });
+  await library.use(from ?? workerId, item.id).catch(() => {});
+  return { ok: true, sent: sent?.key?.id ? [sent.key.id] : [] };
 }
 
 async function findStoredMessage(workerId, jid, id) {
@@ -6194,7 +6276,7 @@ process.on('uncaughtException', (error) => {
     .finally(() => shutdown('uncaughtException', 1));
 });
 
-export { collectDashboardStatus, composeFromWeb, state, workerRuntimes, workerScope, createWorkerScope, onWorkerMessageUpsert, onWorkerReactions, onMessageUpsert, onMessagesReaction, onMessagesUpdate, handleSetup, handleFailure, storageTarget, archiveStatus, handleStatusBrowse, resolveErrorGroup, runConfiguredBackup, expireListeningSessions, rememberContacts };
+export { collectDashboardStatus, composeFromWeb, sendStickerFromWeb, state, workerRuntimes, workerScope, createWorkerScope, onWorkerMessageUpsert, onWorkerReactions, onMessageUpsert, onMessagesReaction, onMessagesUpdate, handleSetup, handleFailure, storageTarget, archiveStatus, handleStatusBrowse, resolveErrorGroup, runConfiguredBackup, expireListeningSessions, rememberContacts };
 
 if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) main().catch(async (error) => {
   await logger.error('Fatal startup error', { error: error.message });

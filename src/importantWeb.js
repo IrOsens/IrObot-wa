@@ -18,6 +18,9 @@ const STATIC_FILES = {
   '/status': ['status.html', 'text/html; charset=utf-8'],
   '/status.html': ['status.html', 'text/html; charset=utf-8'],
   '/status.js': ['status.js', 'text/javascript; charset=utf-8'],
+  '/saved': ['saved.html', 'text/html; charset=utf-8'],
+  '/saved.html': ['saved.html', 'text/html; charset=utf-8'],
+  '/saved.js': ['saved.js', 'text/javascript; charset=utf-8'],
   '/pwa.js': ['pwa.js', 'text/javascript; charset=utf-8'],
   '/sw.js': ['sw.js', 'text/javascript; charset=utf-8'],
   '/manifest.webmanifest': ['manifest.webmanifest', 'application/manifest+json; charset=utf-8'],
@@ -170,7 +173,7 @@ async function sendBinary(req, res, buffer, { fileName = '', download = false } 
 // The Web UI for workers with the "important" service. Listens only on the private VPN
 // addresses (Tailscale and NetBird), never on the LAN or public interfaces.
 export class ImportantWeb {
-  constructor({ auth, store, workers, ai = null, chat = null, config = null, control = null, saved = null, compose = null, status = null, port = 8790, host = '', logger = null, resolveHost = vpnHosts, exportSticker = null }) {
+  constructor({ auth, store, workers, ai = null, chat = null, config = null, control = null, saved = null, compose = null, status = null, stickers = null, port = 8790, host = '', logger = null, resolveHost = vpnHosts, exportSticker = null }) {
     this.exportSticker = exportSticker;
     this.auth = auth;
     this.store = store;
@@ -193,6 +196,13 @@ export class ImportantWeb {
     this.static = new Map();
     this.onStoreEvent = (payload) => this.broadcast('message', payload);
     this.onStorePurge = (payload) => this.broadcast('purge', payload);
+    this.stickers = stickers;
+    // Debounced: a burst of incoming stickers is one refresh in the open sticker panels.
+    stickers?.onChange?.(() => {
+      clearTimeout(this.stickerTimer);
+      this.stickerTimer = setTimeout(() => this.broadcastAll('stickers', {}), 500);
+      this.stickerTimer.unref?.();
+    });
   }
 
   get server() { return this.servers.values().next().value || null; }
@@ -291,6 +301,26 @@ export class ImportantWeb {
       if (!this.auth.check(client.token)) { client.end(); this.clients.delete(client); continue; }
       client.write(data);
     }
+  }
+
+  broadcastAll(type, payload) {
+    const data = `event: ${type}\ndata: ${JSON.stringify(payload)}\n\n`;
+    for (const client of this.clients) {
+      if (!this.auth.check(client.token)) { client.end(); this.clients.delete(client); continue; }
+      client.write(data);
+    }
+  }
+
+  // Sticker library tabs: one per Important account (main account first), named after the
+  // account's WhatsApp name, plus the shared favorites.
+  async stickerLibrary() {
+    const library = await this.stickers.list();
+    const accounts = (await this.workers.list()).filter((item) => this.workers.isImportant(item.id)).map((item) => ({
+      id: item.id,
+      name: item.pushName || item.name || (item.id === 'me' ? 'Saya' : `Worker ${item.id}`),
+      items: library.accounts[String(item.id)] || []
+    }));
+    return { limit: 50, accounts, favorites: library.favorites };
   }
 
   async handle(req, res) {
@@ -402,6 +432,44 @@ export class ImportantWeb {
       setTimeout(() => this.control.restart(), 300);
       return;
     }
+    if (pathname === '/api/stickers' && req.method === 'GET') {
+      if (!this.stickers) { json(res, 404, { error: 'Stiker tidak tersedia.' }); return; }
+      json(res, 200, await this.stickerLibrary());
+      return;
+    }
+    const stickerRoute = pathname.match(/^\/api\/stickers\/([a-f0-9]{32})(?:\/(favorite))?$/);
+    if (stickerRoute && this.stickers) {
+      const [, id, action] = stickerRoute;
+      if (!action && req.method === 'GET') {
+        const item = await this.stickers.read(id);
+        if (!item) { json(res, 404, { error: 'Stiker tidak ditemukan.' }); return; }
+        // Content-addressed: the same id is always the same picture.
+        send(res, 200, item.buffer, { 'Content-Type': 'image/webp', 'Cache-Control': 'private, max-age=31536000, immutable' });
+        return;
+      }
+      if (action === 'favorite' && req.method === 'PUT') {
+        const body = await readJson(req);
+        try {
+          json(res, 200, { ok: true, favorite: await this.stickers.favorite(id, Boolean(body.favorite)) });
+        } catch (error) {
+          json(res, 404, { error: error.message });
+        }
+        return;
+      }
+      json(res, 405, { error: 'Method tidak didukung' });
+      return;
+    }
+    const savedEntry = pathname.match(/^\/api\/saved\/(\d+)\/entries\/(\d+)$/);
+    if (savedEntry && req.method === 'GET' && this.saved?.entryFile) {
+      const file = await this.saved.entryFile(savedEntry[1], savedEntry[2]);
+      if (!file) { json(res, 404, { error: 'Media tidak ditemukan.' }); return; }
+      const safe = file.fileName.replace(/[^\w.-]+/g, '_');
+      send(res, 200, file.buffer, {
+        'Content-Type': file.mimetype,
+        'Content-Disposition': `${url.searchParams.get('download') ? 'attachment' : 'inline'}; filename="${safe}"`
+      });
+      return;
+    }
     if (pathname === '/api/saved' && req.method === 'GET') {
       if (!this.saved) { json(res, 404, { error: 'Media tersimpan tidak tersedia.' }); return; }
       json(res, 200, { items: await this.saved.list() });
@@ -414,6 +482,12 @@ export class ImportantWeb {
         if (savedAction[2] === 'send' && req.method === 'POST') {
           const title = await this.saved.send(id);
           json(res, 200, { ok: true, title });
+          return;
+        }
+        if (!savedAction[2] && req.method === 'GET' && this.saved.detail) {
+          const detail = await this.saved.detail(id);
+          if (!detail) { json(res, 404, { error: 'Save tidak ditemukan.' }); return; }
+          json(res, 200, detail);
           return;
         }
         if (!savedAction[2] && req.method === 'DELETE') {
@@ -562,6 +636,23 @@ export class ImportantWeb {
     }
     // Composer: send from this account. JSON { text, quotedId } or a raw file upload with
     // X-File-Name / X-Caption / X-Quoted-Id headers.
+    const stickerSend = rest.match(/^chats\/([^/]+)\/send-sticker$/);
+    if (stickerSend && req.method === 'POST') {
+      if (!this.compose?.sendSticker) { json(res, 501, { error: 'Kirim stiker tidak tersedia' }); return; }
+      const body = await readJson(req);
+      const from = body.from === 'me' || body.from === 'favorites' ? body.from : (Number.isInteger(Number(body.from)) && body.from !== null && body.from !== '' ? Number(body.from) : null);
+      try {
+        json(res, 200, await this.compose.sendSticker(workerId, decodeURIComponent(stickerSend[1]), {
+          sticker: String(body.sticker || ''),
+          from: from === 'favorites' ? null : from,
+          quotedId: body.quotedId ? String(body.quotedId) : null
+        }));
+      } catch (error) {
+        this.log('warn', 'Web sticker send failed', { workerId, error: error.message });
+        json(res, 400, { error: error.message || 'Gagal mengirim stiker.' });
+      }
+      return;
+    }
     const compose = rest.match(/^chats\/([^/]+)\/(send|send-media)$/);
     if (compose && req.method === 'POST') {
       if (!this.compose) { json(res, 501, { error: 'Composer tidak tersedia' }); return; }

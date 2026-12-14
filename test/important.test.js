@@ -628,3 +628,98 @@ test('Web UI is installable: manifest, icons and service worker are served witho
     await web.stop();
   }
 });
+
+test('recorder hands received stickers (not own ones, not paused chats) to the sticker library', async () => {
+  const { store } = await makeStore();
+  const got = [];
+  const recorder = new ImportantRecorder({
+    store,
+    fetchImpl: async () => ({ ok: false }),
+    downloadMedia: async () => ({ buffer: Buffer.from('webp'), mimetype: 'image/webp', audio: { buffer: Buffer.from('ogg'), mimetype: 'audio/ogg' } }),
+    onSticker: (item) => { got.push(item); }
+  });
+  const chat = '628@s.whatsapp.net';
+  const sticker = (id, fromMe) => ({ key: { remoteJid: chat, id, fromMe }, messageTimestamp: 1_700_000_000, pushName: 'Ani', message: { stickerMessage: { mimetype: 'image/webp', isAnimated: true, soundAudio: { seconds: 4 } } } });
+  await recorder.record(6, null, { type: 'notify', messages: [sticker('IN1', false)] });
+  await recorder.record(6, null, { type: 'append', messages: [sticker('OUT1', true)] });
+  await recorder.record(6, null, { type: 'notify', messages: [{ key: { remoteJid: chat, id: 'IMG', fromMe: false }, messageTimestamp: 1_700_000_001, message: { imageMessage: { mimetype: 'image/jpeg' } } }] });
+  await store.setLogging(6, '629@s.whatsapp.net', false);
+  await recorder.record(6, null, { type: 'notify', messages: [{ ...sticker('IN2', false), key: { remoteJid: '629@s.whatsapp.net', id: 'IN2', fromMe: false } }] });
+  assert.equal(got.length, 1);
+  assert.equal(got[0].workerId, 6);
+  assert.equal(got[0].buffer.toString(), 'webp');
+  assert.equal(got[0].audio.toString(), 'ogg');
+  assert.equal(got[0].audioSeconds, 4);
+  assert.equal(got[0].animated, true);
+  assert.equal(got[0].from, 'Ani');
+});
+
+test('Web UI sticker library and saved previews: list, picture, favorite, send, entries', async () => {
+  const { store } = await makeStore();
+  const dir = await tempDir();
+  const auth = await new ImportantAuth(path.join(dir, 'auth.json')).load();
+  const key = await auth.createKey();
+  const id = 'a'.repeat(32);
+  const calls = [];
+  let favorite = false;
+  let changed = null;
+  const web = new ImportantWeb({
+    auth, store, port: 0, host: '127.0.0.1',
+    workers: {
+      isImportant: (wid) => wid === 'me' || Number(wid) === 7,
+      list: async () => [{ id: 'me', name: 'Saya (akun utama)', pushName: 'ryo' }, { id: 7, name: 'Toko' }, { id: 8, name: 'Bukan important' }],
+      avatar: async () => null, retention: () => false, setRetention: async () => {}
+    },
+    stickers: {
+      list: async () => ({ accounts: { me: [{ id, favorite }], 7: [] }, favorites: favorite ? [{ id, favorite }] : [] }),
+      read: async (sid) => (sid === id ? { id, buffer: Buffer.from('RIFFwebp') } : null),
+      favorite: async (sid, on) => { favorite = on; return on; },
+      onChange: (listener) => { changed = listener; }
+    },
+    compose: { send: async () => ({ ok: true }), sendSticker: async (workerId, jid, payload) => { calls.push({ workerId, jid, payload }); return { ok: true, sent: ['S1'] }; } },
+    saved: {
+      list: async () => [],
+      detail: async (sid) => (sid === '3' ? { id: 3, title: 'meme', entries: [{ index: 0, kind: 'media', messageType: 'imageMessage' }] } : null),
+      entryFile: async (sid, index) => (sid === '3' && index === '0' ? { buffer: Buffer.from('jpg'), mimetype: 'image/jpeg', fileName: 'a b.jpg' } : null)
+    }
+  });
+  await web.start();
+  const { port } = web.server.address();
+  const base = `http://127.0.0.1:${port}`;
+  try {
+    assert.equal((await fetch(`${base}/api/stickers`)).status, 401);
+    const headers = { 'X-Requested-With': 'iw', 'Content-Type': 'application/json' };
+    const login = await fetch(`${base}/api/login`, { method: 'POST', headers, body: JSON.stringify({ key }) });
+    const withCookie = { ...headers, cookie: login.headers.get('set-cookie').split(';')[0] };
+
+    const library = await (await fetch(`${base}/api/stickers`, { headers: withCookie })).json();
+    assert.deepEqual(library.accounts.map((item) => [item.id, item.name, item.items.length]), [['me', 'ryo', 1], [7, 'Toko', 0]], 'one tab per Important account, named after it');
+    assert.equal(library.limit, 50);
+
+    const picture = await fetch(`${base}/api/stickers/${id}`, { headers: withCookie });
+    assert.equal(picture.headers.get('content-type'), 'image/webp');
+    assert.match(picture.headers.get('cache-control'), /immutable/);
+    assert.equal((await fetch(`${base}/api/stickers/${'b'.repeat(32)}`, { headers: withCookie })).status, 404);
+
+    const fav = await fetch(`${base}/api/stickers/${id}/favorite`, { method: 'PUT', headers: withCookie, body: JSON.stringify({ favorite: true }) });
+    assert.equal((await fav.json()).favorite, true);
+    assert.equal(typeof changed, 'function', 'library changes are subscribed for live refresh');
+
+    const chat = encodeURIComponent('628@s.whatsapp.net');
+    const sent = await fetch(`${base}/api/w/7/chats/${chat}/send-sticker`, { method: 'POST', headers: withCookie, body: JSON.stringify({ sticker: id, from: 'me', quotedId: 'Q1' }) });
+    assert.equal(sent.status, 200);
+    assert.deepEqual(calls.at(-1), { workerId: 7, jid: '628@s.whatsapp.net', payload: { sticker: id, from: 'me', quotedId: 'Q1' } });
+    await fetch(`${base}/api/w/me/chats/${chat}/send-sticker`, { method: 'POST', headers: withCookie, body: JSON.stringify({ sticker: id, from: 'favorites' }) });
+    assert.equal(calls.at(-1).payload.from, null, 'from favorites: bump wherever it is');
+
+    const detail = await (await fetch(`${base}/api/saved/3`, { headers: withCookie })).json();
+    assert.equal(detail.entries[0].messageType, 'imageMessage');
+    const file = await fetch(`${base}/api/saved/3/entries/0`, { headers: withCookie });
+    assert.equal(file.headers.get('content-type'), 'image/jpeg');
+    assert.equal(await file.text(), 'jpg');
+    assert.equal((await fetch(`${base}/api/saved/3/entries/5`, { headers: withCookie })).status, 404);
+    assert.equal((await fetch(`${base}/saved`)).status, 200);
+  } finally {
+    await web.stop();
+  }
+});
