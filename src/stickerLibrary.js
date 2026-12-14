@@ -23,11 +23,16 @@ export function isStickerId(value) {
 const accountKey = (account) => String(account);
 
 export class StickerLibrary extends EventEmitter {
-  constructor(root, vault, { limit = STICKER_LIBRARY_LIMIT } = {}) {
+  // retag(buffer) rewrites a sticker's author/title (EXIF) to the bot's current settings and
+  // tagStamp() names those settings. Stickers are retagged once when stored, so sending from the
+  // Web UI needs no work; one stored under older settings is retagged when it is next sent.
+  constructor(root, vault, { limit = STICKER_LIBRARY_LIMIT, retag = null, tagStamp = () => '' } = {}) {
     super();
     this.root = root;
     this.vault = vault;
     this.limit = limit;
+    this.retag = retag;
+    this.tagStamp = tagStamp;
     this.data = null;
     this.chain = Promise.resolve();
   }
@@ -39,10 +44,10 @@ export class StickerLibrary extends EventEmitter {
     if (this.data) return this.data;
     try {
       const saved = this.vault.decryptJson(await fs.readFile(this.indexFile));
-      this.data = { accounts: saved.accounts || {}, favorites: saved.favorites || [] };
+      this.data = { accounts: saved.accounts || {}, favorites: saved.favorites || [], tags: saved.tags || {} };
     } catch (error) {
       if (error.code !== 'ENOENT') this.emit('warn', { error: error.message });
-      this.data = { accounts: {}, favorites: [] };
+      this.data = { accounts: {}, favorites: [], tags: {} };
     }
     return this.data;
   }
@@ -66,6 +71,7 @@ export class StickerLibrary extends EventEmitter {
   async removeFilesIfUnused(data, ids) {
     for (const id of ids) {
       if (this.referenced(data, id)) continue;
+      if (data.tags) delete data.tags[id];
       await fs.rm(this.file(id), { force: true });
       await fs.rm(this.file(id, true), { force: true });
     }
@@ -77,7 +83,11 @@ export class StickerLibrary extends EventEmitter {
     const id = stickerId(buffer);
     return this.serial(async (data) => {
       await fs.mkdir(path.join(this.root, 'files'), { recursive: true });
-      if (!await fs.access(this.file(id)).then(() => true, () => false)) await atomicWrite(this.file(id), this.vault.encrypt(buffer));
+      if (!await fs.access(this.file(id)).then(() => true, () => false)) {
+        const tagged = await this.applyTag(buffer);
+        await atomicWrite(this.file(id), this.vault.encrypt(tagged.buffer));
+        if (tagged.stamp !== null) data.tags[id] = tagged.stamp;
+      }
       if (audio?.length && !await fs.access(this.file(id, true)).then(() => true, () => false)) await atomicWrite(this.file(id, true), this.vault.encrypt(audio));
       const key = accountKey(account);
       const list = data.accounts[key] || [];
@@ -182,6 +192,49 @@ export class StickerLibrary extends EventEmitter {
     return data.favorites.find((item) => item.id === id)
       || Object.values(data.accounts).flat().find((item) => item.id === id)
       || null;
+  }
+
+  // { buffer, stamp }: stamp is null when the sticker could not be retagged (kept as received).
+  async applyTag(buffer) {
+    if (!this.retag) return { buffer, stamp: null };
+    try {
+      const out = await this.retag(buffer);
+      return out?.length ? { buffer: Buffer.from(out), stamp: this.tagStamp() } : { buffer, stamp: null };
+    } catch (error) {
+      this.emit('warn', { error: `retag: ${error.message}` });
+      return { buffer, stamp: null };
+    }
+  }
+
+  // The stored file, retagged first if it was stored under other settings (then saved that way).
+  retagIfStale(id) {
+    if (!this.retag || !isStickerId(id)) return Promise.resolve(false);
+    return this.serial(async (data) => {
+      if (data.tags[id] === this.tagStamp()) return false;
+      let raw;
+      try { raw = this.vault.decrypt(await fs.readFile(this.file(id))); } catch { return false; }
+      const tagged = await this.applyTag(raw);
+      if (tagged.stamp === null) return false;
+      await atomicWrite(this.file(id), this.vault.encrypt(tagged.buffer));
+      data.tags[id] = tagged.stamp;
+      await this.save(data);
+      return true;
+    });
+  }
+
+  // Background pass after startup: retag every stored sticker not yet on the current settings.
+  async retagAll() {
+    const data = await this.load();
+    const ids = new Set([...data.favorites, ...Object.values(data.accounts).flat()].map((item) => item.id));
+    let changed = 0;
+    for (const id of ids) if (await this.retagIfStale(id)) changed += 1;
+    return changed;
+  }
+
+  // For sending: like read(), but retagged to the current settings first.
+  async readForSend(id) {
+    await this.retagIfStale(id);
+    return this.read(id);
   }
 
   async read(id) {

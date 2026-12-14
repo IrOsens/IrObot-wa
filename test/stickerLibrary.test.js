@@ -80,3 +80,40 @@ test('sticker files and the index are encrypted on disk; sound stickers keep the
   assert.deepEqual(ids((await again.list()).accounts.me), [id]);
   assert.equal(await library.read('../../etc/passwd'), null);
 });
+
+test('stickers are stored with the bot author/title and retagged when the settings change', async () => {
+  const { default: sharp } = await import('sharp');
+  const { applyStickerMetadata } = await import('../src/sticker.js');
+  const webp = (await import('node-webpmux')).default;
+  const exifOf = async (buffer) => {
+    const image = new webp.Image();
+    await image.load(buffer);
+    return JSON.parse(image.exif.subarray(22).toString('utf8'));
+  };
+  let settings = ['IrO', ':3'];
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'stickers-tag-'));
+  const vault = await new ImportantVault(path.join(dir, 'secret.json')).load();
+  const library = new StickerLibrary(path.join(dir, 'stickers'), vault, {
+    retag: (buffer) => applyStickerMetadata(buffer, { author: settings[0], title: settings[1] }),
+    tagStamp: () => JSON.stringify(settings)
+  });
+  const original = await applyStickerMetadata(
+    await sharp({ create: { width: 32, height: 32, channels: 4, background: '#f00' } }).webp().toBuffer(),
+    { author: 'Orang Lain', title: 'Pack Asing' }
+  );
+  const frames = await sharp({ create: { width: 32, height: 64, channels: 4, background: '#0f0' } }).webp().toBuffer();
+  const animated = await sharp(frames, { animated: false }).webp().toBuffer();
+  await library.add('me', original);
+  await library.add('me', animated, { animated: true });
+  const id = stickerId(original);
+  const stored = await library.read(id);
+  assert.deepEqual([(await exifOf(stored.buffer))['sticker-pack-publisher'], (await exifOf(stored.buffer))['sticker-pack-name']], ['IrO', ':3']);
+  assert.equal(await library.retagAll(), 0, 'already on the current settings');
+
+  settings = ['Baru', 'Judul'];
+  const sent = await library.readForSend(id);
+  const exif = await exifOf(sent.buffer);
+  assert.deepEqual([exif['sticker-pack-publisher'], exif['sticker-pack-name']], ['Baru', 'Judul']);
+  assert.equal(await library.retagAll(), 1, 'the other sticker is retagged in the background pass');
+  await fs.rm(dir, { recursive: true, force: true });
+});

@@ -33,6 +33,7 @@ import {
   BOT_NAME,
   COMMAND_PREFIX,
   DEFAULT_STICKER_AUTHOR,
+  DEFAULT_STICKER_TITLE,
   IMPORTANT_HOST,
   IMPORTANT_PORT,
   WEBHOOK_PORT,
@@ -74,7 +75,7 @@ import {
   registerPreloadedMedia,
   saveBufferToTemp
 } from './media.js';
-import { animatedStickerSeconds, crushStickerBuffer, detectBlackBars, isAnimatedMedia, makeSmemeSticker, makeSticker, parseSmemeArgs, parseStickerCommand, parseQualityValue, reverseSticker, stickerToAudioVideo, stickerToDownload } from './sticker.js';
+import { animatedStickerSeconds, applyStickerMetadata, crushStickerBuffer, detectBlackBars, isAnimatedMedia, makeSmemeSticker, makeSticker, parseSmemeArgs, parseStickerCommand, parseQualityValue, reverseSticker, stickerToAudioVideo, stickerToDownload } from './sticker.js';
 import { stickerEffectSettings, probeStickerStream, STICKER_DURATION_SECONDS } from './stickerEffects.js';
 import { searchSfx, fetchSfxBuffer, mp3ToOpus, nextSfxIndex } from './sfx.js';
 import {
@@ -5456,7 +5457,14 @@ async function setupImportant() {
   const store = new ImportantStore(root, vault);
   store.on('warn', (meta) => logger.warn('Important store warning', meta).catch(() => {}));
   const auth = await new ImportantAuth(path.join(ROOT_DIR, 'data', 'important-auth.json')).load();
-  const stickers = new StickerLibrary(path.join(root, 'stickers'), vault);
+  // Library stickers carry the bot's own author/title (config sticker.defaultAuthor/defaultTitle).
+  const stickers = new StickerLibrary(path.join(root, 'stickers'), vault, {
+    retag: (buffer) => applyStickerMetadata(buffer, { author: DEFAULT_STICKER_AUTHOR, title: DEFAULT_STICKER_TITLE }),
+    tagStamp: () => JSON.stringify([DEFAULT_STICKER_AUTHOR, DEFAULT_STICKER_TITLE])
+  });
+  stickers.retagAll()
+    .then((count) => { if (count) logger.info('Sticker library retagged', { count }).catch(() => {}); })
+    .catch((error) => logger.warn('Sticker library retag failed', { error: error.message }).catch(() => {}));
   stickers.on('warn', (meta) => logger.warn('Sticker library warning', meta).catch(() => {}));
   // "Hapus semua data" for an account in the Web UI also clears its received stickers (favorites stay).
   store.on('purge', ({ workerId, all }) => { if (all) stickers.clearAccount(workerId).catch(() => {}); });
@@ -5963,7 +5971,7 @@ async function sendStickerFromWeb(workerId, chatJid, { sticker = '', from = null
   const jid = String(chatJid || '');
   if (!/@(s\.whatsapp\.net|g\.us|lid)$/.test(jid)) throw new UserInputError('Chat tidak valid.');
   const library = state.important?.stickers;
-  const item = library ? await library.read(String(sticker)) : null;
+  const item = library ? await library.readForSend(String(sticker)) : null;
   if (!item) throw new UserInputError('Stiker tidak ditemukan. Mungkin sudah tergeser stiker baru.');
   const runtime = workerId === 'me' ? null : workerRuntimes.get(Number(workerId));
   if (workerId !== 'me' && !runtime) throw new UserInputError('Worker tidak aktif.');
