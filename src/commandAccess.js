@@ -1,6 +1,5 @@
 import { UserInputError } from './errors.js';
 import fs from 'node:fs/promises';
-import path from 'node:path';
 import { COMMAND_ACCESS_FILE } from './config.js';
 import { displayPhoneFromJid, normalizePhoneToJid, sameJid, tryNormalizeJid } from './phone.js';
 import { atomicJson, quarantineCorrupt } from './storage.js';

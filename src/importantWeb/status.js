@@ -41,7 +41,7 @@ function duration(seconds) {
   return [d && `${d}h`, h && `${h}j`, `${m}m`].filter(Boolean).join(' ');
 }
 
-function when(ts) {
+function fmtWhen(ts) {
   return ts ? fmtTime.format(new Date(ts)) : 'belum ada';
 }
 
@@ -106,8 +106,8 @@ function render(data) {
 
   const auth = data.backups.auth;
   kv('backups', [
-    ['Data terakhir', data.backups.data ? `${when(data.backups.data.at)} (${data.backups.data.files.length} file)` : 'belum sejak bot nyala'],
-    ['Auth terakhir', auth?.last ? `${when(auth.last.at)} · ${bytes(auth.last.size)}` : 'belum ada', auth?.last ? '' : 'warn'],
+    ['Data terakhir', data.backups.data ? `${fmtWhen(data.backups.data.at)} (${data.backups.data.files.length} file)` : 'belum sejak bot nyala'],
+    ['Auth terakhir', auth?.last ? `${fmtWhen(auth.last.at)} · ${bytes(auth.last.size)}` : 'belum ada', auth?.last ? '' : 'warn'],
     ['Salinan auth', auth ? `${auth.count} di ${auth.dir || '(folder belum diset)'}` : '-']
   ]);
 
@@ -155,7 +155,7 @@ function render(data) {
     const li = document.createElement('li');
     li.className = item.level;
     const head = document.createElement('div');
-    head.textContent = `${when(item.time)} · ${item.level.toUpperCase()} · ${item.message}`;
+    head.textContent = `${fmtWhen(item.time)} · ${item.level.toUpperCase()} · ${item.message}`;
     li.append(head);
     if (item.detail) {
       const detail = document.createElement('small');

@@ -1,6 +1,5 @@
 import { UserInputError } from './errors.js';
 import fs from 'node:fs/promises';
-import path from 'node:path';
 import { jidNormalizedUser } from 'baileys';
 import { CHANGED_MESSAGES_FILE } from './config.js';
 import { renumberCollection, titleKey } from './namedStore.js';

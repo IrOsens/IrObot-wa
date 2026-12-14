@@ -258,7 +258,7 @@ async function refine({ base, previous, frame, sourceMeta, occupied, angleDeltas
 }
 
 function scan(base, template, area, step, occupied, sourceMeta, maximum) {
-  const { bounds, samples } = template;
+  const { bounds } = template;
   const xStart = Math.max(0, Math.ceil(area ? area.centerX - area.radius : 0));
   const yStart = Math.max(0, Math.ceil(area ? area.centerY - area.radius : 0));
   const xEnd = Math.min(base.width - bounds.width, Math.floor(area ? area.centerX + area.radius : base.width - bounds.width));

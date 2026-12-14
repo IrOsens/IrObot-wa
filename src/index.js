@@ -128,7 +128,7 @@ import { CommandAccessStore, PUBLIC_COMMANDS, parseAllowArgs } from './commandAc
 import { BotStateStore } from './botState.js';
 import { ReactionActionStore, reactionIntent } from './reactionActions.js';
 import { RuntimeConfigStore, configKeyList, formatConfigValue } from './runtimeConfig.js';
-import { AI_DM_QUOTE_CHANCE, isDirectChatJid, randRange, isBotMentioned, groupShouldReply } from './aiReply.js';
+import { AI_DM_QUOTE_CHANCE, isDirectChatJid, isBotMentioned, groupShouldReply } from './aiReply.js';
 import {
   ChangedMessageStore,
   messageIndexKey,
@@ -1973,25 +1973,6 @@ async function maybeForwardRepliedViewOnce(message, text) {
   }
 }
 
-async function sendLatestViewOnce(destinationJid, targetQuery) {
-  const targetJid = state.chatDirectory.findByName(targetQuery);
-  if (!targetJid) throw new UserInputError(`Target "${targetQuery}" tidak ditemukan di cache chat/kontak bot.`);
-  const source = state.viewOnceCache.latest(targetJid);
-  if (!source && state.viewOnceCache.latestPlaceholder(targetJid)) {
-    throw new UserInputError(`View-once terbaru dari "${targetQuery}" tidak dikirim WhatsApp ke perangkat tertaut (bot), jadi medianya tidak ada. Coba reply view-once itu dari HP.`);
-  }
-  if (!source) throw new UserInputError(`Belum ada view-once terbaru dari "${targetQuery}" selama bot aktif.`);
-
-  let media = null;
-  try {
-    media = await downloadMessageMedia(state.sock, source, 'view-once');
-    if (!media) throw new Error('View-once ditemukan, tapi medianya tidak bisa dibaca.');
-    await sendDownloadedMedia(destinationJid, media);
-  } finally {
-    await cleanupFiles([media?.path]);
-  }
-}
-
 async function sendDownloadedMedia(jid, media, options = {}) {
   const buffer = await fs.readFile(media.path);
   const caption = options.caption || media.node?.caption || undefined;
@@ -2422,15 +2403,6 @@ async function resolveErrorGroup() {
   const candidates = [...state.groups.values()].filter((group) => normalizeLookupText(group.subject) === 'errormsg' && normalizeLookupText(state.groups.get(group.linkedParent)?.subject) === 'dev');
   if (candidates.length === 1) await state.runtimeConfig.setDestination('dest.errors', { jid: candidates[0].id, savedName: candidates[0].subject, updatedBy: 'community-dev' });
   else await notifyMissingSetup('errors');
-}
-
-function safeDestinationJid(name) {
-  try {
-    return destinationJid(name);
-  } catch (error) {
-    logger.warn('Destination unavailable', { name, error: error.message });
-    return null;
-  }
 }
 
 function isDestinationChat(jid) {
@@ -3001,10 +2973,6 @@ function formatPdfProgressMessage(session) {
   return lines.join('\n');
 }
 
-async function handleEndPdf(message, actorJid = messageActorJid(message)) {
-  return handleEndPdfByJid(message.key.remoteJid, actorJid);
-}
-
 async function handleEndPdfByJid(jid, actorJid) {
   const session = state.pdfSessions.end(jid, actorJid);
   if (!session) {
@@ -3048,7 +3016,7 @@ async function handleSave(message, command, actorJid) {
       await sendText(jid, botText(`Isi terakhir save #${item.id} "${item.title}" (${previewCount} item):`));
       await sendRecentSaved(botSender(), jid, item);
     }
-    const session = state.saveRecorder.startUpdate(jid, item, title, actorJid);
+    state.saveRecorder.startUpdate(jid, item, title, actorJid);
     const sent = await sendText(jid, botText(`Mulai tambah isi save #${item.id} "${item.title}"${title !== item.title ? ` menjadi "${title}"` : ''}. Kirim konten tambahan lalu ,end untuk simpan atau ,cancel untuk batal. Isi lama tetap ada dan ID tidak berubah.`));
     registerSessionPrompt(sent.key, jid, actorJid);
     return;
@@ -3222,10 +3190,6 @@ async function sendWolList(jid, actorJid) {
   });
 }
 
-async function finishSave(message, actorJid = messageActorJid(message)) {
-  return finishSaveByJid(message.key.remoteJid, actorJid);
-}
-
 async function finishSaveByJid(jid, actorJid) {
   const item = await state.saveRecorder.finish(jid, actorJid);
   if (!item) return false;
@@ -3233,10 +3197,6 @@ async function finishSaveByJid(jid, actorJid) {
   const action = item.appendedCount ? `ditambah ${item.appendedCount} item` : 'tersimpan';
   await sendText(jid, botText(`Save #${item.id} "${item.title}" ${action} (${item.entries.length} item total).`));
   return true;
-}
-
-async function finishAnticall(message, actorJid = messageActorJid(message)) {
-  return finishAnticallByJid(message.key.remoteJid, actorJid);
 }
 
 async function finishAnticallByJid(jid, actorJid) {
@@ -3247,22 +3207,6 @@ async function finishAnticallByJid(jid, actorJid) {
     `Pesan anticall tersimpan (${snapshot.entryCount} item). Status: ${snapshot.enabled ? 'aktif' : 'nonaktif'}.`
   );
   return true;
-}
-
-async function cancelSave(message, actorJid = messageActorJid(message)) {
-  const cancelled = await state.saveRecorder.cancel(message.key.remoteJid, actorJid);
-  if (cancelled) await sendText(message.key.remoteJid, botText('Rekaman save dibatalkan.'));
-  return cancelled;
-}
-
-async function cancelAnticall(message, actorJid = messageActorJid(message)) {
-  const cancelled = await state.anticall.cancel(message.key.remoteJid, actorJid);
-  if (cancelled) await sendText(message.key.remoteJid, botText('Rekaman anticall dibatalkan.'));
-  return cancelled;
-}
-
-async function cancelActiveSession(message, actorJid = messageActorJid(message)) {
-  return cancelActiveSessionByJid(message.key.remoteJid, actorJid);
 }
 
 async function cancelActiveSessionByJid(jid, actorJid) {
@@ -3409,10 +3353,6 @@ async function finishQrByJid(jid, actorJid) {
   } finally {
     await state.qrSessions.cleanup(session);
   }
-}
-
-async function finishRestore(message, actorJid = messageActorJid(message)) {
-  return finishRestoreByJid(message.key.remoteJid, actorJid);
 }
 
 async function finishRestoreByJid(jid, actorJid) {

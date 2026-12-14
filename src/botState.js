@@ -1,5 +1,4 @@
 import fs from 'node:fs/promises';
-import path from 'node:path';
 import { BOT_STATE_FILE } from './config.js';
 import { atomicJson, quarantineCorrupt } from './storage.js';
 

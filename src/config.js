@@ -309,17 +309,6 @@ async function ensureJsonFile(target, value) {
   }
 }
 
-async function ensureTextFile(target, value) {
-  try {
-    await fs.access(target);
-    return false;
-  } catch {
-    await fs.mkdir(path.dirname(target), { recursive: true });
-    await fs.writeFile(target, value);
-    return true;
-  }
-}
-
 async function ensureEnvFile(target) {
   try {
     const original = await fs.readFile(target, 'utf8');

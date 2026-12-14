@@ -6,7 +6,6 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { TASKS_FILE, TASK_MEDIA_DIR, TASK_TARGET_NAMES } from './config.js';
 import { cleanupFiles, downloadQuotedOrOwnMedia } from './media.js';
-import { renumberCollection } from './namedStore.js';
 import {
   cleanupRecordedTempEntries,
   persistRecordedEntries,

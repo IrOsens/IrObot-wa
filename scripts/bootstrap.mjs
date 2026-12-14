@@ -100,13 +100,6 @@ async function ensureJsonFile(target, value) {
   return true;
 }
 
-async function ensureTextFile(target, value) {
-  if (await pathExists(target)) return false;
-  await fs.mkdir(path.dirname(target), { recursive: true });
-  await fs.writeFile(target, value);
-  return true;
-}
-
 async function ensureEnvFile(target) {
   try {
     const original = await fs.readFile(target, 'utf8');

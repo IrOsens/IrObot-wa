@@ -35,7 +35,7 @@ import { AnticallStore, formatAnticallStatus } from '../src/anticall.js';
 import { RuntimeConfigStore } from '../src/runtimeConfig.js';
 import { ChangedMessageStore, messageIndexKey } from '../src/changedMessages.js';
 import { StatusSaveStore } from '../src/statusSave.js';
-import { formatServices, listOpenServices, parseSsOutput } from '../src/services.js';
+import { listOpenServices, parseSsOutput } from '../src/services.js';
 import { deleteSaved, SaveRecorder, parseSaveUpdate, sendRecentSaved } from '../src/saved.js';
 import {
   QrSessions,

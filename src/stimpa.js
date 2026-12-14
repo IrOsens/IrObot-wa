@@ -1,6 +1,3 @@
-import fs from 'node:fs/promises';
-import path from 'node:path';
-import os from 'node:os';
 import sharp from 'sharp';
 import webp from 'node-webpmux';
 import { UserInputError } from './errors.js';

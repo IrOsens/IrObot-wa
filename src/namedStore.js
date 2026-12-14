@@ -1,6 +1,5 @@
 import { UserInputError } from './errors.js';
 import fs from 'node:fs/promises';
-import path from 'node:path';
 import { atomicJson, quarantineCorrupt } from './storage.js';
 
 export function emptyCollection() {

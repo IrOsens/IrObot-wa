@@ -100,13 +100,6 @@ npm run service:restart
 npm run service:disable
 ```
 
-Alias cepat dari folder project:
-
-```bash
-npm run bot:on
-npm run bot:off
-```
-
 System service manual:
 
 ```bash

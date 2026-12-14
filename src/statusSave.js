@@ -1,6 +1,5 @@
 import { UserInputError } from './errors.js';
 import fs from 'node:fs/promises';
-import path from 'node:path';
 import { STATUS_SAVE_FILE } from './config.js';
 import { renumberCollection } from './namedStore.js';
 import { displayPhoneFromJid, normalizePhoneToJid, sameJid, tryNormalizeJid } from './phone.js';
