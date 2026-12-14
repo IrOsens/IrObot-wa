@@ -126,8 +126,10 @@ System service berjalan sebagai **user pemilik folder project** (bukan root), su
 
 ```bash
 sudo chown -R $USER:$USER /home/iro/projects/IrObot-wa /home/iro/hdd35/services/Irobot-wa /home/iro/hdd25/services/Irobot-wa
-sudo npm run service:install
+sudo "$(command -v node)" scripts/install-systemd.mjs install
 ```
+
+(`sudo npm …` bisa memakai npm/Node sistem yang berbeda versi; memanggil `node` milik user lebih aman.)
 
 Pakai `npm run service:install -- --as-root` kalau memang ingin tetap root. Saat SIGTERM/SIGINT bot menyimpan semua data yang masih di memori, menutup koneksi WhatsApp dan server web, lalu keluar.
 
