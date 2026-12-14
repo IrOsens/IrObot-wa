@@ -77,6 +77,7 @@ import {
 } from './media.js';
 import { animatedStickerSeconds, crushStickerBuffer, detectBlackBars, isAnimatedMedia, makeSmemeSticker, makeSticker, parseSmemeArgs, parseStickerCommand, parseQualityValue, reverseSticker, stickerBufferSeconds, stickerToAudioVideo, stickerToDownload } from './sticker.js';
 import { stickerEffectSettings, probeStickerStream, STICKER_DURATION_SECONDS } from './stickerEffects.js';
+import { searchSfx, fetchSfxBuffer, mp3ToOpus } from './sfx.js';
 import {
   SoundStickerAudioCache, audioFromMedia, downloadStickerAudio, isAudioSourceMedia, prepareStickerAudio, sendSoundSticker, stickerAudioOf, trimStickerAudio
 } from './soundSticker.js';
@@ -569,7 +570,8 @@ const HELP_SECTIONS = [
     title: 'Media',
     items: [
       { name: 'stext', text: ',stext Stiker teks' },
-      { name: 's', text: ',s        Buat stiker (,s -a = stiker video beraudio)' },
+      { name: 's', text: ',s        Buat stiker (,s -a = stiker video beraudio, ,s -sb <kata> = pakai SFX)' },
+      { name: 'sb', text: ',sb       Kirim SFX (opus) dari myinstants (cari kata kunci)' },
       { name: 'smeme', text: ',smeme    Buat stiker meme dari gambar' },
       { name: 'resend', text: ',resend   Kirim ulang media/view-once' },
       { name: 'qr', text: ',qr       Buat QR dari pesan' },
@@ -673,14 +675,23 @@ const HELP_DETAILS = {
   stext: ['Format: ,stext [-align justify|left|right|center] [-q 1-99] <teks>', 'Default rata kiri dengan jarak huruf normal; alias: kiri, kanan, tengah, kiri-kanan.', 'Stiker 512×512, Arial hitam, panel putih membulat, low quality sedikit buram. Ukuran font otomatis menyesuaikan isi.', '-q 1-99 menurunkan bitrate stiker (99 bagus, 1 hancur).', 'Contoh: ,stext -align center Halo dunia'],
   help: ['Format: ,help <command>', 'Opsi memakai -nama nilai atau -nama untuk sakelar. Kutip nilai berspasi.', 'Contoh: ,help s, ,help dl.'],
   s: [
-    'Kirim/reply gambar, video, atau stiker dengan ,s [-title "judul"] [-author "nama"] [-q 1-99]. Stiker beraudio membawa audio sumbernya.',
+    'Kirim/reply gambar, video, atau stiker dengan ,s [-title "judul"] [-author "nama"] [-q 1-99] [-px 1-100] [-blur 1-100]. Stiker beraudio membawa audio sumbernya.',
+    '-q menurunkan bitrate, -px memperbesar kotak piksel, -blur mengaburkan. Semua relatif ke sumber: reply stiker lalu ulangi untuk makin rendah (mis. -px 1 berulang sampai 1 piksel).',
     'Pakai ,s -audio untuk suara video. Sambil reply media, ,s -audio <link audio> [-start 1:05] [-end 1:12] mengganti audionya.',
+    'Pakai ,s -sb <kata kunci> untuk memasang SFX teratas dari myinstants sebagai audio stiker (reply gambar/video/stiker).',
     'Pakai ,s <link> untuk media langsung atau sosmed. Postingan carousel Instagram mengirim satu stiker per item, hingga 10.',
     'Efek audio: -fx chipmunk, -fx deep, -fx earrape, atau -fx off. Level 2–5 membuat efek lebih kuat, misalnya -fx deep4. Contoh: ,s -audio -fx chipmunk -q 80.',
     '-speed 2 mempercepat animasi dan audionya, -slow 2 memperlambat. Faktor 1–4.',
     'Potong media dengan -start 1:05 dan/atau -end 1:12. Keduanya posisi pada sumber.',
     'Stiker beraudio otomatis berhenti pas di frame terakhir animasinya (audio disinkronkan).',
     'Link media arsip Important tersedia untuk owner di chat sendiri dan admin bot lewat DM.'
+  ],
+  sb: [
+    'Format: ,sb <kata kunci>',
+    'Mencari sound effect di myinstants.com dan mengirim hasil teratas (paling kiri atas) sebagai audio Opus yang bisa langsung diputar, dibalas ke pesanmu.',
+    'File tidak disimpan di server — hanya diteruskan sekali.',
+    'Pakai SFX sebagai audio stiker: ,s -sb <kata kunci> (reply gambar/video/stiker). Pada ,stimpa: tambahkan -sb <kata kunci>.',
+    'Contoh: ,sb tung tung sahur'
   ],
   smeme: ['Format: ,smeme -up <teks atas> -bottom <teks bawah>', 'Bisa salah satu saja: ,smeme -up <teks> atau ,smeme -bottom <teks> (format lama up/down tetap jalan).', 'Kualitas: tambah -q 1-99 (atau angka di akhir) untuk menurunkan bitrate gambar dan audio; 99 bagus, 1 hancur.', 'Audio stiker beraudio tetap ikut.'],
   resend: ['Format: ,resend', 'Legacy: ,rs', 'Reply media/view-once. Sticker statis dikirim sebagai PNG, sticker bergerak sebagai GIF.', 'Sticker beraudio dikirim sebagai video MP4 dengan audionya.'],
@@ -1215,8 +1226,10 @@ async function handleConfirm(jid, actorJid = jid) {
     await sendText(jid, botText('Tidak ada aksi yang menunggu konfirmasi, atau waktunya sudah habis.'));
     return;
   }
-  await sendText(jid, botText(`Menjalankan: ${action.title}`));
-  await action.execute();
+  // Keep one evolving message: the "Menjalankan: X" line is edited into the result by handlers
+  // that accept the key, so a confirmed action no longer leaves two messages in the chat.
+  const progress = await sendText(jid, botText(`Menjalankan: ${action.title}`));
+  await action.execute(progress?.key);
 }
 
 function registerSessionPrompt(messageKey, jid, actorJid) {
@@ -1455,7 +1468,7 @@ async function readArchivedStickerMedia(link) {
 
 async function handleSticker(message, command, context) {
   const jid = message.key.remoteJid;
-  const { url, range, audio, options } = parseStickerCommand(command.rawArgs, {
+  const { url, range, audio, sb, options } = parseStickerCommand(command.rawArgs, {
     defaultAuthor: DEFAULT_STICKER_AUTHOR, defaultTitle: null
   });
   const withAudio = audio || Boolean(options.effect);
@@ -1467,6 +1480,14 @@ async function handleSticker(message, command, context) {
   let media = null;
   try {
     media = await downloadQuotedOrOwnMedia(state.sock, message, 'sticker-source');
+    if (sb) {
+      if (!media) throw new UserInputError('Reply gambar/video/stiker lalu pakai -sb <kata kunci>.');
+      return await withStickerProgress(jid, `Cari SFX · ${sb}`, async () => {
+        const { url: sbUrl } = await searchSfx(sb);
+        return withStickerLinkAudio(sbUrl, { range, speed: options.speed }, (audioSource) =>
+          makeStickerFromSource(jid, media, options, { audioSource }));
+      });
+    }
     if (media && url && withAudio) {
       return await withStickerProgress(jid, 'Ambil audio dari link', async () => {
         if (archived) {
@@ -2537,6 +2558,23 @@ async function handleTopdf(message, command, actorJid) {
   registerSessionPrompt(sent.key, jid, actorJid);
 }
 
+// ,sb <keyword>: fetch the top myinstants SFX and reply with it as Ogg/Opus audio. The file only
+// lives in memory (a Buffer) and is never written to disk, so it costs no server storage.
+async function handleSfx(message, command) {
+  const jid = message.key.remoteJid;
+  const keyword = String(command.rawArgs || '').trim();
+  if (!keyword) throw new UserInputError(`Kasih kata kunci: ${cmd(`${COMMAND_PREFIX}sb <teks>`)}.`);
+  // No progress/confirmation message: the audio reply itself is the result, so a separate
+  // "sent" note would just clutter the chat. Only errors get a message.
+  const { url, title } = await searchSfx(keyword);
+  const mp3 = await fetchSfxBuffer(url);
+  // Send as Ogg/Opus (WhatsApp voice codec), converted in memory with no file on the server.
+  const { buffer, mimetype, ext } = await mp3ToOpus(mp3, state.tools?.ffmpeg);
+  await sendBotMessage(jid, {
+    audio: buffer, mimetype, ptt: false, fileName: `${(title || keyword).slice(0, 80)}.${ext}`
+  }, { quoted: message });
+}
+
 // ,dl [-mp3] <link>: TikTok / Instagram / YouTube / ... -> video or photos (or audio) in the chat.
 // The download folder is removed right after sending.
 async function handleSocialDownload(message, command) {
@@ -2613,17 +2651,18 @@ async function stageStimpaStickerAudio(media) {
 function parseStimpaOptions(text, { initial = false } = {}) {
   const values = ['fx', 'speed', 'slow'];
   const { flags, rest, positional } = readCommandFlags(text, {
-    values: [...values, 'start', 'end', ...(initial ? ['q'] : [])],
+    values: [...values, 'start', 'end', 'sb', ...(initial ? ['q'] : [])],
     legacyEquals: [...values, ...(initial ? ['q'] : [])]
   });
   const url = firstUrl(rest);
+  const sb = typeof flags.sb === 'string' ? flags.sb.trim() : undefined;
   const legacyStart = url && positional.some((token) => !token.quoted && token.value !== url && parseStartTime(token.value) > 0)
     ? startTimeFromArgs(positional.filter((token) => !token.quoted).map(({ value }) => value).join(' '), url)
     : undefined;
   const range = parseMediaRange(flags, legacyStart);
-  if (range && !url) throw new UserInputError('-start dan -end di ,stimpa memerlukan link audio.');
+  if (range && !url && !sb) throw new UserInputError('-start dan -end di ,stimpa memerlukan link audio atau -sb.');
   return {
-    settings: stickerEffectSettings(flags), rest, url, range,
+    settings: stickerEffectSettings(flags), rest, url, range, sb: sb || undefined,
     quality: flags.q === undefined ? 100 : parseQualityValue(flags.q)
   };
 }
@@ -2636,14 +2675,15 @@ function stageStimpaLinkAudio(url, range) {
 async function handleStimpa(message, command, actorJid) {
   const jid = message.key.remoteJid;
   assertNoActiveSession(jid);
-  const { quality, settings, url: audioUrl, range } = parseStimpaOptions(command?.rawArgs, { initial: true });
+  const { quality, settings, url, range, sb } = parseStimpaOptions(command?.rawArgs, { initial: true });
   const media = await downloadQuotedOrOwnMedia(state.sock, message, 'stimpa-source');
   if (!media) throw new UserInputError('Reply stiker dengan ,stimpa.');
+  const audioUrl = sb ? (await searchSfx(sb)).url : url;
   try {
     const { session, preview } = await state.stimpaSessions.start(jid, actorJid, media);
     session.quality = quality;
     state.stimpaSessions.setEffects(jid, settings);
-    if (audioUrl) await sendText(jid, `⏳ Ambil audio dari link${isSocialUrl(audioUrl) ? ' sosmed' : ''}…`);
+    if (audioUrl) await sendText(jid, `⏳ Ambil audio dari ${sb ? `SFX · ${sb}` : `link${isSocialUrl(audioUrl) ? ' sosmed' : ''}`}…`);
     const audio = audioUrl
       ? await stageStimpaLinkAudio(audioUrl, range)
       : await stageStimpaStickerAudio(media).catch(async (error) => {
@@ -2669,17 +2709,17 @@ async function collectStimpaItem(message) {
   let source = null;
   try {
     const text = getMessageText(message);
-    const { settings, rest, url: audioUrl, range } = parseStimpaOptions(text);
+    const { settings, rest, url: audioUrl, range, sb } = parseStimpaOptions(text);
     const hasSettings = Object.keys(settings).length > 0;
-    if (!found && hasSettings && !rest) {
+    if (!found && hasSettings && !rest && !sb) {
       updated = state.stimpaSessions.setEffects(jid, settings);
     } else {
       const quoted = found ? null : quotedMediaNode(message);
       const sticker = found?.type === 'stickerMessage' ? found : quoted?.type === 'stickerMessage' ? quoted : null;
-      const url = found ? null : audioUrl;
+      const url = found ? null : (sb ? (await searchSfx(sb)).url : audioUrl);
       let audio = null;
       if (url) {
-        if (isSocialUrl(url)) await sendText(jid, '⏳ Ambil audio dari link sosmed…');
+        await sendText(jid, `⏳ Ambil audio dari ${sb ? `SFX · ${sb}` : `link${isSocialUrl(url) ? ' sosmed' : ''}`}…`);
         audio = await stageStimpaLinkAudio(url, range);
       } else if (sticker) {
         const media = { type: 'stickerMessage', node: { ...sticker.node }, sourceMessage: sticker.message };
@@ -3890,8 +3930,8 @@ function restartBotProcess(reason = 'restart') {
   setTimeout(() => process.exit(0), 700).unref?.();
 }
 
-async function handleRestartBot(jid) {
-  await sendText(jid, botText('Restart bot dimulai. Proses akan keluar dengan aman; pastikan supervisor menjalankan ulang bot.'));
+async function handleRestartBot(jid, progressKey, { announce = true } = {}) {
+  if (announce) await editText(jid, progressKey, botText('Restart bot dimulai. Proses akan keluar dengan aman; pastikan supervisor menjalankan ulang bot.'));
   restartBotProcess(`wa:${jid}`);
 }
 
@@ -3900,13 +3940,13 @@ async function handleServices(jid) {
   await sendText(jid, formatServices(result));
 }
 
-async function handlePullBot(jid) {
+async function handlePullBot(jid, progressKey) {
   const branchResult = await runTool('git', ['rev-parse', '--abbrev-ref', 'HEAD'], { cwd: ROOT_DIR });
   const branch = String(branchResult.stdout || '').trim();
   if (!branch || branch === 'HEAD') throw new UserInputError('Branch aktif tidak terdeteksi (detached HEAD).');
-  await sendText(jid, botText(`Menjalankan git pull ${UPDATE_REMOTE} ${branch}...`));
+  await editText(jid, progressKey, botText(`Menjalankan git pull ${UPDATE_REMOTE} ${branch}...`));
   const pull = await runTool('git', ['pull', UPDATE_REMOTE, branch], { cwd: ROOT_DIR });
-  await sendText(jid, [
+  await editText(jid, progressKey, [
     `Pull branch ${branch} selesai.`,
     formatCommandOutput(pull) || 'git pull selesai tanpa output.',
     '',
@@ -3914,13 +3954,13 @@ async function handlePullBot(jid) {
   ].join('\n'));
 }
 
-async function handleUpdateBot(jid) {
-  await sendText(jid, botText(`Menjalankan git pull ${UPDATE_REMOTE} ${UPDATE_BRANCH}...`));
+async function handleUpdateBot(jid, progressKey) {
+  await editText(jid, progressKey, botText(`Menjalankan git pull ${UPDATE_REMOTE} ${UPDATE_BRANCH}...`));
   const pull = await runTool('git', ['pull', UPDATE_REMOTE, UPDATE_BRANCH], { cwd: ROOT_DIR });
   const pullText = formatCommandOutput(pull) || 'git pull selesai tanpa output.';
 
   if (UPDATE_RESTART_MODE === 'systemctl') {
-    await sendText(jid, [
+    await editText(jid, progressKey, [
       'Update repo berhasil.',
       pullText,
       '',
@@ -3931,21 +3971,22 @@ async function handleUpdateBot(jid) {
       await runTool('systemctl', ['--no-block', 'restart', UPDATE_SYSTEMD_SERVICE]);
     } catch (error) {
       if (!isSystemctlAuthError(error)) throw error;
-      await restartSystemctlWithAuthFallback(jid, error);
+      await restartSystemctlWithAuthFallback(jid, error, progressKey);
     }
     return;
   }
 
-  await sendText(jid, [
+  await editText(jid, progressKey, [
     'Update repo berhasil.',
     pullText,
     '',
     'Restart mode bukan systemctl, bot akan melakukan graceful exit.'
   ].join('\n'));
-  await handleRestartBot(jid);
+  // The message above already announces the exit; restart silently so we don't add a second line.
+  await handleRestartBot(jid, progressKey, { announce: false });
 }
 
-async function restartSystemctlWithAuthFallback(jid, systemctlError) {
+async function restartSystemctlWithAuthFallback(jid, systemctlError, progressKey) {
   await logger.error('Systemctl restart failed', { jid, error: commandErrorText(systemctlError) });
   if (LINUX_SUDO_PASSWORD && process.platform !== 'win32') {
     try {
@@ -3953,7 +3994,7 @@ async function restartSystemctlWithAuthFallback(jid, systemctlError) {
       return;
     } catch (error) { await logger.error('Sudo restart failed', { jid, error: error.message, stderr: error.stderr }); }
   }
-  await handleRestartBot(jid);
+  await handleRestartBot(jid, progressKey);
 }
 
 function isSystemctlAuthError(error) {
@@ -4103,16 +4144,34 @@ async function handleOllamaChat(message, command, context) {
   // Saat OFF, owner/admin tetap bisa pakai; orang lain diabaikan diam-diam.
   if (!ollamaChat.isEnabled() && !canConfigure) return;
 
-  try {
-    // Berbagi persona dengan fitur ,ai supaya gayanya konsisten (santai & nggak kaku).
-    const persona = aiChat.persona?.trim() || '';
-    const answer = await withTypingIndicator(jid, () => ollamaChat.ask({ text, images, persona, think: thinkOverride }));
+  // Berbagi persona dengan fitur ,ai supaya gayanya konsisten (santai & nggak kaku).
+  const persona = aiChat.persona?.trim() || '';
+  const sendAnswer = async (answer) => {
     // Pesan panjang dipecah jadi beberapa bagian berurutan supaya tidak terpotong di WhatsApp.
     const parts = splitMessage(answer);
     for (let i = 0; i < parts.length; i++) {
       await sendBotMessage(jid, { text: parts[i] }, i === 0 ? { quoted: message } : {});
     }
+  };
+
+  try {
+    const answer = await withTypingIndicator(jid, () => ollamaChat.ask({ text, images, persona, think: thinkOverride }));
+    await sendAnswer(answer);
   } catch (error) {
+    // Ollama di PC utama sering mati/putus. Kalau model ChatGPT milik ,ai (Codex) tersedia dan ada
+    // teks untuk ditanyakan, pakai itu sebagai cadangan supaya chat tetap terjawab.
+    if (aiChatEnabled() && text.trim()) {
+      try {
+        const prompt = images.length
+          ? `${text}\n\n(Catatan: ada gambar/stiker dilampirkan, tapi model cadangan ini belum bisa melihat gambar — jawab dari teksnya saja.)`
+          : text;
+        const answer = await withTypingIndicator(jid, () => aiChat.ask(prompt, null, { persona }));
+        await sendAnswer(answer);
+        return;
+      } catch (fallbackError) {
+        await logger.warn('Chat fallback ke ChatGPT gagal', { error: fallbackError?.message }).catch(() => {});
+      }
+    }
     await sendBotMessage(jid, { text: `⚠️ ${error?.message || 'Gagal menghubungi model.'}` }, { quoted: message });
   }
 }
@@ -4421,6 +4480,9 @@ async function handleCommand(message, command, context = commandContext(message)
     case 'smeme':
       await handleSmeme(message, command);
       break;
+    case 'sb':
+      await handleSfx(message, command);
+      break;
     case 'rs':
     case 'resend':
       await handleReverseSticker(message, command);
@@ -4518,7 +4580,7 @@ async function handleCommand(message, command, context = commandContext(message)
       await requestConfirmation(jid, context.actorJid, {
         title: 'Restart bot',
         description: 'Proses bot akan keluar dan perlu dinyalakan ulang oleh supervisor.',
-        execute: async () => handleRestartBot(jid)
+        execute: async (progressKey) => handleRestartBot(jid, progressKey)
       });
       break;
     case 'allow':
@@ -4538,14 +4600,14 @@ async function handleCommand(message, command, context = commandContext(message)
       await requestConfirmation(jid, context.actorJid, {
         title: 'Git pull branch aktif',
         description: 'Akan menjalankan git pull pada branch yang sedang aktif tanpa restart bot.',
-        execute: async () => handlePullBot(jid)
+        execute: async (progressKey) => handlePullBot(jid, progressKey)
       });
       break;
     case 'update':
       await requestConfirmation(jid, context.actorJid, {
         title: 'Update repo dan restart service',
         description: `Akan menjalankan git pull ${UPDATE_REMOTE} ${UPDATE_BRANCH}, lalu restart ${UPDATE_SYSTEMD_SERVICE}.`,
-        execute: async () => handleUpdateBot(jid)
+        execute: async (progressKey) => handleUpdateBot(jid, progressKey)
       });
       break;
     case 'end':

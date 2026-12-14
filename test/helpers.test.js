@@ -799,6 +799,95 @@ test('makeSticker low q lowers bitrate but keeps it 512px', async () => {
   }
 });
 
+test('makeSticker -q is relative: re-crushing an already-crushed sticker degrades it further', async () => {
+  const tempRoot = path.join(process.cwd(), 'temp');
+  await fs.mkdir(tempRoot, { recursive: true });
+  const work = await fs.mkdtemp(path.join(tempRoot, 'sticker-relq-test-'));
+  try {
+    const source = path.join(work, 'gradient.png');
+    const raw = Buffer.alloc(256 * 256 * 3);
+    for (let i = 0; i < 256 * 256; i += 1) { raw[i * 3] = i % 256; raw[i * 3 + 1] = Math.floor(i / 256); raw[i * 3 + 2] = (i * 7) % 256; }
+    await sharp(raw, { raw: { width: 256, height: 256, channels: 3 } }).png().toFile(source);
+
+    const crush = async (input, q) => makeSticker({ path: input, mimetype: input.endsWith('.png') ? 'image/png' : 'image/webp' },
+      { ...parseStickerArgs(`q=${q}`), tools: {} });
+    const rgb = async (buf) => sharp(buf).resize(512, 512, { fit: 'fill' }).removeAlpha().raw().toBuffer();
+    const mse = (a, b) => { let s = 0; for (let i = 0; i < a.length; i += 1) { const d = a[i] - b[i]; s += d * d; } return s / a.length; };
+
+    const clean = await rgb(await crush(source, 99));
+    const once = path.join(work, 'once.webp');
+    await fs.writeFile(once, await crush(source, 30));
+    const twice = await crush(once, 30);
+
+    const r1 = await rgb(await fs.readFile(once));
+    const r2 = await rgb(twice);
+    // Re-feeding at -q 30 must produce a different, MORE degraded image — not the same one back.
+    assert.ok(mse(r1, r2) > 1, `second crush must change the image (change ${mse(r1, r2)})`);
+    assert.ok(mse(r2, clean) > mse(r1, clean), `second crush must be further from clean (${mse(r2, clean)} > ${mse(r1, clean)})`);
+  } finally {
+    await fs.rm(work, { recursive: true, force: true });
+  }
+});
+
+test('makeSticker renders a still even when a webp only carries the isAnimated flag (static sound sticker)', async () => {
+  const tempRoot = path.join(process.cwd(), 'temp');
+  await fs.mkdir(tempRoot, { recursive: true });
+  const work = await fs.mkdtemp(path.join(tempRoot, 'sticker-flagonly-test-'));
+  try {
+    const src = path.join(work, 'static.webp');
+    const raw = Buffer.alloc(64 * 64 * 4);
+    for (let i = 0; i < 64 * 64; i += 1) { raw[i * 4] = (i * 7) % 256; raw[i * 4 + 1] = i % 256; raw[i * 4 + 2] = 120; raw[i * 4 + 3] = 255; }
+    await sharp(raw, { raw: { width: 64, height: 64, channels: 4 } }).webp().toFile(src);
+    // node.isAnimated is set like a sound sticker, but the webp itself is a single still frame.
+    const media = { path: src, mimetype: 'image/webp', type: 'stickerMessage', node: { isAnimated: true } };
+    const tools = await detectTools();
+    for (const args of ['-blur 1', '-q 1', '-px 1']) {
+      const out = await makeSticker(media, { ...parseStickerArgs(args), animated: true, tools });
+      const image = new webp.Image();
+      await image.load(out);
+      // Must succeed and stay a still, so sendStickerResult never trims the sticker's audio away.
+      assert.equal(image.hasAnim, false, `${args} should render a still, not an animation`);
+    }
+  } finally {
+    await fs.rm(work, { recursive: true, force: true });
+  }
+});
+
+test('makeSticker -px pixelates relative to source and keeps compounding toward one pixel', async () => {
+  const tempRoot = path.join(process.cwd(), 'temp');
+  await fs.mkdir(tempRoot, { recursive: true });
+  const work = await fs.mkdtemp(path.join(tempRoot, 'sticker-px-test-'));
+  try {
+    const source = path.join(work, 'checker.png');
+    const W = 256; const raw = Buffer.alloc(W * W * 3);
+    for (let y = 0; y < W; y += 1) for (let x = 0; x < W; x += 1) {
+      const v = ((x >> 4) + (y >> 4)) % 2 ? 230 : 20; const i = (y * W + x) * 3;
+      raw[i] = v; raw[i + 1] = v; raw[i + 2] = v;
+    }
+    await sharp(raw, { raw: { width: W, height: W, channels: 3 } }).png().toFile(source);
+    const crush = (input, px) => makeSticker({ path: input, mimetype: input.endsWith('.png') ? 'image/png' : 'image/webp' },
+      { ...parseStickerArgs(''), px, tools: {} });
+    // Count distinct colour blocks along the middle row as a proxy for effective resolution.
+    const blocks = async (buf) => {
+      const b = await sharp(buf).resize(512, 512, { fit: 'fill' }).removeAlpha().greyscale().raw().toBuffer();
+      let n = 1; const row = 256 * 512;
+      for (let x = 1; x < 512; x += 1) if (Math.abs(b[row + x] - b[row + x - 1]) > 30) n += 1;
+      return n;
+    };
+    let cur = source; const counts = [];
+    for (let g = 0; g < 3; g += 1) {
+      const out = await crush(cur, 1);
+      counts.push(await blocks(out));
+      const p = path.join(work, `px${g}.webp`); await fs.writeFile(p, out); cur = p;
+    }
+    // Each -px 1 pass measures the now-coarser source and shrinks it further, never larger.
+    assert.ok(counts[1] <= counts[0] && counts[2] <= counts[1], `px should not grow detail: ${counts}`);
+    assert.ok(counts.at(-1) <= 3, `repeated -px 1 should collapse toward a single block (got ${counts})`);
+  } finally {
+    await fs.rm(work, { recursive: true, force: true });
+  }
+});
+
 test('parseCropDetect returns the letterbox crop only when it is worth cutting', () => {
   const head = '  Stream #0:0: Video: h264 (High), yuv420p, 1280x720, 30 fps\n';
   assert.equal(parseCropDetect(`${head}[Parsed_cropdetect_1] x1:280 crop=720:720:280:0\n`), '720:720:280:0');

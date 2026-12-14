@@ -111,6 +111,36 @@ export async function runToolWithInput(command, args, input = '', options = {}) 
   });
 }
 
+// Like runToolWithInput but keeps stdout as raw bytes (for piping media through ffmpeg in-memory,
+// e.g. mp3 -> opus, so nothing touches disk). Accepts a Buffer or string on stdin.
+export async function runToolBinaryOutput(command, args, input = null, options = {}) {
+  return new Promise((resolve, reject) => {
+    const { maxBuffer = 50 * 1024 * 1024, ...spawnOptions } = options;
+    const child = spawn(command, args, {
+      windowsHide: true,
+      stdio: ['pipe', 'pipe', 'pipe'],
+      ...spawnOptions
+    });
+    const out = [];
+    const err = [];
+    let outSize = 0;
+    child.stdout.on('data', (chunk) => { outSize += chunk.length; if (outSize <= maxBuffer) out.push(chunk); });
+    child.stderr.on('data', (chunk) => err.push(chunk));
+    child.on('error', reject);
+    child.on('close', (code) => {
+      const stdout = Buffer.concat(out);
+      const stderr = Buffer.concat(err).toString();
+      if (code === 0) { resolve({ stdout, stderr }); return; }
+      const error = new Error(`Command failed: ${command} ${args.join(' ')}`);
+      error.code = code;
+      error.stderr = stderr;
+      reject(error);
+    });
+    child.stdin.on('error', () => {});
+    child.stdin.end(input ?? '');
+  });
+}
+
 export async function getDiskInfo(targetPath) {
   if (process.platform === 'win32') {
     const root = path.parse(path.resolve(targetPath)).root.replace(/\\$/, '');

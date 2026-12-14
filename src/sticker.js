@@ -97,10 +97,15 @@ export async function applyStickerMetadata(input, {
   return image.save(null);
 }
 
-export async function makeSticker(media, { author, title, tools, quality = 100, animated, speed = 1, startSec = 0, endSec }) {
+export async function makeSticker(media, { author, title, tools, quality = 100, px, blur, animated, speed = 1, startSec = 0, endSec }) {
   animated ??= await isAnimatedMedia(media);
+  // A still webp that only carries the isAnimated flag (e.g. a static sound sticker) must render as
+  // a still: the animated/ffmpeg path can't build frames from one static image, so -q/-px/-blur
+  // would fail and the sticker (with its audio) would be lost. Trust the webp's real content.
+  if (animated && isWebpMedia(media) && !(await isAnimatedWebpPath(media.path))) animated = false;
   const metadata = { author, title };
-  if (media.type === 'stickerMessage' && isWebpMedia(media) && quality === 100 && speed === 1 && !startSec && endSec === undefined) {
+  const untouched = quality === 100 && (px == null || px >= 100) && (blur == null || blur >= 100);
+  if (media.type === 'stickerMessage' && isWebpMedia(media) && untouched && speed === 1 && !startSec && endSec === undefined) {
     const image = new webp.Image();
     await image.load(media.path);
     const duration = image.frames?.reduce((ms, frame) => ms + normalizeFrameDelay(frame.delay), 0) || 0;
@@ -115,7 +120,7 @@ export async function makeSticker(media, { author, title, tools, quality = 100, 
       if (sticker.length <= STICKER_MAX_BYTES) return sticker;
     }
   }
-  const presets = stickerPresets(animated, quality);
+  const presets = stickerPresets(animated, quality).map((preset) => ({ ...preset, px, blur }));
   let smallestOversize = Infinity;
   let lastError = null;
 
@@ -152,7 +157,8 @@ async function renderStaticStickerWebp(media, outPath, preset) {
   const { width, height } = fitStickerDimensions(meta.width, meta.height, preset.canvas);
   let image = sharp(media.path, { animated: false })
     .resize(width, height, { fit: 'fill' });
-  if (preset.jpegQuality) image = await crushBitrate(image, preset.jpegQuality, preset.stickerQuality);
+  image = await pixelateAndBlur(image, preset);
+  if (preset.jpegQuality) image = await crushBitrateRelative(image, preset.stickerQuality);
   await image
     .webp(preset.lossless
       ? { lossless: true, effort: 6 }
@@ -177,6 +183,127 @@ async function crushBitrate(image, jpegQuality, quality = jpegQuality) {
     jpeg = await sharp(jpeg).jpeg({ quality: jpegQuality, chromaSubsampling: '4:2:0' }).toBuffer();
   }
   return sharp(jpeg).joinChannel(alpha, { raw: { width: info.width, height: info.height, channels: 1 } });
+}
+
+// Guess the source's CURRENT effective linear resolution: the smallest box it can be shrunk into
+// and nearest-upscaled back from without losing anything (MSE within epsilon). A sharp 512px image
+// reads as ~512; one already pixelated to 8x8 blocks reads as ~8. -px uses this so each pass shrinks
+// relative to the last, letting repeated `-px 1` march all the way down to a single pixel.
+async function effectiveResolution(data, raw) {
+  const dim = Math.max(raw.width, raw.height);
+  const ref = await sharp(data, { raw }).removeAlpha().raw().toBuffer();
+  let best = dim;
+  for (let k = dim; k >= 1; k = Math.floor(k / 1.3)) {
+    const kw = Math.max(1, Math.round(raw.width * k / dim));
+    const kh = Math.max(1, Math.round(raw.height * k / dim));
+    if (kw === raw.width && kh === raw.height) continue;
+    const small = await sharp(data, { raw }).resize(kw, kh, { fit: 'fill' }).raw().toBuffer();
+    const back = await sharp(small, { raw: { width: kw, height: kh, channels: 4 } })
+      .resize(raw.width, raw.height, { fit: 'fill', kernel: 'nearest' }).removeAlpha().raw().toBuffer();
+    let sum = 0;
+    for (let i = 0; i < ref.length; i += 1) { const d = ref[i] - back[i]; sum += d * d; }
+    if (sum / ref.length <= 6) best = k; else break;
+  }
+  return best;
+}
+
+// Blur 1-100 -> Gaussian sigma. 100 = none (skipped), 1 = heavy. Re-running blurs more each time.
+export function stickerBlurSigma(blur) {
+  const b = Math.min(100, Math.max(1, Number(blur)));
+  return 0.3 + (100 - b) / 99 * 18;
+}
+
+// -px pixelates relative to the source's current detail; -blur applies a Gaussian. Both keep the
+// sticker at its canvas size (no change to WhatsApp's 512px box): -px just makes the pixels bigger.
+export async function pixelateAndBlur(image, { px, blur } = {}) {
+  const wantPx = px != null && px < 100;
+  const wantBlur = blur != null && blur < 100;
+  if (!wantPx && !wantBlur) return image;
+  let { data, info } = await image.ensureAlpha().raw().toBuffer({ resolveWithObject: true });
+  const { width, height } = info;
+  const raw = { width, height, channels: 4 };
+  if (wantPx) {
+    const dim = Math.max(width, height);
+    const source = await effectiveResolution(data, raw);
+    const k = Math.max(1, Math.min(dim, Math.round(source * px / 100)));
+    const kw = Math.max(1, Math.round(width * k / dim));
+    const kh = Math.max(1, Math.round(height * k / dim));
+    if (kw < width || kh < height) {
+      const small = await sharp(data, { raw }).resize(kw, kh, { fit: 'fill' }).raw().toBuffer();
+      data = await sharp(small, { raw: { width: kw, height: kh, channels: 4 } })
+        .resize(width, height, { fit: 'fill', kernel: 'nearest' }).raw().toBuffer();
+    }
+  }
+  let out = sharp(data, { raw });
+  if (wantBlur) out = out.blur(stickerBlurSigma(blur));
+  return out;
+}
+
+// Relative crush: q is a FRACTION of whatever the source already is, not an absolute target.
+// We measure the source's own colour detail (a near-clean JPEG of it) and aim for q% of that,
+// so q=99 ~= the source, q=1 ~= 1% of it. Re-crushing an already-small sticker measures its now
+// smaller detail again and shrinks it further, instead of re-encoding at a fixed quality and
+// landing back on the same image (which is why `-q 1` on a `-q 1` sticker used to be identical).
+// To keep dropping below the JPEG floor while staying 512px, the colour detail is also pixelated
+// (down- then up-scaled) on the lowest rungs; the alpha channel stays sharp throughout.
+async function crushBitrateRelative(image, quality) {
+  const fraction = Math.min(0.99, Math.max(0.0001, Number(quality) / 100));
+  const { data, info } = await image.ensureAlpha().raw().toBuffer({ resolveWithObject: true });
+  const { width, height } = info;
+  const raw = { width, height, channels: 4 };
+  const color3 = { width, height, channels: 3 };
+  const pixels = width * height;
+  const alpha = await sharp(data, { raw }).extractChannel(3).raw().toBuffer();
+  const baseColor = await sharp(data, { raw }).removeAlpha().raw().toBuffer();
+  // How much colour information the source actually carries right now.
+  const reference = (await sharp(baseColor, { raw: color3 })
+    .jpeg({ quality: 92, chromaSubsampling: '4:2:0' }).toBuffer()).length;
+  const target = Math.max(1, Math.round(reference * fraction));
+
+  const trial = async ({ jpegQuality, starve, passes, shrink }) => {
+    let color = baseColor;
+    if (shrink && shrink < width) {
+      const sw = shrink;
+      const sh = Math.max(1, Math.round(height * shrink / width));
+      const small = await sharp(baseColor, { raw: color3 }).resize(sw, sh, { fit: 'fill' }).raw().toBuffer();
+      color = await sharp(small, { raw: { width: sw, height: sh, channels: 3 } })
+        .resize(width, height, { fit: 'fill' }).raw().toBuffer();
+    }
+    if (starve != null) {
+      const four = Buffer.alloc(pixels * 4);
+      for (let i = 0; i < pixels; i += 1) {
+        four[i * 4] = color[i * 3]; four[i * 4 + 1] = color[i * 3 + 1]; four[i * 4 + 2] = color[i * 3 + 2];
+      }
+      starveDctBlocks(four, width, height, starve);
+      color = Buffer.from(color);
+      for (let i = 0; i < pixels; i += 1) {
+        color[i * 3] = four[i * 4]; color[i * 3 + 1] = four[i * 4 + 1]; color[i * 3 + 2] = four[i * 4 + 2];
+      }
+    }
+    let jpeg = await sharp(color, { raw: color3 }).jpeg({ quality: jpegQuality, chromaSubsampling: '4:2:0' }).toBuffer();
+    for (let pass = 1; pass < passes; pass += 1) {
+      jpeg = await sharp(jpeg).jpeg({ quality: jpegQuality, chromaSubsampling: '4:2:0' }).toBuffer();
+    }
+    return jpeg;
+  };
+
+  // Gentle -> brutal; every rung produces fewer bytes than the one before it. Take the first that
+  // meets the target. Below the JPEG floor we pixelate the colour harder while keeping 512px.
+  const ladder = [];
+  for (const jpegQuality of [92, 80, 70, 60, 50, 42, 34, 26, 18, 12, 8, 5, 3, 2, 1]) {
+    ladder.push({ jpegQuality, starve: jpegQuality < 35 ? jpegQuality : null,
+      passes: jpegQuality <= 3 ? 3 : jpegQuality <= 10 ? 2 : 1 });
+  }
+  for (const shrink of [320, 256, 192, 144, 112, 88, 64, 48, 36, 24]) {
+    ladder.push({ jpegQuality: 2, starve: 2, passes: 2, shrink });
+  }
+
+  let chosen = null;
+  for (const rung of ladder) {
+    chosen = await trial(rung);
+    if (chosen.length <= target) break;
+  }
+  return sharp(chosen).joinChannel(alpha, { raw: { width, height, channels: 1 } });
 }
 
 const DCT_TABLES = new Map();
@@ -269,13 +396,16 @@ export function starveDctBlocks(data, width, height, quality) {
 }
 
 async function renderAnimatedStickerWebp(media, outPath, tools, preset) {
+  const wantPixelateBlur = (preset.px != null && preset.px < 100) || (preset.blur != null && preset.blur < 100);
   if (await isAnimatedWebpMedia(media)) {
     await animatedWebpToStickerWebp(media.path, outPath, {
       canvas: preset.canvas,
       quality: preset.quality,
-      lossless: preset.lossless,
+      lossless: wantPixelateBlur ? false : preset.lossless,
       jpegQuality: preset.jpegQuality,
       stickerQuality: preset.stickerQuality,
+      px: preset.px,
+      blur: preset.blur,
       maxDurationMs: preset.durationSeconds * 1000,
       speed: preset.speed,
       startMs: Math.round((preset.startSec ?? 0) * 1000),
@@ -302,11 +432,11 @@ async function renderAnimatedStickerWebp(media, outPath, tools, preset) {
       speed = 1;
       startSec = 0;
     }
-    if (!preset.jpegQuality) {
+    if (!preset.jpegQuality && !wantPixelateBlur) {
       await encodeAnimatedStickerWebp(tools, input, outPath, { ...preset, crop, size, encodeArgs, speed, startSec });
       return;
     }
-    // Then crush every frame like a still (JPEG at the same q) so low q is just as wrecked as images.
+    // Then crush/pixelate/blur every frame like a still so animated stickers match the image path.
     const frames = makeTempPath('sticker-frames', '.webp');
     temp.push(frames);
     await encodeAnimatedStickerWebp(tools, input, frames, {
@@ -317,6 +447,8 @@ async function renderAnimatedStickerWebp(media, outPath, tools, preset) {
       quality: preset.quality,
       jpegQuality: preset.jpegQuality,
       stickerQuality: preset.stickerQuality,
+      px: preset.px,
+      blur: preset.blur,
       maxDurationMs: preset.durationSeconds * 1000
     });
   } finally {
@@ -463,6 +595,30 @@ export function parseQualityValue(value) {
   return quality;
 }
 
+export const STICKER_PIXEL_RANGE = '-px 1-100 (100 = tajam, makin rendah makin kotak; relatif ke sumber, -px 1 bisa diulang sampai 1 piksel)';
+export const STICKER_BLUR_RANGE = '-blur 1-100 (100 = tanpa blur, makin rendah makin blur)';
+
+// -px 1-100: pixelation relative to the source's CURRENT effective resolution, so re-running -px 1
+// keeps shrinking it (toward a single pixel), the same way -q keeps lowering the bitrate.
+export function parsePixelValue(value) {
+  const text = String(value ?? '');
+  const px = Number(text);
+  if (!/^(?:\d+(?:\.\d+)?|\.\d+)$/.test(text) || px < 1 || px > 100) {
+    throw new UserInputError(`Pixel sticker harus ${STICKER_PIXEL_RANGE}, mis. -px 50 atau -px 1.`);
+  }
+  return px;
+}
+
+// -blur 1-100: 100 = no blur, 1 = heaviest blur. Re-running compounds (Gaussian on Gaussian).
+export function parseBlurValue(value) {
+  const text = String(value ?? '');
+  const blur = Number(text);
+  if (!/^(?:\d+(?:\.\d+)?|\.\d+)$/.test(text) || blur < 1 || blur > 100) {
+    throw new UserInputError(`Blur sticker harus ${STICKER_BLUR_RANGE}, mis. -blur 50 atau -blur 1.`);
+  }
+  return blur;
+}
+
 // Pulls one "q=<1-99>" out of free text; quality is 100 (untouched) when absent.
 export function extractQualityArg(input) {
   const { flags, positional } = readCommandFlags(input, { values: ['q'], legacyEquals: ['q'] });
@@ -500,7 +656,7 @@ export async function crushStickerBuffer(buffer, quality, { speed = 1 } = {}) {
           fps: [15, 12, 8][index]
         });
       } else {
-        await (await crushBitrate(sharp(buffer), jpegQuality, q))
+        await (await crushBitrateRelative(sharp(buffer), q))
           .webp({ quality: webpQuality, alphaQuality: 100, effort: 6 }).toFile(output);
       }
       const image = new webp.Image();
@@ -1095,6 +1251,8 @@ async function animatedWebpToStickerWebp(inputPath, outPath, {
   lossless = false,
   jpegQuality,
   stickerQuality,
+  px,
+  blur,
   speed = 1,
   fps,
   startMs = 0,
@@ -1113,6 +1271,7 @@ async function animatedWebpToStickerWebp(inputPath, outPath, {
         channels: 4
       }
     }).resize(target.width, target.height, { fit: 'fill' });
+    image = await pixelateAndBlur(image, { px, blur });
     if (jpegQuality) image = await crushBitrate(image, jpegQuality, stickerQuality);
     const buffer = await image.webp(lossless
       ? { lossless: true, effort: 6 }
@@ -1350,20 +1509,22 @@ export function parseStickerMeta(input, options = {}) {
 export function parseStickerArgs(input, options = {}) {
   const raw = Array.isArray(input) ? input.join(' ') : String(input || '');
   const { flags, rest } = readCommandFlags(raw, {
-    values: ['author', 'title', 'q'], legacyEquals: ['q'], strict: true
+    values: ['author', 'title', 'q', 'px', 'blur'], legacyEquals: ['q', 'px', 'blur'], strict: true
   });
   return {
     ...parseStickerMeta(rest, options),
     ...(flags.author !== undefined && { author: flags.author }),
     ...(flags.title !== undefined && { title: flags.title }),
-    quality: flags.q === undefined ? 100 : parseQualityValue(flags.q)
+    quality: flags.q === undefined ? 100 : parseQualityValue(flags.q),
+    ...(flags.px !== undefined && { px: parsePixelValue(flags.px) }),
+    ...(flags.blur !== undefined && { blur: parseBlurValue(flags.blur) })
   };
 }
 
 export function parseStickerCommand(input, defaults) {
   const { flags, positional } = readCommandFlags(input, {
-    values: ['author', 'title', 'q', 'fx', 'speed', 'slow', 'start', 'end'],
-    switches: ['audio'], aliases: { '-a': 'audio' }, legacyEquals: ['q', 'fx', 'speed', 'slow'],
+    values: ['author', 'title', 'q', 'px', 'blur', 'fx', 'speed', 'slow', 'start', 'end', 'sb'],
+    switches: ['audio'], aliases: { '-a': 'audio' }, legacyEquals: ['q', 'px', 'blur', 'fx', 'speed', 'slow'],
     strict: true
   });
   const urlToken = positional.find(({ value }) => /^https?:\/\//i.test(value));
@@ -1372,15 +1533,19 @@ export function parseStickerCommand(input, defaults) {
   const range = parseMediaRange(flags, legacy ? clipStartFromArgs(legacy.value).startSec : undefined);
   const text = positional.filter((token) => token !== urlToken && token !== legacy).map(({ value }) => value).join(' ');
   const settings = stickerEffectSettings(flags);
+  const sb = typeof flags.sb === 'string' ? flags.sb.trim() : undefined;
   return {
     url: urlToken?.value,
     range,
     audio: Boolean(flags.audio),
+    sb: sb || undefined,
     options: {
       ...parseStickerMeta(text, defaults), ...settings,
       ...(flags.author !== undefined && { author: flags.author }),
       ...(flags.title !== undefined && { title: flags.title }),
       quality: flags.q === undefined ? 100 : parseQualityValue(flags.q),
+      ...(flags.px !== undefined && { px: parsePixelValue(flags.px) }),
+      ...(flags.blur !== undefined && { blur: parseBlurValue(flags.blur) }),
       effect: settings.effect === 'off' ? undefined : settings.effect
     }
   };

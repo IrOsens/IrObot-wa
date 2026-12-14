@@ -38,6 +38,17 @@ test('sticker flags preserve quoted metadata, and the URL query is positional', 
   }
 });
 
+test('sticker -px and -blur parse within 1-100 and reject out-of-range', () => {
+  const ok = parseStickerCommand('-px 1 -blur 40');
+  assert.equal(ok.options.px, 1);
+  assert.equal(ok.options.blur, 40);
+  assert.equal(parseStickerCommand('').options.px, undefined);
+  assert.equal(parseStickerCommand('').options.blur, undefined);
+  for (const raw of ['-px 0', '-px 101', '-px abc', '-blur 0', '-blur 101', '-blur x']) {
+    assert.throws(() => parseStickerCommand(raw), { name: 'UserInputError' });
+  }
+});
+
 test('named options share value, quoting, and free-text rules', () => {
   assert.equal(readCommandFlags('-q 80 halo  dunia', { values: ['q'] }).rest, 'halo  dunia');
   assert.equal(parseQrArgs('-style dot -- -bg hello').text, '-bg hello');
