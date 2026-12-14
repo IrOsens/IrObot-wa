@@ -431,3 +431,33 @@ dialog.settings.wide { width: min(650px, calc(100% - 24px)); }
   background: var(--panel); color: var(--muted); opacity: 0; transition: opacity .15s; box-shadow: var(--shadow); }
 .bubble:hover .reply-btn, .reply-btn:focus-visible { opacity: 1; }
 @media (hover: none) { .reply-btn { opacity: .7; } }
+
+/* status dashboard */
+.status-panel { max-width: 1100px; }
+.status-links { display: inline-flex; gap: 6px; align-items: center; color: var(--muted); }
+.status-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 0 16px; }
+.kv { display: grid; grid-template-columns: max-content 1fr; gap: 4px 12px; margin: 0 0 8px; font-size: 14px; }
+.kv dt { color: var(--muted); }
+.kv dd { margin: 0; overflow-wrap: anywhere; }
+.kv dd.ok { color: var(--green); }
+.kv dd.warn { color: #b26a00; }
+.status-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 6px; }
+.disk { margin-bottom: 10px; }
+.disk-head { display: flex; justify-content: space-between; gap: 8px; font-size: 14px; }
+.disk-head span { color: var(--muted); font-size: 13px; }
+.bar { height: 8px; border-radius: 4px; background: var(--line); overflow: hidden; margin: 4px 0 2px; }
+.bar span { display: block; height: 100%; background: var(--green); }
+.bar span.warn { background: #e8a33d; }
+.bar span.danger { background: #d93025; }
+.chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.chip { font-size: 13px; padding: 3px 9px; border-radius: 12px; background: var(--panel-2); }
+.chip.ok { color: var(--green); }
+.chip.off { color: var(--muted); text-decoration: line-through; }
+.accounts { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 10px; }
+.account { display: flex; flex-direction: column; gap: 2px; padding: 10px; border-radius: 8px; background: var(--panel-2); border-left: 4px solid var(--muted); }
+.account.online { border-left-color: var(--green); }
+.account span, .account small { color: var(--muted); font-size: 13px; }
+.problems { margin: 0; padding-left: 18px; font-size: 13.5px; display: flex; flex-direction: column; gap: 6px; }
+.problems li.error { color: #d93025; }
+.problems li.warn { color: #b26a00; }
+.problems small { display: block; color: var(--muted); overflow-wrap: anywhere; }

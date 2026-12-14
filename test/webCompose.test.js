@@ -8,7 +8,7 @@ import {
 } from '../src/webCompose.js';
 import { extractQuotedMessage } from '../src/text.js';
 import { mediaNode, preloadedMediaBuffer, registerPreloadedMedia } from '../src/media.js';
-import { composeFromWeb, state } from '../src/index.js';
+import { collectDashboardStatus, composeFromWeb, state } from '../src/index.js';
 
 const ctx = (extra = {}) => ({ syntheticId: 'WEBCMD1', heldIds: new Set(['WEBHELD1']), textResults: false, ...extra });
 
@@ -121,4 +121,12 @@ test('plain web text is sent for real, as a reply when asked', async () => {
     assert.deepEqual(sent[0].content, { text: 'hai juga' });
     assert.equal(sent[0].options.quoted.key.id, 'T1');
   });
+});
+
+test('dashboard status collects every section without a live connection', async () => {
+  const status = await collectDashboardStatus();
+  for (const key of ['bot', 'system', 'disks', 'accounts', 'backups', 'errors', 'tools', 'ai']) assert.ok(key in status, key);
+  assert.equal(status.accounts[0].id, 'me');
+  assert.ok(status.disks.length >= 1);
+  assert.equal(typeof status.bot.uptime, 'number');
 });

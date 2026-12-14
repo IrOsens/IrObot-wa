@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex, nofollow">
+<meta name="theme-color" content="#008069">
+<title>IrOBot · Status</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<section id="login" class="login" hidden>
+  <form id="login-form" class="login-card" autocomplete="off">
+    <h1>Status bot</h1>
+    <p>Masukkan key dari <code>,worker key</code> di WhatsApp.</p>
+    <label for="login-key">Key</label>
+    <input id="login-key" name="key" type="password" placeholder="XXXX-XXXX-XXXX-XXXX-XXXX-XXXX" spellcheck="false" autocapitalize="characters" required>
+    <button type="submit">Buka</button>
+    <p id="login-error" class="error" role="alert"></p>
+  </form>
+</section>
+
+<main id="panel" class="ai-panel status-panel" hidden>
+  <header class="ai-head">
+    <h1>Status bot</h1>
+    <span class="status-links"><a class="ai-link" href="/">← Log chat</a> · <a class="ai-link" href="/ai">AI</a></span>
+  </header>
+  <p id="updated" class="muted" role="status"></p>
+
+  <div class="status-grid">
+    <section class="ai-card">
+      <h2>Bot</h2>
+      <dl id="bot" class="kv"></dl>
+      <div class="status-actions">
+        <button id="toggle-bot" type="button"></button>
+        <button id="restart-bot" type="button" class="danger-btn">Restart bot</button>
+      </div>
+    </section>
+
+    <section class="ai-card">
+      <h2>Sistem</h2>
+      <dl id="system" class="kv"></dl>
+    </section>
+
+    <section class="ai-card">
+      <h2>Penyimpanan</h2>
+      <div id="disks"></div>
+    </section>
+
+    <section class="ai-card">
+      <h2>Backup</h2>
+      <dl id="backups" class="kv"></dl>
+      <div class="status-actions"><button id="backup-auth" type="button">Backup auth sekarang</button></div>
+    </section>
+
+    <section class="ai-card">
+      <h2>AI</h2>
+      <dl id="ai" class="kv"></dl>
+    </section>
+
+    <section class="ai-card">
+      <h2>Tool sistem</h2>
+      <div id="tools" class="chips"></div>
+    </section>
+  </div>
+
+  <section class="ai-card">
+    <h2>Akun WhatsApp</h2>
+    <div id="accounts" class="accounts"></div>
+  </section>
+
+  <section class="ai-card">
+    <h2>Error &amp; peringatan terbaru <small id="error-count" class="muted"></small></h2>
+    <ol id="errors" class="problems"></ol>
+  </section>
+
+  <p id="saved" class="ai-toast" role="status" hidden></p>
+</main>
+
+<script src="/status.js"></script>
+</body>
+</html>

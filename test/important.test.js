@@ -508,3 +508,64 @@ test('web UI listens on every VPN address (Tailscale and NetBird)', async () => 
   }
   assert.equal(web.running, false);
 });
+
+test('Web UI compose and status routes pass payloads through and require login', async () => {
+  const { store } = await makeStore();
+  const dir = await tempDir();
+  const auth = await new ImportantAuth(path.join(dir, 'auth.json')).load();
+  const key = await auth.createKey();
+  const calls = [];
+  const web = new ImportantWeb({
+    auth, store, port: 0, host: '127.0.0.1',
+    workers: { isImportant: (id) => id === 'me' || Number(id) === 7, list: async () => [], avatar: async () => null, retention: () => false, setRetention: async () => {} },
+    compose: {
+      send: async (workerId, jid, payload) => {
+        calls.push({ workerId, jid, payload });
+        if (payload.text === ',bad') throw new Error('Command gagal');
+        return { ok: true, command: null, sent: ['S1'], log: [], errors: [] };
+      }
+    },
+    status: { get: async () => ({ now: 1, bot: { enabled: true } }), action: async (name) => { if (name !== 'pause') throw new Error('Aksi tidak dikenal.'); return 'Bot di-pause.'; } }
+  });
+  await web.start();
+  const { port } = web.server.address();
+  const base = `http://127.0.0.1:${port}`;
+  try {
+    const headers = { 'X-Requested-With': 'iw', 'Content-Type': 'application/json' };
+    const chat = encodeURIComponent('628@s.whatsapp.net');
+    assert.equal((await fetch(`${base}/api/w/me/chats/${chat}/send`, { method: 'POST', headers, body: '{"text":"x"}' })).status, 401);
+    assert.equal((await fetch(`${base}/api/status`)).status, 401);
+    assert.equal((await fetch(`${base}/status`)).status, 200);
+    const login = await fetch(`${base}/api/login`, { method: 'POST', headers, body: JSON.stringify({ key }) });
+    const cookie = login.headers.get('set-cookie').split(';')[0];
+    const withCookie = { ...headers, cookie };
+
+    const sent = await fetch(`${base}/api/w/me/chats/${chat}/send`, { method: 'POST', headers: withCookie, body: JSON.stringify({ text: 'halo', quotedId: 'Q1' }) });
+    assert.equal(sent.status, 200);
+    assert.deepEqual(calls.at(-1), { workerId: 'me', jid: '628@s.whatsapp.net', payload: { text: 'halo', quotedId: 'Q1' } });
+
+    const upload = await fetch(`${base}/api/w/7/chats/${chat}/send-media`, {
+      method: 'POST',
+      headers: { cookie, 'X-Requested-With': 'iw', 'Content-Type': 'image/png', 'X-File-Name': encodeURIComponent('a b.png'), 'X-Caption': encodeURIComponent(',s -q 50') },
+      body: Buffer.from('png-bytes')
+    });
+    assert.equal(upload.status, 200);
+    const last = calls.at(-1);
+    assert.equal(last.workerId, 7);
+    assert.equal(last.payload.text, ',s -q 50');
+    assert.equal(last.payload.upload.fileName, 'a b.png');
+    assert.equal(last.payload.upload.mimetype, 'image/png');
+    assert.equal(last.payload.upload.buffer.toString(), 'png-bytes');
+
+    const bad = await fetch(`${base}/api/w/me/chats/${chat}/send`, { method: 'POST', headers: withCookie, body: JSON.stringify({ text: ',bad' }) });
+    assert.equal(bad.status, 400);
+    assert.equal((await bad.json()).error, 'Command gagal');
+
+    assert.equal((await (await fetch(`${base}/api/status`, { headers: withCookie })).json()).bot.enabled, true);
+    const action = await fetch(`${base}/api/status/action`, { method: 'POST', headers: withCookie, body: JSON.stringify({ action: 'pause' }) });
+    assert.equal((await action.json()).message, 'Bot di-pause.');
+    assert.equal((await fetch(`${base}/api/status/action`, { method: 'POST', headers: withCookie, body: JSON.stringify({ action: 'nope' }) })).status, 400);
+  } finally {
+    await web.stop();
+  }
+});

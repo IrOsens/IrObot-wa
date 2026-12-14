@@ -14,7 +14,10 @@ const STATIC_FILES = {
   '/style.css': ['style.css', 'text/css; charset=utf-8'],
   '/ai': ['ai.html', 'text/html; charset=utf-8'],
   '/ai.html': ['ai.html', 'text/html; charset=utf-8'],
-  '/ai.js': ['ai.js', 'text/javascript; charset=utf-8']
+  '/ai.js': ['ai.js', 'text/javascript; charset=utf-8'],
+  '/status': ['status.html', 'text/html; charset=utf-8'],
+  '/status.html': ['status.html', 'text/html; charset=utf-8'],
+  '/status.js': ['status.js', 'text/javascript; charset=utf-8']
 };
 const COOKIE = 'iw_session';
 const SECURITY_HEADERS = {
@@ -365,6 +368,21 @@ export class ImportantWeb {
         return;
       }
       json(res, 405, { error: 'Method tidak didukung' });
+      return;
+    }
+    if (pathname === '/api/status' && req.method === 'GET') {
+      if (!this.statusProvider) { json(res, 404, { error: 'Status tidak tersedia.' }); return; }
+      json(res, 200, await this.statusProvider.get());
+      return;
+    }
+    if (pathname === '/api/status/action' && req.method === 'POST') {
+      if (!this.statusProvider) { json(res, 404, { error: 'Status tidak tersedia.' }); return; }
+      const body = await readJson(req);
+      try {
+        json(res, 200, { ok: true, message: await this.statusProvider.action(String(body.action || '')) });
+      } catch (error) {
+        json(res, 400, { error: error.message || 'Gagal.' });
+      }
       return;
     }
     if (pathname === '/api/control/restart' && req.method === 'POST') {

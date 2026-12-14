@@ -2371,6 +2371,12 @@ async function handleStatusBrowse(message, command) {
 }
 
 async function runConfiguredBackup() {
+  const files = await runConfiguredBackupFiles();
+  ownerState.lastDataBackup = { at: Date.now(), files };
+  return files;
+}
+
+async function runConfiguredBackupFiles() {
   const target = storageTarget('backup');
   if (target.mode === 'group') return sendDataBackupToWhatsApp(botSender(), target.jid, { partSizeBytes: state.runtimeConfig.backupPartSizeBytes() });
   const files = await createDataBackupFiles(state.runtimeConfig.backupPartSizeBytes());
@@ -6243,6 +6249,7 @@ async function setupImportant() {
     },
     control: { restart: () => restartBotProcess('web') },
     compose: { send: (workerId, jid, payload) => composeFromWeb(workerId, jid, payload) },
+    status: { get: () => collectDashboardStatus(), action: (name) => dashboardAction(name) },
     saved: {
       list: async () => (await listSaved()).map((item) => ({
         id: item.id,
@@ -6446,6 +6453,99 @@ async function runImportantRetention() {
     if (!worker.serviceConfig?.important?.retention7d) continue;
     await state.important.store.purgeOlderThan(worker.id, IMPORTANT_RETENTION_DAYS);
   }
+}
+
+// ---------- Web UI status dashboard ----------
+// The disks the bot writes to: project, storage root (statussave/backups), Important archive.
+function dashboardDisks() {
+  const entries = [['Project', ROOT_DIR], ['Storage', state.runtimeConfig?.get('storage.root')], ['Important', state.important?.store?.root || IMPORTANT_ROOT]];
+  const seen = new Set();
+  return entries.filter(([, target]) => target && !seen.has(target) && seen.add(target));
+}
+
+async function collectDashboardStatus() {
+  const now = Date.now();
+  const mem = process.memoryUsage();
+  const disks = await Promise.all(dashboardDisks().map(async ([label, target]) => {
+    const disk = await getDiskInfo(target).catch(() => null);
+    return disk ? { label, path: target, size: disk.size, used: disk.used, free: disk.free } : { label, path: target, missing: true };
+  }));
+  const accounts = [{
+    id: 'me',
+    name: 'Akun utama',
+    phone: (ownUserJid() || '').split('@')[0],
+    connected: Boolean(ownerState.connected),
+    service: 'owner'
+  }, ...(state.workerStore?.list() || []).map((worker) => ({
+    id: worker.id,
+    name: worker.name || `Worker ${worker.id}`,
+    phone: worker.phone || '',
+    connected: Boolean(workerRuntimes.get(worker.id)?.connection?.connected),
+    status: worker.status,
+    service: worker.service || null
+  }))];
+  const [authBackup, recentErrors, ollama] = await Promise.all([
+    authBackupStatus().catch(() => null),
+    recentLogProblems(20).catch(() => []),
+    pingOllama().catch(() => false)
+  ]);
+  return {
+    now,
+    bot: { enabled: isBotEnabled(), uptime: process.uptime(), pid: process.pid, node: process.version },
+    system: {
+      rss: mem.rss, heap: mem.heapUsed, load: os.loadavg(), cpus: os.cpus().length,
+      totalMem: os.totalmem(), freeMem: os.freemem(), hostUptime: os.uptime()
+    },
+    disks,
+    accounts,
+    backups: { data: ownerState.lastDataBackup || null, auth: authBackup },
+    errors: { pending: ownerState.errorReporter?.items?.length || 0, recent: recentErrors },
+    tools: Object.fromEntries(Object.entries(ownerState.tools || {}).map(([key, value]) => [key, Boolean(value)])),
+    ai: {
+      afk: aiChatEnabled() ? aiChat.isEnabled() : null,
+      ollamaHost: ollamaChat.config?.host || '',
+      ollamaModel: ollamaChat.config?.model || '',
+      ollamaUp: ollama
+    }
+  };
+}
+
+// Newest warn/error lines of today's log (JSON lines written by src/logger.js).
+async function recentLogProblems(limit) {
+  const files = (await fs.readdir(LOG_DIR).catch(() => [])).filter((name) => /^bot-\d{4}-\d{2}-\d{2}\.log$/.test(name)).sort();
+  const latest = files.at(-1);
+  if (!latest) return [];
+  const text = await fs.readFile(path.join(LOG_DIR, latest), 'utf8');
+  const problems = [];
+  const lines = text.split('\n');
+  for (let index = lines.length - 1; index >= 0 && problems.length < limit; index -= 1) {
+    if (!lines[index].includes('"level":"error"') && !lines[index].includes('"level":"warn"')) continue;
+    try {
+      const entry = JSON.parse(lines[index]);
+      problems.push({ time: entry.time, level: entry.level, message: entry.message, detail: String(entry.meta?.error || '').slice(0, 300) });
+    } catch { /* partial line */ }
+  }
+  return problems;
+}
+
+async function pingOllama() {
+  const host = String(ollamaChat.config?.host || '').replace(/\/+$/, '');
+  if (!host) return false;
+  const response = await fetch(`${host}/api/tags`, { signal: AbortSignal.timeout(2500) });
+  return response.ok;
+}
+
+async function dashboardAction(action) {
+  if (action === 'backup-auth') {
+    const result = await runAuthBackup();
+    return `Backup auth dibuat: ${result.name} (${formatBytes(result.size)}).`;
+  }
+  if (action === 'pause' || action === 'resume') {
+    await ownerState.botState.setEnabled(action === 'resume');
+    applyBotRuntimeState();
+    return action === 'resume' ? 'Bot aktif kembali.' : 'Bot di-pause.';
+  }
+  throw new UserInputError('Aksi tidak dikenal.');
 }
 
 // ---------- Web UI composer ----------
@@ -6914,7 +7014,7 @@ process.on('uncaughtException', (error) => {
     .finally(() => shutdown('uncaughtException', 1));
 });
 
-export { composeFromWeb, state, workerRuntimes, workerScope, createWorkerScope, onWorkerMessageUpsert, onWorkerReactions, onMessageUpsert, onMessagesReaction, onMessagesUpdate, handleSetup, handleFailure, storageTarget, archiveStatus, handleStatusBrowse, resolveErrorGroup, runConfiguredBackup, expireListeningSessions, rememberContacts };
+export { collectDashboardStatus, composeFromWeb, state, workerRuntimes, workerScope, createWorkerScope, onWorkerMessageUpsert, onWorkerReactions, onMessageUpsert, onMessagesReaction, onMessagesUpdate, handleSetup, handleFailure, storageTarget, archiveStatus, handleStatusBrowse, resolveErrorGroup, runConfiguredBackup, expireListeningSessions, rememberContacts };
 
 if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) main().catch(async (error) => {
   await logger.error('Fatal startup error', { error: error.message });
