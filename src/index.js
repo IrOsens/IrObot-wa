@@ -116,6 +116,7 @@ import { ReminderScheduler, parseDurationMs, createReminder, formatCountdown, li
 import { handleWolCommand, listWol } from './wol.js';
 import { DailyBackupScheduler, sendDataBackupToWhatsApp, createDataBackupFiles } from './backup.js';
 import { AUTH_BACKUP_KEEP, createAuthBackup, listAuthBackups } from './authBackup.js';
+import { hasKeys, parseAiCommand } from './aiCommand.js';
 import { RestoreSessions } from './restore.js';
 import { PendingConfirmStore } from './confirm.js';
 import { CommandAccessStore, PUBLIC_COMMANDS, parseAllowArgs } from './commandAccess.js';
@@ -597,8 +598,7 @@ const HELP_SECTIONS = [
   {
     title: 'AI',
     items: [
-      { name: 'ai', text: ',ai Balas DM otomatis saat AFK' },
-      { name: 'chat', text: ',chat    Tanya model Ollama (bisa baca gambar/stiker)' }
+      { name: 'ai', text: ',ai      Tanya AI (bisa baca gambar/stiker) + atur AFK. Alias ,chat' }
     ]
   },
   {
@@ -673,7 +673,12 @@ const HELP_ALIASES = {
 };
 
 const HELP_DETAILS = {
-  ai: ['Format: ,ai on | ,ai off | ,ai (status). Khusus admin/owner.', 'Saat on, AI membalas DM otomatis menggantikanmu saat AFK, meniru gaya chatmu.', 'Instruksi/persona: ,ai persona <teks> untuk set, ,ai persona untuk lihat, ,ai persona clear untuk hapus.', 'Hanya membaca teks (media diabaikan), hanya DM. Editor instruksi juga akan tersedia di web UI.'],
+  ai: [
+    'Format: ,ai <teks> (alias ,chat). Reply gambar/stiker untuk vision. -think/-nothink untuk pertanyaan itu saja.',
+    'AFK (owner/admin, akun utama): ,ai -afk on|off, -dm on|off, -sticker on|off, -groupmode off|mention|active, -group on|off (di grup), -persona "<teks>"|clear.',
+    'Model (owner/admin): -on/-off (izin tanya publik), -model, -ip, -role, -num, -temp, -think/-nothink, -opt "k=v;k=v", -reset. ,ai -status untuk lihat semua.',
+    'Sintaks lama tetap jalan: ,ai on, ,ai off, ,ai group on, ,ai persona <teks>. Jadwal AFK diatur di web UI.'
+  ],
   setup: ['Format: ,setup [statussave|backup|logs|changedmsg|errors]', ',setup root <path-server>', ',setup <fitur> group <nama-grup|jid>', ',setup <fitur> local [path]', 'Satu tujuan aktif per fitur. Error teknis selalu memakai grup.'],
   stext: ['Format: ,stext [-align justify|left|right|center] [-q 1-99] <teks>', 'Default rata kiri dengan jarak huruf normal; alias: kiri, kanan, tengah, kiri-kanan.', 'Stiker 512×512, Arial hitam, panel putih membulat, low quality sedikit buram. Ukuran font otomatis menyesuaikan isi.', '-q 1-99 menurunkan bitrate stiker (99 bagus, 1 hancur).', 'Contoh: ,stext -align center Halo dunia'],
   help: ['Format: ,help <command>', 'Opsi memakai -nama nilai atau -nama untuk sakelar. Kutip nilai berspasi.', 'Contoh: ,help s, ,help dl.'],
@@ -933,7 +938,6 @@ async function handleHelpDetail(jid, query, context) {
 }
 
 function canShowHelpItem(commandName, jid, context) {
-  if (commandName === 'ai' && !aiChatEnabled()) return false;
   if (context?.workerPublic) return workerPublicCommandAllowed(currentWorker(), commandName);
   if (['cinta', 'test'].includes(commandName) && !workerScope.getStore()) return false;
   return Boolean(state.commandAccess?.canUseAs(commandName, jid, context?.actorJid, { owner: context?.isOwner }));
@@ -4084,8 +4088,6 @@ function aiStatusText() {
   return lines.join('\n');
 }
 
-// ,ai on|off|status — admin/owner only. Auto-reply itself is triggered on incoming DMs,
-// not by this command (see maybeAutoReplyAi).
 // Jaga indikator "mengetik…" tetap tampil selama menunggu jawaban model (bisa lama).
 async function withTypingIndicator(jid, fn) {
   let active = true;
@@ -4128,65 +4130,115 @@ async function collectChatImages(message) {
   }
 }
 
-async function handleOllamaChat(message, command, context) {
+// ,ai (alias ,chat): one command for both AI features. Text (or a replied image) asks the Ollama
+// model; flags change the owner's Codex AFK auto-reply or the Ollama settings. See src/aiCommand.js.
+async function handleAi(message, command, context) {
   const jid = message.key.remoteJid;
   const canConfigure = context.isOwner || context.isAdmin;
-  const { flags, rest } = readCommandFlags(command.rawArgs, {
-    values: ['model', 'ip', 'host', 'role', 'num', 'temp', 'opt'],
-    switches: ['think', 'nothink', 'reset', 'status', 'config', 'on', 'off']
-  });
+  const reply = (text) => sendBotMessage(jid, { text }, { quoted: message });
+  const parsed = parseAiCommand(command.rawArgs);
+  const images = parsed.legacy ? [] : await collectChatImages(message);
+  const asking = Boolean(parsed.text || images.length);
 
-  const text = rest.trim();
-  const images = await collectChatImages(message);
-  const asking = Boolean(text || images.length);
+  // -think / -nothink with a question only affect that one answer; alone they are a saved setting.
+  const thinkOverride = parsed.chat.think ? true : parsed.chat.nothink ? false : undefined;
+  const chatChanges = { ...parsed.chat };
+  if (asking) { delete chatChanges.think; delete chatChanges.nothink; }
 
-  // -think / -nothink: kalau ada pertanyaan, jadi override SEKALI itu saja (tidak disimpan);
-  // kalau tanpa pertanyaan, jadi pengaturan tersimpan.
-  let thinkOverride;
-  if (flags.think) thinkOverride = true;
-  else if (flags.nothink) thinkOverride = false;
-  const configFlags = { ...flags };
-  if (asking) { delete configFlags.think; delete configFlags.nothink; }
-
-  const hasConfigFlag = ['model', 'ip', 'host', 'role', 'num', 'temp', 'opt', 'think', 'nothink', 'reset', 'on', 'off']
-    .some((key) => configFlags[key] !== undefined);
-
-  if (hasConfigFlag) {
-    if (!canConfigure) throw new UserInputError('Hanya owner/admin yang bisa mengubah pengaturan ,chat.');
-    const changes = await ollamaChat.setConfig(configFlags);
-    const summary = changes.length ? changes.map((c) => `• ${c}`).join('\n') : '(tidak ada yang berubah)';
-    if (!asking) {
-      await sendBotMessage(jid, { text: `✅ Pengaturan ,chat diperbarui:\n${summary}\n\n${formatOllamaConfig(ollamaChat.config)}` }, { quoted: message });
-      return;
-    }
+  const notes = [];
+  if (hasKeys(parsed.afk)) {
+    if (!canConfigure) throw new UserInputError('Hanya owner/admin yang bisa mengatur AI AFK.');
+    if (workerScope.getStore()) throw new UserInputError('AI AFK hanya untuk akun utama.');
+    if (!aiChatEnabled()) throw new UserInputError('AI AFK belum diaktifkan di server (AI_CODEX_ENABLED belum di-set).');
+    notes.push(...await applyAfkChanges(jid, parsed.afk, context));
   }
-
-  if ((flags.status || flags.config) && !asking) {
-    await sendBotMessage(jid, { text: formatOllamaConfig(ollamaChat.config) }, { quoted: message });
-    return;
+  if (hasKeys(chatChanges)) {
+    if (!canConfigure) throw new UserInputError('Hanya owner/admin yang bisa mengubah pengaturan model AI.');
+    const changes = await ollamaChat.setConfig(chatChanges);
+    notes.push(...(changes.length ? changes : ['(pengaturan model tidak berubah)']));
   }
 
   if (!asking) {
-    await sendBotMessage(jid, {
-      text: [
-        `💬 *${COMMAND_PREFIX}chat <teks>* — tanya model Ollama di PC utama.`,
-        'Reply gambar/stiker + ,chat untuk vision. Tiap ,chat chat baru (tanpa ingatan).',
-        'Pakai -think / -nothink untuk nyalakan/matikan "mikir" di pertanyaan itu.',
-        '',
-        'Flag (owner/admin): -on/-off, -model, -ip, -role, -num, -temp, -think/-nothink, -opt "k=v;k=v", -reset, -status',
-        'Persona & on/off juga bisa diatur di Web UI (halaman AI).'
-      ].join('\n')
-    }, { quoted: message });
+    if (notes.length) await reply(`✅ AI diperbarui:\n${notes.map((note) => `• ${note}`).join('\n')}`);
+    else if (parsed.status) await reply(aiFullStatusText(canConfigure));
+    else await reply(aiUsageText(canConfigure));
     return;
   }
 
-  // Saat OFF, owner/admin tetap bisa pakai; orang lain diabaikan diam-diam.
+  // While asking is switched off, owner/admin may still ask; everyone else is ignored silently.
   if (!ollamaChat.isEnabled() && !canConfigure) return;
+  await askAiModel(message, { text: parsed.text, images, think: thinkOverride });
+}
 
-  // Berbagi persona dengan fitur ,ai supaya gayanya konsisten (santai & nggak kaku).
+async function applyAfkChanges(jid, afk, context) {
+  const notes = [];
+  if (afk.enabled !== undefined) {
+    await aiChat.setEnabled(afk.enabled);
+    await logger.info('AI mode toggled', { enabled: afk.enabled, actor: context.actorJid }).catch(() => {});
+    notes.push(afk.enabled ? 'AFK: AKTIF — DM dibalas otomatis menggantikanmu.' : 'AFK: nonaktif.');
+  }
+  if (afk.dm !== undefined) { await aiChat.setDmEnabled(afk.dm); notes.push(`AFK balas DM: ${afk.dm ? 'on' : 'off'}.`); }
+  if (afk.sticker !== undefined) { await aiChat.setStickerReplies(afk.sticker); notes.push(`AFK balas stiker: ${afk.sticker ? 'on' : 'off'}.`); }
+  if (afk.groupMode !== undefined) { await aiChat.setGroupMode(afk.groupMode); notes.push(`AFK mode grup: ${afk.groupMode}.`); }
+  if (afk.group !== undefined) notes.push(await applyAfkGroup(jid, afk.group));
+  if (afk.persona !== undefined) {
+    await aiChat.setPersona(afk.persona);
+    notes.push(afk.persona ? `Persona disimpan (${Array.from(afk.persona).length} karakter).` : 'Persona dihapus, kembali ke gaya default.');
+  }
+  if (afk.showPersona) {
+    const current = aiChat.persona?.trim() || '(belum diatur)';
+    notes.push(`Persona saat ini:\n${current}\nUbah: ${COMMAND_PREFIX}ai -persona "<teks>" · hapus: ${COMMAND_PREFIX}ai -persona clear`);
+  }
+  return notes;
+}
+
+// on/off for this group; null only reports the current state.
+async function applyAfkGroup(jid, enabled) {
+  if (!jid.endsWith('@g.us')) throw new UserInputError(`Jalankan ${COMMAND_PREFIX}ai -group on di dalam grup yang ingin diaktifkan.`);
+  if (isSystemGroupJid(jid)) throw new UserInputError('Grup ini terkonfigurasi sebagai tujuan sistem, tidak bisa diikutkan AI.');
+  const store = state.important?.store;
+  if (enabled === null) {
+    const on = Boolean((await store?.chat?.('me', jid))?.aiReply);
+    return `AFK di grup ini: ${on ? 'AKTIF' : 'nonaktif'}. Ubah: ${COMMAND_PREFIX}ai -group on|off`;
+  }
+  await store?.updateChat?.('me', jid, { aiReply: enabled ? true : undefined, isGroup: true, lastTs: Date.now() });
+  const extra = enabled && aiChat.groupMode === 'mention' ? ' (hanya saat di-tag)' : '';
+  return enabled ? `AFK diaktifkan di grup ini${extra}. Aktif selama AFK nyala.` : 'AFK dimatikan di grup ini.';
+}
+
+function aiUsageText(canConfigure) {
+  const lines = [
+    `🤖 *${COMMAND_PREFIX}ai <teks>* — tanya model AI (Ollama di PC utama). Alias: ${COMMAND_PREFIX}chat.`,
+    `Reply gambar/stiker + ${COMMAND_PREFIX}ai untuk vision. Tiap pertanyaan berdiri sendiri.`,
+    '-think / -nothink: nyalakan/matikan "mikir" untuk pertanyaan itu.'
+  ];
+  if (canConfigure) {
+    lines.push(
+      '',
+      '*AFK (balas otomatis menggantikanmu, akun utama):*',
+      '-afk on|off · -dm on|off · -sticker on|off · -groupmode off|mention|active',
+      '-group on|off (di dalam grup) · -persona "<teks>" | clear',
+      '',
+      '*Model:* -on/-off (izin tanya publik) · -model · -ip · -role · -num · -temp · -think/-nothink · -opt "k=v;k=v" · -reset',
+      `-status untuk lihat semua. Sintaks lama (${COMMAND_PREFIX}ai on, ${COMMAND_PREFIX}ai persona …) tetap jalan.`
+    );
+  }
+  return lines.join('\n');
+}
+
+function aiFullStatusText(canConfigure) {
+  const parts = [];
+  if (canConfigure) parts.push(aiStatusText());
+  parts.push(formatOllamaConfig(ollamaChat.config));
+  return parts.join('\n\n');
+}
+
+async function askAiModel(message, { text, images, think }) {
+  const jid = message.key.remoteJid;
+  // Shares the AFK persona so both features answer in the same style.
   const persona = aiChat.persona?.trim() || '';
   const sendAnswer = async (answer) => {
-    // Pesan panjang dipecah jadi beberapa bagian berurutan supaya tidak terpotong di WhatsApp.
+    // Long answers are split into ordered parts so WhatsApp doesn't cut them off.
     const parts = splitMessage(answer);
     for (let i = 0; i < parts.length; i++) {
       await sendBotMessage(jid, { text: parts[i] }, i === 0 ? { quoted: message } : {});
@@ -4194,11 +4246,11 @@ async function handleOllamaChat(message, command, context) {
   };
 
   try {
-    const answer = await withTypingIndicator(jid, () => ollamaChat.ask({ text, images, persona, think: thinkOverride }));
+    const answer = await withTypingIndicator(jid, () => ollamaChat.ask({ text, images, persona, think }));
     await sendAnswer(answer);
   } catch (error) {
-    // Ollama di PC utama sering mati/putus. Kalau model ChatGPT milik ,ai (Codex) tersedia dan ada
-    // teks untuk ditanyakan, pakai itu sebagai cadangan supaya chat tetap terjawab.
+    // The PC running Ollama is often off. If the Codex model is available and there is text,
+    // answer with it instead so the question still gets a reply.
     if (aiChatEnabled() && text.trim()) {
       try {
         const prompt = images.length
@@ -4213,66 +4265,6 @@ async function handleOllamaChat(message, command, context) {
     }
     await sendBotMessage(jid, { text: `⚠️ ${error?.message || 'Gagal menghubungi model.'}` }, { quoted: message });
   }
-}
-
-async function handleAiChat(message, command, context) {
-  const jid = message.key.remoteJid;
-  const sub = (command.args[0] || '').toLowerCase();
-  if (!aiChatEnabled()) {
-    await sendBotMessage(jid, { text: aiStatusText() }, { quoted: message });
-    return;
-  }
-  if (sub === 'on' || sub === 'off') {
-    await aiChat.setEnabled(sub === 'on');
-    await logger.info('AI mode toggled', { enabled: sub === 'on', actor: context.actorJid }).catch(() => {});
-    const text = sub === 'on'
-      ? '🤖 Mode AI dinyalakan. Aku akan membalas DM menggantikanmu saat kamu AFK.'
-      : '🤖 Mode AI dimatikan.';
-    await sendBotMessage(jid, { text }, { quoted: message });
-    return;
-  }
-  if (sub === 'group' || sub === 'grup') {
-    if (!jid.endsWith('@g.us')) {
-      await sendBotMessage(jid, { text: `Jalankan ${COMMAND_PREFIX}ai group on di dalam grup yang ingin diaktifkan.` }, { quoted: message });
-      return;
-    }
-    if (isSystemGroupJid(jid)) {
-      await sendBotMessage(jid, { text: 'Grup ini terkonfigurasi sebagai tujuan sistem, tidak bisa diikutkan AI.' }, { quoted: message });
-      return;
-    }
-    const store = state.important?.store;
-    const op = (command.args[1] || '').toLowerCase();
-    if (op === 'on' || op === 'off') {
-      await store?.updateChat?.('me', jid, { aiReply: op === 'on' ? true : undefined, isGroup: true, lastTs: Date.now() });
-      const extra = op === 'on' && aiChat.groupMode === 'mention' ? ' (hanya saat di-tag)' : '';
-      await sendBotMessage(jid, { text: op === 'on' ? `🤖 AI diaktifkan di grup ini${extra}. Aktif selama Mode AI nyala.` : '🤖 AI dimatikan di grup ini.' }, { quoted: message });
-      return;
-    }
-    const on = Boolean((await store?.chat?.('me', jid))?.aiReply);
-    await sendBotMessage(jid, { text: `AI di grup ini: ${on ? 'AKTIF' : 'nonaktif'}.\nUbah: ${COMMAND_PREFIX}ai group on / ${COMMAND_PREFIX}ai group off` }, { quoted: message });
-    return;
-  }
-  if (sub === 'persona' || sub === 'instruksi') {
-    const op = (command.args[1] || '').toLowerCase();
-    const rest = command.rawArgs.replace(/^\s*\S+\s*/, ''); // buang kata 'persona'/'instruksi'
-    if (['clear', 'hapus', 'reset', 'kosong'].includes(op)) {
-      await aiChat.setPersona('');
-      await sendBotMessage(jid, { text: '🧹 Persona AI dihapus. Balasan kembali ke gaya default.' }, { quoted: message });
-      return;
-    }
-    const value = op === 'set' ? rest.replace(/^set\s*/i, '') : rest;
-    if (!value.trim()) {
-      const current = aiChat.persona?.trim() ? aiChat.persona.trim() : '(belum diatur)';
-      await sendBotMessage(jid, {
-        text: `📝 Instruksi/persona AI saat ini:\n\n${current}\n\nSet: ${COMMAND_PREFIX}ai persona <teks>\nHapus: ${COMMAND_PREFIX}ai persona clear`
-      }, { quoted: message });
-      return;
-    }
-    await aiChat.setPersona(value);
-    await sendBotMessage(jid, { text: `✅ Persona AI disimpan (${Array.from(value.trim()).length} karakter).` }, { quoted: message });
-    return;
-  }
-  await sendBotMessage(jid, { text: aiStatusText() }, { quoted: message });
 }
 
 // --- AI auto-reply ("balas menggantikan saya saat AFK"). Fase 1: DM teks saja. ---
@@ -4433,10 +4425,8 @@ async function handleCommand(message, command, context = commandContext(message)
       await handleHelp(jid, command, context);
       break;
     case 'ai':
-      await handleAiChat(message, command, context);
-      break;
     case 'chat':
-      await handleOllamaChat(message, command, context);
+      await handleAi(message, command, context);
       break;
     case 'status':
       if ((command.args[0] || '').toLowerCase() === 'bot') await handleStatusBot(jid);
@@ -4748,7 +4738,7 @@ async function onMessageUpsert(event) {
       state.viewOnceCache.remember(message);
       rememberSoundSticker(message);
       if (!message.message?.protocolMessage) await maybeMirrorChangedMessage(message);
-      if (command?.name === 'ai' && event.type !== 'notify') continue;
+      if (['ai', 'chat'].includes(command?.name) && event.type !== 'notify') continue;
       const archiveDm = command?.name === 's' && canUseArchivedSticker(message, context)
         && importantStickerLink(parseStickerCommand(command.rawArgs).url);
       if (context.isOwner && adminWorkerSession && !archiveDm && await handleAdminSessionMessage(message, text, command)) continue;
@@ -5801,7 +5791,6 @@ async function handleWorkerAllow(worker, jid, command) {
   const updated = await state.workerStore.setPublicChat(worker.id, jid, enabled);
   const commands = [...WORKER_PUBLIC_COMMANDS]
     .filter((name) => workerPublicCommandAllowed(updated, name))
-    .filter((name) => name !== 'ai' || aiChatEnabled())
     .map((name) => `${COMMAND_PREFIX}${name}`)
     .join(', ');
   await sendText(jid, [

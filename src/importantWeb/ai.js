@@ -185,7 +185,7 @@ async function loadChatConfig() {
 }
 
 $('chat-enabled').addEventListener('change', async (event) => {
-  try { await api('/api/chatcfg', 'PUT', { enabled: event.target.checked }); toast(event.target.checked ? 'Bot ,chat dinyalakan.' : 'Bot ,chat dimatikan.'); }
+  try { await api('/api/chatcfg', 'PUT', { enabled: event.target.checked }); toast(event.target.checked ? 'Tanya ,ai dinyalakan.' : 'Tanya ,ai dimatikan.'); }
   catch (error) { if (error.message !== 'unauth') toast(error.message); }
 });
 
@@ -205,7 +205,7 @@ $('save-chat').addEventListener('click', async () => {
 });
 
 $('reset-chat').addEventListener('click', async () => {
-  if (!window.confirm('Reset semua pengaturan ,chat ke default?')) return;
+  if (!window.confirm('Reset semua pengaturan model ,ai ke default?')) return;
   try { await api('/api/chatcfg', 'PUT', { reset: true }); await loadChatConfig(); toast('Direset ke default.'); }
   catch (error) { if (error.message !== 'unauth') toast(error.message); }
 });

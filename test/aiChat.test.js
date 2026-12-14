@@ -76,13 +76,14 @@ test('enabled flag and persona persist across load', async () => {
   await fs.rm(file, { force: true });
 });
 
-test('ai is owner/admin-only — not a public or worker command', () => {
-  assert.equal(PUBLIC_COMMANDS.has('ai'), false);
-  assert.equal(WORKER_PUBLIC_COMMANDS.has('ai'), false);
-  assert.equal(WORKER_DEFAULT_COMMANDS.has('ai'), false);
-
+test('ai is public like its alias chat (AFK settings are gated inside the handler)', () => {
+  for (const name of ['ai', 'chat']) {
+    assert.equal(PUBLIC_COMMANDS.has(name), true);
+    assert.equal(WORKER_PUBLIC_COMMANDS.has(name), true);
+    assert.equal(WORKER_DEFAULT_COMMANDS.has(name), true);
+  }
   const access = new CommandAccessStore();
   access.data.chats['g@g.us'] = true; // chat opened with ,allow here on
-  assert.equal(access.canUseAs('ai', 'g@g.us', 'someone@s.whatsapp.net'), false); // public denied
-  assert.equal(access.canUseAs('ai', 'g@g.us', 'someone@s.whatsapp.net', { owner: true }), true);
+  assert.equal(access.canUseAs('ai', 'g@g.us', 'someone@s.whatsapp.net'), true);
+  assert.equal(access.canUseAs('ai', 'closed@g.us', 'someone@s.whatsapp.net'), false);
 });

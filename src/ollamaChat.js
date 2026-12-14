@@ -92,8 +92,8 @@ export function applyChatFlags(config, flags) {
     const base = defaultConfig();
     return { config: base, changes: ['Semua pengaturan dikembalikan ke default.'] };
   }
-  if (flags.on) { next.enabled = true; changes.push('bot ,chat = ON'); }
-  if (flags.off) { next.enabled = false; changes.push('bot ,chat = OFF'); }
+  if (flags.on) { next.enabled = true; changes.push('tanya ,ai = ON'); }
+  if (flags.off) { next.enabled = false; changes.push('tanya ,ai = OFF (owner/admin tetap bisa)'); }
   if (flags.model) { next.model = String(flags.model).trim(); changes.push(`model = ${next.model}`); }
   const hostRaw = flags.ip ?? flags.host;
   if (hostRaw) { next.host = normalizeHost(hostRaw); changes.push(`host = ${next.host}`); }
@@ -157,7 +157,7 @@ export function formatConfig(config) {
   const isDefault = instr === DEFAULT_INSTRUCTION.trim();
   const instrText = isDefault ? '(default)' : `custom (${instr.length} karakter)`;
   return [
-    '⚙️ *Pengaturan ,chat (Ollama)*',
+    '⚙️ *Pengaturan model ,ai (Ollama)*',
     `• status: ${config.enabled === false ? 'OFF (dimatikan)' : 'ON'}`,
     `• host: ${config.host}`,
     `• model: ${config.model}`,
@@ -254,7 +254,7 @@ export class OllamaChat {
     }
     const data = await response.json().catch(() => null);
     const answer = cleanAnswer(data?.message?.content || '');
-    if (!answer) throw new Error('Model habis "mikir" sebelum sempat jawab. Coba ulangi, atau naikkan num_predict (,chat -num 2000) / matikan think.');
+    if (!answer) throw new Error('Model habis "mikir" sebelum sempat jawab. Coba ulangi, atau naikkan num_predict (,ai -num 2000) / matikan think.');
     return answer.slice(0, MAX_ANSWER_LENGTH);
   }
 }

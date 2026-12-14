@@ -28,7 +28,7 @@
   <p id="unavailable" class="error" hidden>Fitur AI belum diaktifkan di server (AI_CODEX_ENABLED belum di-set).</p>
 
   <section class="ai-card">
-    <h2>Status</h2>
+    <h2>Status AFK</h2>
     <label class="ai-switch"><input id="enabled" type="checkbox"> <span>Mode AI aktif (sakelar utama)</span></label>
     <label class="ai-switch"><input id="dm-enabled" type="checkbox"> <span>Balas DM pribadi</span></label>
     <label class="ai-switch"><input id="sticker-replies" type="checkbox"> <span>Sesekali balas pakai stiker lama di chat itu</span></label>
@@ -95,9 +95,9 @@
   </section>
 
   <section class="ai-card">
-    <h2>Chat (Ollama) — <code>,chat</code></h2>
-    <p class="muted">Model Ollama di PC utama. Tiap <code>,chat</code> adalah percakapan baru (tanpa ingatan). Persona di bawah ini khusus <code>,chat</code> dan digabung dengan persona AI di atas.</p>
-    <label class="ai-switch"><input id="chat-enabled" type="checkbox"> <span>Bot <code>,chat</code> aktif</span></label>
+    <h2>Tanya AI (Ollama) — <code>,ai &lt;teks&gt;</code></h2>
+    <p class="muted">Model Ollama di PC utama. Tiap <code>,ai &lt;teks&gt;</code> (alias <code>,chat</code>) adalah pertanyaan baru. Persona di bawah ini khusus tanya-jawab dan digabung dengan persona AI di atas.</p>
+    <label class="ai-switch"><input id="chat-enabled" type="checkbox"> <span>Tanya <code>,ai</code> untuk publik aktif</span></label>
     <div class="config-row" style="margin-top:10px">
       <span class="config-label">Host (ip:port)</span>
       <div class="config-edit"><input id="chat-host" type="text" style="width:240px" placeholder="http://100.116.176.90:11434"></div>
@@ -119,7 +119,7 @@
       <span class="config-label">Opsi lain</span>
       <div class="config-edit"><input id="chat-options" type="text" style="width:240px" placeholder="top_p=0.9;top_k=40"></div>
     </div>
-    <p class="muted" style="margin-top:12px">Instruksi / Persona <code>,chat</code> — ini instruksi lengkap yang dikirim ke model. Edit bebas; kosongkan lalu simpan untuk kembali ke default.</p>
+    <p class="muted" style="margin-top:12px">Instruksi / Persona tanya-jawab — ini instruksi lengkap yang dikirim ke model. Edit bebas; kosongkan lalu simpan untuk kembali ke default.</p>
     <textarea id="chat-instruction" rows="10" placeholder="Contoh: gaya santai, kocak, sarkas, pakai 'njir'/'wkwk', bebas ngumpat, jangan formal..."></textarea>
     <div class="ai-actions">
       <button id="save-chat" type="button">Simpan chat</button>
