@@ -106,7 +106,11 @@ export class WorkerConnection {
     };
 
     sock.ev.on('creds.update', saveCreds);
-    sock.ev.on('messages.upsert', (event) => enqueue(this.handlers.onMessages, event));
+    sock.ev.on('messages.upsert', (event) => {
+      // Game answers are timed, so they are judged before waiting behind a slow command.
+      try { this.handlers.onMessagesArrived?.(event); } catch (error) { this.logger.error('Worker handler failed', { worker: this.label, error: error.message }); }
+      enqueue(this.handlers.onMessages, event);
+    });
     sock.ev.on('messages.reaction', (updates) => enqueue(this.handlers.onReactions, updates));
     if (this.handlers.onContacts) {
       const onContacts = (contacts) => { try { this.handlers.onContacts(contacts); } catch { /* names are best-effort */ } };

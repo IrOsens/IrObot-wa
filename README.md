@@ -139,11 +139,13 @@ Pakai `npm run service:install -- --as-root` kalau memang ingin tetap root. Saat
 
 - Media: `,s`, `,stext`, `,smeme`, `,sb`, `,m`, `,resend`, `,qr`, `,topdf`, `,toimg`, `,tovideo`, `,stimpa`, `,dl` (alias `,yt`, `,ig`, `,tt`)
 - Progres command yang butuh waktu (`,s`, `,smeme`, `,sb`, `,m`, `,rs`, `,stext`, `,toimg`, `,dl`/`,yt`/`,ig`/`,tt`, `,end` sesi stiker/video/PDF) tampil sebagai reaction di pesan command: 🤔 menunggu → 1️⃣…🔟 berjalan → ✅ selesai (❌ gagal, pesan error tetap dikirim). Tidak ada lagi pesan "⏳ …" yang diedit.
+- `,m <judul> | <lirik>` memotong lagu mulai dari baris lirik itu sampai selesai (lirik bertimestamp dari lrclib.net); `,m <judul> -start 1:05 -end 2:10` memotong berdasarkan waktu. `,dl <link> | <lirik>` juga bisa untuk video/audio lagu.
 - `,s -m <judul lagu>` (reply gambar/video/stiker) memakai lagu dari `,m` sebagai audio stiker; `-start`/`-end` memilih bagian lagunya. Judul untuk `-m`/`-sb` tidak perlu dikutip.
 - Reminder/task: `,task list|add|loop|repeat|record|pause|stop|resume|del`, `,remindme <teks> -duration <durasi>`
 - Save: `,save`, `,save update`, `,load`, `,load <id|judul>`, `,load del <id|judul>`, `,load rename <id|judul> <judul-baru>`
 - Note/link: `,note list|add|get|del|rename`, `,link list|add|get|del|rename`
 - AI: `,ai <teks>` (alias `,chat`) untuk bertanya; AFK lewat flag `,ai -afk on|off`, `-dm`, `-sticker`, `-groupmode`, `-group on|off`, `-persona`; `,ai -status`
+- Game: `,game kata [-easy|-normal|-hard]`, `,game join|keluar|ready|stop`, `,kbbi <kata>`
 - Utility: `,info`, `,typing`, `,status`, `,status bot`, `,health`, `,serverinfo`, `,services`, `,wol`, `,backup`, `,backup auth`, `,restore`, `,clear`, `,update`, `,pull`, `,restartbot`, `,allow`, `,admin`, `,pause`, `,resume`, `,anticall`, `,changedmsg`, `,statussave`, `,config`, `,webhook`, `,log`, `,net`, `,button`
 - Worker: `,jadibot`, `,jadibot -kode`, `,worker list|info|session|exit|service|default|key`, `,cinta`
 - Session: `,end`, `,cancel`, `,confirm`
@@ -172,6 +174,16 @@ Sticker:
 - Bot hanya menurunkan kualitas/resolusi lebih lanjut jika diperlukan agar ukuran sticker dapat dikirim WhatsApp.
 - Jika stiker sumber punya audio, `,s` membawa audio itu. Untuk reply ke stiker lama yang audionya belum pernah diterima bot, kirim ulang stiker ke chat sebelum memakai `,s`.
 
+Sambung kata (`,game kata`):
+
+- Di grup atau DM, satu permainan per chat, 1–6 pemain. Main sendiri berlangsung sampai nyawa habis dan menampilkan skor. `,game kata` membuka lobi dan penyelenggara otomatis jadi pemain pertama; lobi tutup sendiri setelah 10 menit.
+- Ikut dengan reaction `✅`/`👍`/`❤️` di pesan lobi atau `,game join`; keluar dengan `❌`/`👎`/`❎` atau `,game keluar`.
+- `,game ready` memulai (penyelenggara, owner, admin bot, atau operator worker `important`). `,game stop` menghentikan (penyelenggara, owner, admin bot, atau operator worker yang menjalankan game).
+- Pemain yang sedang giliran mengetik satu kata KBBI tanpa command. Kata harus sesuai awalan, minimal 3 huruf, dan belum dipakai siapa pun. Salah diberi reaction: 🔤 awalan, 🔁 sudah dipakai, ❌ bukan kata KBBI.
+- 3 nyawa per pemain. Salah jawab boleh coba lagi; nyawa hanya berkurang saat waktu habis. Waktu per giliran memendek: easy 30→15 detik, normal 25→10, hard 20→7; akhiran 2–3 huruf makin sering sampai 30 kata.
+- Game dijalankan akun yang membuka lobi (akun utama atau worker); akun bot lain diam. Worker dengan service `important` selalu bisa memakai `,game` walau command default-nya mati. Giliran tidak dihitung dalam batas balasan worker. Permainan hilang saat bot restart.
+- Daftar kata diunduh sekali dari GitHub ke `data/kbbi-words.txt`. `,kbbi <kata>` mengambil arti dari API tidak resmi `kbbi.raf555.dev`.
+
 QR code:
 
 - Langsung: `,qr <pesan>`. Hasil dikirim sebagai reply pada pesan command.
@@ -190,7 +202,7 @@ Operasional:
 - `,allow here on|off` membuka/menutup akses publik di chat/grup tempat command dikirim.
 - `,allow all on|off` membuka/menutup akses publik di semua chat/grup.
 - Legacy `true|false` tetap didukung untuk `,allow`.
-- Akses publik berlaku untuk `,help`, `,s`, `,stext`, `,smeme`, `,sb`, `,m`, `,resend`/`,rs`, `,qr`, `,tovideo`, `,stimpa`, `,dl`/`,yt`/`,ig`/`,tt`, `,ai`/`,chat`, dan `,jadibot` (balasan `,allow` menampilkan daftar ini).
+- Akses publik berlaku untuk `,help`, `,s`, `,stext`, `,smeme`, `,sb`, `,m`, `,resend`/`,rs`, `,qr`, `,tovideo`, `,stimpa`, `,dl`/`,yt`/`,ig`/`,tt`, `,ai`/`,chat`, `,game`, `,kbbi`, dan `,jadibot` (balasan `,allow` menampilkan daftar ini).
 - `,help` dinamis: publik hanya melihat command publik, admin tambahan melihat command yang boleh dia pakai, owner melihat semuanya. `,help <command|prefix>` menampilkan detail atau kandidat command.
 - `,admin list|add|del <nomor|id>` mengelola admin tambahan. Hanya owner/session WhatsApp yang bisa menjalankannya.
 - Admin tambahan hanya aktif saat akses publik chat/all terbuka, dan tetap tidak bisa memakai command server/security seperti `,admin`, `,pause`, `,worker`, `,backup`, `,restore`, `,update`, dan `,restartbot`.
@@ -381,6 +393,7 @@ Service `important`:
 - Login memakai key dari `,worker key` (hanya hash scrypt yang disimpan). Maksimal 5 percobaan salah per 15 menit per IP. Login bertahan 7 hari atau sampai `,worker key reset`.
 - Tiap worker `important` punya tab sendiri. Di ⚙️ Pengaturan: **Hapus semua data** (pesan, media, foto profil worker itu dihapus dari server) dan **Auto-hapus 7 hari** (dicek tiap jam; pesan dan media lebih dari 7 hari dihapus).
 - Di header chat: tombol ⬇️ **Download chat** (file `.txt` berisi `[waktu] nama : pesan`, media ditulis `[stiker]`, `[video]`, dll.) dan toggle **Log** per kontak/grup. Kalau off (abu-abu), pesan baru dari chat itu tidak dicatat sama sekali (termasuk media) sampai dinyalakan lagi.
+- **Arsip chat** (khusus Web UI, WhatsApp di HP tidak berubah): tombol arsip di kanan tiap DM/grup pada daftar chat (muncul saat kursor di atasnya; di HP selalu tampil) memindahkan chat itu ke baris **Arsip** di atas daftar. Buka baris itu untuk melihat semua chat yang diarsipkan dan mengeluarkannya lagi. Berlaku per akun dan tersimpan di server, jadi sama di semua perangkat. Chat di arsip tetap dicatat, tetap bisa memunculkan notifikasi, dan tetap di arsip saat ada pesan baru. Pencarian dari daftar utama juga menemukan chat arsip (berlabel `Arsip`).
 - Stiker beraudio: klik untuk putar audio, animasinya ikut mulai dari awal supaya sinkron.
 - Pesan yang diedit, dihapus, atau sekali lihat tampil abu-abu transparan (termasuk medianya) dengan label `edited`, `deleted`, atau `view once`; teks sebelum diedit ikut ditampilkan. Reaksi tampil di bawah bubble beserta nama yang bereaksi. Stiker beraudio diputar sekali saat diklik (tanpa pemutar terpisah, ikon 🔊 di pojok). Menu ⋮ di pojok stiker untuk download: stiker beraudio jadi MP4 dengan audionya, stiker bergerak jadi GIF, stiker diam jadi PNG.
 - Media di atas 50 MB hanya dicatat keterangannya. Pasang dengan `,worker service <id|nomor> important`.
@@ -388,7 +401,7 @@ Service `important`:
 - **Kirim dari web**: di bawah tiap chat ada kolom ketik, tombol 📎 (lampirkan media) di kiri, dan tombol kirim. Pesan terkirim dari akun tab itu (akun utama atau worker). Untuk membalas: tombol balas di samping bubble, atau geser pesan ke kanan di HP.
 - **Command dari web**: teks diawali `,` tidak dikirim ke WhatsApp. Command dijalankan di server seolah diketik di HP, dan yang terkirim ke chat **hanya hasilnya** (stiker, media, jawaban `,ai`). Pesan progres, instruksi, dan error bot hanya muncul di kotak **Log bot** di web. Jika command gagal, tidak ada apa pun yang terkirim. Contoh: balas sebuah stiker di web lalu ketik `,stimpa …` atau `,s -q 50`. Media yang dibalas diambil dari arsip terenkripsi (harus sudah tercatat). Upload maksimal 64 MB.
 - **Command bersesi dari web** (`,stimpa`, `,qr`, `,tovideo`, PDF, restore): gambar instruksi seperti kanvas stimpa tidak dikirim ke chat. Gambarnya tampil di Log bot dengan tombol **Unduh gambar**. Selama sesi aktif, pesan atau unggahan 📎 berikutnya dari web masuk ke sesi (tidak terkirim ke chat), lalu `,end` mengirim hasilnya saja.
-- **Koleksi stiker** (tombol stiker di samping 📎): setiap stiker yang **diterima** akun utama dan worker important otomatis dikumpulkan. Ada satu tab per akun, berlabel nama WhatsApp akun itu (mis. `ryo`, `Toko`), dan tiap akun menyimpan **50 stiker terbaru**. Kalau ada stiker baru melebihi 50, yang terlama dihapus. Stiker yang sama hanya disimpan sekali dan naik ke atas. Klik stiker untuk mengirimnya dari akun tab yang sedang dibuka (stiker milik akun lain juga bisa dipakai); stiker yang dipakai naik lagi ke atas daftarnya. Tekan ☆ untuk memasukkannya ke tab **Favorit** (bersama untuk semua akun), yang tidak pernah terhapus otomatis. Chat dengan log mati tidak dikumpulkan. File stiker dienkripsi di `<important root>/stickers`. "Hapus semua data" sebuah akun ikut mengosongkan tab stikernya (favorit tetap).
+- **Koleksi stiker** (tombol stiker di samping 📎): setiap stiker yang **diterima** akun utama, worker `important`, dan worker `second` otomatis dikumpulkan. Ada satu tab per akun, berlabel nama WhatsApp akun itu (mis. `ryo`, `Toko`), dan tiap akun menyimpan **50 stiker terbaru** (worker `second`: **100**). Kalau ada stiker baru melebihi batas itu, yang terlama dihapus. Stiker yang sama hanya disimpan sekali dan naik ke atas. Klik stiker untuk mengirimnya dari akun tab yang sedang dibuka (stiker milik akun lain juga bisa dipakai); stiker yang dipakai naik lagi ke atas daftarnya. Tekan ☆ untuk memasukkannya ke tab **Favorit** (bersama untuk semua akun), yang tidak pernah terhapus otomatis. Chat dengan log mati tidak dikumpulkan. File stiker dienkripsi di `<important root>/stickers`. "Hapus semua data" sebuah akun ikut mengosongkan tab stikernya (favorit tetap).
 - **Halaman Tersimpan `/saved`**: daftar semua `,save` dengan pratinjau isinya (foto, stiker, video, audio, dokumen, teks). Tombol: salin `,load <nama>`, kirim ke DM akun utama, hapus.
 - **Navigasi**: Log chat, AI, Tersimpan, dan Dashboard ada di header (desktop) atau bar bawah (HP); halaman AI dan Dashboard punya tombol kembali ke log chat.
 - **Dashboard `/status`**: pita di atas langsung menyimpulkan kondisi bot (normal / perlu dicek, beserta daftar masalahnya: akun offline, disk hampir penuh, backup sesi belum ada atau lebih dari sehari, Ollama tidak terjangkau, error di log satu jam terakhir). Di bawahnya: status bot, memori/load, disk (project, storage root, arsip Important), backup data & auth terakhir, status AI/Ollama, tool sistem, semua akun WhatsApp online/offline, dan error/peringatan terbaru dari log hari ini. Refresh tiap 10 detik. Tombol: backup auth sekarang, pause/resume, restart.
@@ -401,8 +414,10 @@ Service `important`:
 
 Service `second`:
 
-- Sama seperti `important` (semua chat dicatat dan tampil di Web UI), ditambah: worker ini mengirim notifikasi ke **DM akun utama**, jadi HP berbunyi (pesan yang dikirim akun utama ke dirinya sendiri tidak memunculkan notifikasi).
-- Yang dikirim: pesan dengan **trigger word** dari akun mana pun yang notifikasinya tidak mati (maksimal 1 per chat per menit), **reminder** `,remind` (kalau worker second offline, reminder tetap ke grup target seperti biasa), dan **notifikasi bot** ke pemilik (worker terhubung/logout, dsb.). Persetujuan `,jadibot` tetap di chat akun utama.
+- Ringan: hanya mengumpulkan **stiker yang diterima** (100 terbaru, di tab stikernya pada panel stiker Web UI) dan mengirim notifikasi. Pesan lain diabaikan: media tidak diunduh, chat tidak dicatat, tidak ada tab chat, tidak memicu notifikasi, dan tidak ada command (`,worker default` tidak berlaku; grup yang pernah dibuka dengan `,allow here on` ditutup).
+- Log chat dari saat worker masih memakai `important` tidak dihapus; pasang `important` lagi untuk membukanya.
+- Notifikasi dikirim ke **DM akun utama**, jadi HP berbunyi (pesan yang dikirim akun utama ke dirinya sendiri tidak memunculkan notifikasi).
+- Yang dikirim: pesan dengan **trigger word** dari akun utama atau worker `important` yang notifikasinya tidak mati (maksimal 1 per chat per menit), **reminder** `,remind` (kalau worker second offline, reminder tetap ke grup target seperti biasa), dan **notifikasi bot** ke pemilik (worker terhubung/logout, dsb.). Persetujuan `,jadibot` tetap di chat akun utama.
 - Pasang dengan `,worker service <id|nomor> second` atau lewat Web UI.
 
 Pengaman anti-banned (khusus worker):

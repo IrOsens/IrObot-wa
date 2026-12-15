@@ -5,6 +5,7 @@ import { WORKERS_ARCHIVE_DIR, WORKERS_DIR, WORKERS_FILE } from './config.js';
 import { atomicJson } from './storage.js';
 import { displayPhoneFromJid, normalizePhoneNumber } from './phone.js';
 import { formatWib } from './tasks.js';
+import { collectsOnlyStickers, recordsChats } from './workerServices.js';
 
 const STATUS_LABELS = {
   online: 'online',
@@ -239,7 +240,7 @@ function formatRequester(jid) {
 
 export function formatWorkerInfo(worker, { folder, notesCount = 0, linksCount = 0, adminSession = false } = {}) {
   const formatTime = (value) => (value ? formatWib(value) : '-');
-  const defaultCommands = worker.service ? (worker.allowDefaultCommands ? 'aktif' : 'nonaktif') : 'aktif';
+  const defaultCommands = !worker.service || (worker.allowDefaultCommands && !collectsOnlyStickers(worker.service)) ? 'aktif' : 'nonaktif';
   return [
     `${STATUS_ICONS[worker.status] || '⚪'} *Worker #${worker.id}* · ${worker.name || '-'}`,
     `• Nomor: +${worker.phone} (${waLink(worker)})`,
@@ -247,7 +248,7 @@ export function formatWorkerInfo(worker, { folder, notesCount = 0, linksCount = 
     `• Service: ${worker.service || 'default'} · command default ${defaultCommands}`,
     `• Akses publik: ${(worker.publicChats || []).length} chat · sesi admin ${adminSession ? 'aktif' : 'mati'}`,
     worker.service === 'cinta' ? `• Balasan cinta: ${worker.stats?.cintaReplies || 0}` : null,
-    ['important', 'second'].includes(worker.service) ? `• Auto-hapus 7 hari: ${worker.serviceConfig?.important?.retention7d ? 'aktif' : 'mati'}` : null,
+    recordsChats(worker.service) ? `• Auto-hapus 7 hari: ${worker.serviceConfig?.important?.retention7d ? 'aktif' : 'mati'}` : null,
     '',
     '🕒 *Waktu*',
     `• Pertama login: ${formatTime(worker.createdAt)}`,

@@ -342,6 +342,13 @@ export class ImportantStore extends EventEmitter {
     return this.updateChat(workerId, jid, { paused: enabled ? undefined : true });
   }
 
+  // Web UI only (WhatsApp itself is not touched): an archived chat leaves the main chat list and
+  // keeps being recorded. Returns null for a chat that is not in the list.
+  async setArchived(workerId, jid, archived) {
+    if (!await this.chat(workerId, jid)) return null;
+    return this.updateChat(workerId, jid, { archived: archived ? true : undefined });
+  }
+
   async isPaused(workerId, jid) {
     return Boolean((await this.state(workerId)).chats[jid]?.paused);
   }
@@ -457,7 +464,9 @@ export class ImportantStore extends EventEmitter {
       for (const day of [...value.days.keys()]) if (day < cutoffDay) value.days.delete(day);
       for (const [jid, chat] of Object.entries(value.chats)) {
         if ((chat.lastTs || 0) >= cutoffTs) continue;
-        delete value.chats[jid];
+        // An archived chat stays archived when it writes again; until then (no lastTs) it is not listed.
+        if (chat.archived) value.chats[jid] = { jid, isGroup: chat.isGroup, lastTs: 0, archived: true, paused: chat.paused };
+        else delete value.chats[jid];
         await fs.rm(this.dir(workerId, 'avatars', `${avatarIdFor(jid)}.bin`), { force: true });
       }
       await this.saveIndex(workerId);

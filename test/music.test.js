@@ -98,3 +98,28 @@ test('YouTube Music wins when both match, and too long videos are dropped', () =
   assert.ok(matchScore('evaluasi', 'Evaluasi') === 1);
   assert.ok(matchScore('evaluasi', 'Lagu Lain') === 0);
 });
+
+test('fetchMusic cuts from -start/-end and from a lyric line', async () => {
+  const tools = { ytdlp: 'yt-dlp', ffmpeg: 'ffmpeg' };
+  const calls = [];
+  const timed = await fetchMusic(tools, 'Potong Waktu Unik', { cut: { startSec: 65, endSec: 125 }, run: fakeRun(calls) });
+  assert.deepEqual(timed.cut, { startSec: 65, endSec: 125, line: null });
+  const ffmpeg = calls.find(([command]) => command === 'ffmpeg')[1];
+  assert.equal(ffmpeg[ffmpeg.indexOf('-ss') + 1], '65');
+  assert.equal(ffmpeg[ffmpeg.indexOf('-t') + 1], '60');
+  assert.ok(ffmpeg.indexOf('-ss') < ffmpeg.indexOf('-i'));
+
+  const lrc = '[00:02.00] Yang tak bisa terobati\n[00:23.75] Biarlah\n[00:27.92] Mengering sendiri\n';
+  const fetchImpl = async () => ({ ok: true, json: async () => [{ trackName: 'Track ok1', artistName: 'Hindia', duration: 201, syncedLyrics: lrc }] });
+  const lyricCalls = [];
+  const sung = await fetchMusic(tools, 'Potong Lirik Unik', { cut: { lyric: 'biarlah mengering' }, fetchImpl, run: fakeRun(lyricCalls) });
+  assert.equal(sung.cut.startSec, 23.15);
+  assert.equal(sung.cut.line.text, 'Biarlah');
+  const args = lyricCalls.find(([command]) => command === 'ffmpeg')[1];
+  assert.ok(!args.includes('-t'), 'a lyric cut runs to the end of the song');
+
+  await assert.rejects(
+    fetchMusic(tools, 'Potong Lirik Unik', { cut: { lyric: 'kalimat yang tidak ada sama sekali' }, fetchImpl, run: fakeRun([]) }),
+    /tidak ditemukan di lagu ini/
+  );
+});

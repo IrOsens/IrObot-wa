@@ -254,6 +254,44 @@ export class ImportantRecorder {
     });
   }
 
+  // For the "second" service: only received stickers are downloaded and handed to the library;
+  // nothing is written to the chat archive.
+  collectStickers(workerId, sock, event) {
+    if (!this.onSticker || !['notify', 'append'].includes(event?.type)) return Promise.resolve();
+    const items = (event.messages || []).map((message) => ({ message, normalized: normalizeMessage(message) }))
+      .filter(({ normalized }) => normalized?.t === 'msg' && normalized.kind === 'sticker' && !normalized.fromMe);
+    if (!items.length) return Promise.resolve();
+    return this.queue(workerId, async () => {
+      for (const { message, normalized } of items) {
+        if (this.seen(workerId, `sticker:${normalized.chat}:${normalized.id}`)) continue;
+        if (normalized.media.size > this.maxMediaBytes) continue;
+        if (await this.store.isPaused?.(workerId, normalized.chat)) continue;
+        try {
+          const downloaded = await this.downloadMedia(sock, message);
+          if (downloaded?.buffer) await this.handSticker(workerId, normalized, downloaded);
+        } catch (error) {
+          this.warn('Sticker download failed', { worker: workerId, error: error.message });
+        }
+      }
+    });
+  }
+
+  async handSticker(workerId, event, downloaded) {
+    try {
+      await this.onSticker({
+        workerId,
+        buffer: downloaded.buffer,
+        audio: downloaded.audio?.buffer || null,
+        audioSeconds: event.media.soundSeconds || null,
+        animated: Boolean(event.media.animated),
+        from: event.pushName || '',
+        at: event.ts
+      });
+    } catch (error) {
+      this.warn('Sticker library add failed', { worker: workerId, error: error.message });
+    }
+  }
+
   async saveOne(workerId, sock, message, event) {
     if (event.secretEdit) {
       const { secretEdit } = event;
@@ -281,17 +319,7 @@ export class ImportantRecorder {
               event.media.audioId = await this.store.saveMedia(workerId, event.ts, downloaded.audio.buffer);
               event.media.sound = true;
             }
-            if (event.kind === 'sticker' && !event.fromMe && this.onSticker) {
-              await Promise.resolve(this.onSticker({
-                workerId,
-                buffer: downloaded.buffer,
-                audio: downloaded.audio?.buffer || null,
-                audioSeconds: event.media.soundSeconds || null,
-                animated: Boolean(event.media.animated),
-                from: event.pushName || '',
-                at: event.ts
-              })).catch((error) => this.warn('Sticker library add failed', { worker: workerId, error: error.message }));
-            }
+            if (event.kind === 'sticker' && !event.fromMe && this.onSticker) await this.handSticker(workerId, event, downloaded);
           }
         } catch (error) {
           event.media.skipped = 'gagal diunduh';

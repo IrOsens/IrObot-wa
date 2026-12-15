@@ -20,6 +20,7 @@ data/config.json.before-storage-*
 
 # Runtime caches and the important service fallback storage
 data/worker-help.mp4
+data/kbbi-words.txt
 data/important/
 
 # Local auth/config migration leftovers

@@ -2,7 +2,7 @@ import { UserInputError } from './errors.js';
 
 export const WORKER_BASE_COMMANDS = new Set(['help', 'status', 'end', 'cancel', 'confirm', 'allow']);
 export const WORKER_DEFAULT_COMMANDS = new Set([
-  's', 'stext', 'smeme', 'rs', 'resend', 'qr', 'topdf', 'tovideo', 'stimpa', 'toimg', 'dl', 'yt', 'ig', 'tt', 'sb', 'm', 'ai', 'chat'
+  's', 'stext', 'smeme', 'rs', 'resend', 'qr', 'topdf', 'tovideo', 'stimpa', 'toimg', 'dl', 'yt', 'ig', 'tt', 'sb', 'm', 'ai', 'chat', 'game', 'kbbi'
 ]);
 
 // Commands other people may use in a chat the worker operator opened with ,allow here on: help plus
@@ -20,12 +20,12 @@ export const WORKER_SERVICES = [
   },
   {
     name: 'important',
-    description: 'Pasif: semua chat masuk & keluar dicatat terenkripsi dan bisa dibuka di Web UI (key: ,worker key).',
-    commands: []
+    description: 'Pasif: semua chat masuk & keluar dicatat terenkripsi dan bisa dibuka di Web UI (key: ,worker key). Tetap bisa ,game.',
+    commands: ['game']
   },
   {
     name: 'second',
-    description: 'Seperti important (chat dicatat di Web UI), plus mengirim notifikasi ke DM akun utama supaya HP berbunyi: trigger word, reminder, notifikasi bot.',
+    description: 'Ringan: hanya mengumpulkan stiker yang diterima (100 terbaru) dan mengirim notifikasi ke DM akun utama supaya HP berbunyi. Pesan lain diabaikan: tidak dicatat, tidak ada command.',
     commands: []
   },
   {
@@ -83,10 +83,16 @@ Silakan kirim format berikut:
 Terima kasih sudah memilih *Tako-Wae!* ❤️`;
 
 // Services whose chats are logged into the encrypted Important store and shown in the Web UI.
-export const RECORDING_SERVICES = new Set(['important', 'second']);
+export const RECORDING_SERVICES = new Set(['important']);
 
 export function recordsChats(service) {
   return RECORDING_SERVICES.has(String(service || ''));
+}
+
+// The "second" service: received stickers go to the sticker library, everything else is ignored,
+// and the account is used to send notifications to the main account.
+export function collectsOnlyStickers(service) {
+  return String(service || '') === 'second';
 }
 
 export function findWorkerService(name) {
@@ -111,6 +117,7 @@ export function workerCommandAllowed(worker, commandName) {
   const service = findWorkerService(worker?.service);
   if (!service) return WORKER_DEFAULT_COMMANDS.has(name);
   if (service.commands.includes(name)) return true;
+  if (collectsOnlyStickers(service.name)) return false;
   return Boolean(worker.allowDefaultCommands) && WORKER_DEFAULT_COMMANDS.has(name);
 }
 

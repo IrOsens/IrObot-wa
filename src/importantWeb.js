@@ -5,6 +5,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { fileTypeFromBuffer } from 'file-type';
 import { runTool } from './tools.js';
+import { STICKER_LIBRARY_LIMIT } from './stickerLibrary.js';
 
 const STATIC_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), 'importantWeb');
 const STATIC_FILES = {
@@ -316,16 +317,22 @@ export class ImportantWeb {
     }
   }
 
-  // Sticker library tabs: one per Important account (main account first), named after the
-  // account's WhatsApp name, plus the shared favorites.
+  // Sticker library tabs: one per account that collects stickers (main account first; the "second"
+  // worker too, although it has no chat tab), named after the account's WhatsApp name, plus the
+  // shared favorites.
   async stickerLibrary() {
     const library = await this.stickers.list();
-    const accounts = (await this.workers.list()).filter((item) => this.workers.isImportant(item.id)).map((item) => ({
+    const sources = this.workers.stickerAccounts
+      ? await this.workers.stickerAccounts()
+      : (await this.workers.list()).filter((item) => this.workers.isImportant(item.id));
+    const limitOf = (id) => this.stickers.limitOf?.(id) || STICKER_LIBRARY_LIMIT;
+    const accounts = sources.map((item) => ({
       id: item.id,
       name: item.pushName || item.name || (item.id === 'me' ? 'Saya' : `Worker ${item.id}`),
+      limit: limitOf(item.id),
       items: library.accounts[String(item.id)] || []
     }));
-    return { limit: 50, accounts, favorites: library.favorites };
+    return { accounts, favorites: library.favorites };
   }
 
   async handle(req, res) {
@@ -754,6 +761,15 @@ export class ImportantWeb {
       const body = await readJson(req);
       const chat = await this.store.setLogging(workerId, decodeURIComponent(logging[1]), Boolean(body.enabled));
       json(res, 200, { ok: true, logging: !chat.paused });
+      return;
+    }
+    // Move one chat to or out of the Web UI archive.
+    const archive = rest.match(/^chats\/([^/]+)\/archive$/);
+    if (archive && req.method === 'PUT') {
+      const body = await readJson(req);
+      const chat = await this.store.setArchived(workerId, decodeURIComponent(archive[1]), Boolean(body.archived));
+      if (!chat) { json(res, 404, { error: 'Chat tidak ditemukan.' }); return; }
+      json(res, 200, { ok: true, archived: Boolean(chat.archived) });
       return;
     }
     // Toggle balasan AI per-grup (hanya worker 'me', jid grup). Opsional interval min/max.

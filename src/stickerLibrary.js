@@ -1,5 +1,6 @@
-// Stickers received by the main account and Important workers, kept for reuse in the Web UI.
-// Each account keeps its newest STICKER_LIBRARY_LIMIT stickers (newest first); a sticker sent from
+// Stickers received by the main account, Important workers and the "second" worker, kept for reuse
+// in the Web UI. Each account keeps its newest STICKER_LIBRARY_LIMIT stickers, the "second" worker
+// SECOND_STICKER_LIMIT (newest first); a sticker sent from
 // the Web UI moves back to the top. Favorites are one shared list that is never trimmed.
 // Files are named by content hash (the same sticker is stored once) and encrypted with the
 // Important vault, like the rest of the archive.
@@ -10,6 +11,7 @@ import path from 'node:path';
 import { atomicWrite } from './storage.js';
 
 export const STICKER_LIBRARY_LIMIT = 50;
+export const SECOND_STICKER_LIMIT = 100;
 const ID_PATTERN = /^[a-f0-9]{32}$/;
 
 export function stickerId(buffer) {
@@ -26,16 +28,20 @@ export class StickerLibrary extends EventEmitter {
   // retag(buffer) rewrites a sticker's author/title (EXIF) to the bot's current settings and
   // tagStamp() names those settings. Stickers are retagged once when stored, so sending from the
   // Web UI needs no work; one stored under older settings is retagged when it is next sent.
-  constructor(root, vault, { limit = STICKER_LIBRARY_LIMIT, retag = null, tagStamp = () => '' } = {}) {
+  // limitFor(account) may return another limit for one account.
+  constructor(root, vault, { limit = STICKER_LIBRARY_LIMIT, limitFor = null, retag = null, tagStamp = () => '' } = {}) {
     super();
     this.root = root;
     this.vault = vault;
     this.limit = limit;
+    this.limitFor = limitFor;
     this.retag = retag;
     this.tagStamp = tagStamp;
     this.data = null;
     this.chain = Promise.resolve();
   }
+
+  limitOf(account) { return this.limitFor?.(account) || this.limit; }
 
   get indexFile() { return path.join(this.root, 'index.enc'); }
   file(id, audio = false) { return path.join(this.root, 'files', `${id}${audio ? '.audio' : ''}.enc`); }
@@ -101,7 +107,7 @@ export class StickerLibrary extends EventEmitter {
         at
       };
       const next = [entry, ...list.filter((item) => item.id !== id)];
-      const dropped = next.splice(this.limit).map((item) => item.id);
+      const dropped = next.splice(this.limitOf(account)).map((item) => item.id);
       data.accounts[key] = next;
       await this.save(data);
       await this.removeFilesIfUnused(data, dropped);

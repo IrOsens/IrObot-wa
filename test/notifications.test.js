@@ -4,7 +4,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { NotifyLimiter, matchTrigger, normalizeNotifyMode, parseTriggers, shouldNotify } from '../src/notifications.js';
-import { RECORDING_SERVICES, WORKER_DEFAULT_COMMANDS, findWorkerService, recordsChats, workerCommandAllowed, workerPublicCommandAllowed } from '../src/workerServices.js';
+import { RECORDING_SERVICES, WORKER_DEFAULT_COMMANDS, collectsOnlyStickers, findWorkerService, recordsChats, workerCommandAllowed, workerPublicCommandAllowed } from '../src/workerServices.js';
 import { ReminderScheduler } from '../src/reminders.js';
 import { BotStateStore } from '../src/botState.js';
 import { emitOwnUpsert } from '../src/messaging.js';
@@ -62,15 +62,18 @@ test('bot state keeps the main account notify mode and triggers', async () => {
   }
 });
 
-test('service second records chats like important', () => {
+test('service second only collects stickers: no chat log and no service or default commands', () => {
   assert.ok(findWorkerService('second'));
   assert.ok(RECORDING_SERVICES.has('important'));
-  assert.equal(recordsChats('second'), true);
+  assert.equal(recordsChats('second'), false);
+  assert.equal(collectsOnlyStickers('second'), true);
+  assert.equal(collectsOnlyStickers('important'), false);
+  assert.equal(collectsOnlyStickers(null), false);
   assert.equal(recordsChats('important'), true);
   assert.equal(recordsChats('cinta'), false);
   assert.equal(recordsChats(null), false);
-  for (const name of ['help', 's', 'test', 'cinta']) {
-    assert.equal(workerCommandAllowed({ service: 'second' }, name), workerCommandAllowed({ service: 'important' }, name));
+  for (const name of ['s', 'dl', 'test', 'cinta']) {
+    assert.equal(workerCommandAllowed({ service: 'second', allowDefaultCommands: true }, name), false);
   }
 });
 
@@ -126,7 +129,7 @@ test('allow here on a worker opens the same commands as its default-command sett
   for (const name of WORKER_DEFAULT_COMMANDS) {
     assert.equal(workerPublicCommandAllowed({ service: null }, name), true, `${name}: no service, always on`);
     assert.equal(workerPublicCommandAllowed({ service: 'important', allowDefaultCommands: true }, name), true, `${name}: default on`);
-    assert.equal(workerPublicCommandAllowed({ service: 'important', allowDefaultCommands: false }, name), false, `${name}: default off`);
+    assert.equal(workerPublicCommandAllowed({ service: 'important', allowDefaultCommands: false }, name), name === 'game', `${name}: default off`);
   }
   assert.equal(workerPublicCommandAllowed({ service: 'important' }, 'help'), true);
   assert.equal(workerPublicCommandAllowed({ service: null }, 'backup'), false);

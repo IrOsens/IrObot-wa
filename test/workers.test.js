@@ -564,6 +564,33 @@ test('audit service is passive for the worker and only answers admin commands fr
   }
 });
 
+test('a second worker only passes messages to the sticker collector and answers nothing', async () => {
+  const dir = await tmp();
+  const previous = { workerStore: state.workerStore, important: state.important };
+  try {
+    state.workerStore = await new WorkerStore({
+      file: path.join(dir, 'workers.json'), rootDir: path.join(dir, 'workers'), archiveDir: path.join(dir, 'workers', 'archive')
+    }).load();
+    const worker = await state.workerStore.create({ phoneJid: workerPhone, name: 'second' });
+    await state.workerStore.update(worker.id, { service: 'second', allowDefaultCommands: true });
+    const collected = [];
+    state.important = { recorder: {
+      record: () => assert.fail('chats must not be recorded'),
+      collectStickers: (id, sock, event) => { collected.push([id, event.messages.length]); }
+    } };
+    const sent = [];
+    const connection = { connected: true, sock: { user: { id: workerPhone }, sendMessage: async (...args) => { sent.push(args); }, sendPresenceUpdate: async () => {} } };
+    const runtime = { workerId: worker.id, connection, scope: createWorkerScope(worker, connection), limiter: new ReplyLimiter() };
+    const message = { key: { remoteJid: 'team@g.us', id: 'cmd', fromMe: true }, messageTimestamp: Math.floor(Date.now() / 1000), message: { conversation: ',help' } };
+    await workerScope.run(runtime.scope, () => onWorkerMessageUpsert(runtime, { type: 'notify', messages: [message] }));
+    assert.deepEqual(collected, [[worker.id, 1]]);
+    assert.deepEqual(sent, []);
+  } finally {
+    Object.assign(state, previous);
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
 test('worker allow here opens a group to one bot only, with the admin bot allow here taking priority', async () => {
   const dir = await tmp();
   const ownerJid = '628999999999@s.whatsapp.net';

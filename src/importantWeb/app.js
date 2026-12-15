@@ -30,6 +30,7 @@ const state = {
   newerError: false,
   lastUserScroll: 0,
   search: '',
+  archiveView: false,
   events: null,
   chatLoad: 0,
   chatListLoad: 0,
@@ -202,11 +203,14 @@ $('logout').addEventListener('click', async () => {
 });
 
 // ---------- workers ----------
-// The worker tab strip can be folded away with the arrow at its right; the choice is kept in
-// localStorage so it survives reloads and restarts.
+// The worker tabs can be folded away with the arrow at their right; the main account's tab
+// stays (and so does the open tab). The choice is kept in localStorage so it survives reloads.
+function tabsHidden() {
+  return $('tabs').classList.contains('workers-hidden');
+}
 function applyTabsHidden(hidden) {
   const button = $('toggle-tabs');
-  $('tabs').hidden = hidden;
+  $('tabs').classList.toggle('workers-hidden', hidden);
   document.querySelector('.topbar').classList.toggle('tabs-collapsed', hidden);
   button.setAttribute('aria-expanded', String(!hidden));
   const label = hidden ? 'Tampilkan worker' : 'Sembunyikan worker';
@@ -216,7 +220,7 @@ function applyTabsHidden(hidden) {
 }
 applyTabsHidden(localStorage.getItem('iw-tabs-hidden') === '1');
 $('toggle-tabs').addEventListener('click', () => {
-  const hidden = !$('tabs').hidden;
+  const hidden = !tabsHidden();
   localStorage.setItem('iw-tabs-hidden', hidden ? '1' : '0');
   applyTabsHidden(hidden);
 });
@@ -266,6 +270,8 @@ async function selectWorker(id) {
   state.chatJid = null;
   state.chats = [];
   state.contacts = {};
+  state.archiveView = false;
+  archiveError('');
   renderChats();
   localStorage.setItem('iw-worker', String(id));
   renderTabs();
@@ -343,19 +349,80 @@ async function loadChats({ initial = false } = {}) {
 
 $('retry-chats').addEventListener('click', () => loadChats({ initial: true }));
 
+// Archived chats live in their own list, opened from the row above the chats. Only this Web UI
+// knows about the archive; WhatsApp on the phone is not changed.
+const ARCHIVE_ICON = '<rect x="3" y="4" width="18" height="4" rx="1"/><path d="M5 8v10a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8"/><path d="M10 12h4"/>';
+const UNARCHIVE_ICON = '<rect x="3" y="4" width="18" height="4" rx="1"/><path d="M5 8v10a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8"/><path d="M12 17v-6M9 13.5l3-3 3 3"/>';
+
+function isUnread(chat, seen) {
+  return !chat.lastFromMe && chat.lastTs > (seen[chat.jid] || 0) && chat.jid !== state.chatJid;
+}
+
+function archiveError(text) {
+  $('archive-error').textContent = text;
+  $('archive-error').hidden = !text;
+}
+
+function renderArchiveToggle(seen) {
+  const button = $('archive-toggle');
+  const archived = state.chats.filter((chat) => chat.archived);
+  if (!archived.length) state.archiveView = false;
+  button.hidden = !archived.length;
+  if (!archived.length) return;
+  const unread = archived.filter((chat) => isUnread(chat, seen)).length;
+  button.setAttribute('aria-expanded', String(state.archiveView));
+  button.classList.toggle('open', state.archiveView);
+  button.replaceChildren(
+    icon(state.archiveView ? '<path d="m15 18-6-6 6-6"/>' : ARCHIVE_ICON),
+    el('span', '', state.archiveView ? 'Arsip · kembali ke semua chat' : 'Arsip'),
+    el('small', '', !state.archiveView && unread ? `${unread} baru · ${archived.length}` : String(archived.length))
+  );
+}
+
+$('archive-toggle').addEventListener('click', () => {
+  state.archiveView = !state.archiveView;
+  archiveError('');
+  renderChats();
+  $('chat-list').scrollTop = 0;
+});
+
+async function setArchived(chat, button) {
+  const workerId = state.workerId;
+  const archived = !chat.archived;
+  button.disabled = true;
+  archiveError('');
+  try {
+    await api(`${chatPath(chat.jid)}/archive`, { method: 'PUT', body: JSON.stringify({ archived }) });
+    if (workerId !== state.workerId) return;
+    const current = state.chats.find((item) => item.jid === chat.jid);
+    if (current) current.archived = archived || undefined;
+    // The row goes away: keep keyboard focus on the one that takes its place.
+    const rows = [...$('chat-list').children];
+    const index = rows.findIndex((row) => row.contains(document.activeElement));
+    renderChats();
+    if (index >= 0) ($('chat-list').children[index] || $('chat-list').lastElementChild)?.querySelector('.chat-item')?.focus({ preventScroll: true });
+    loadChats(); // replaces a list request that was still on its way with the old state
+  } catch (error) {
+    button.disabled = false;
+    if (workerId === state.workerId) archiveError(`Gagal ${archived ? 'mengarsipkan' : 'mengeluarkan dari arsip'}. ${error.message}`);
+  }
+}
+
 function renderChats() {
   const list = $('chat-list');
   const query = state.search.toLowerCase();
   const seen = seenMap();
-  const chats = state.chats.filter((chat) => !query
+  renderArchiveToggle(seen);
+  // A search from the main list also finds archived chats (marked as such).
+  const chats = state.chats.filter((chat) => (state.archiveView ? chat.archived : query || !chat.archived) && (!query
     || chatTitle(chat).toLowerCase().includes(query)
     || String(chat.phone || chat.jid).includes(query)
-    || String(chat.lastPreview || '').toLowerCase().includes(query));
+    || String(chat.lastPreview || '').toLowerCase().includes(query)));
   const focused = list.contains(document.activeElement) ? document.activeElement.dataset.jid : null;
   list.replaceChildren();
-  chatFeedback(chats.length ? '' : query ? 'Tidak ada chat yang cocok.' : 'Belum ada chat tercatat untuk worker ini.');
+  chatFeedback(chats.length ? '' : query ? 'Tidak ada chat yang cocok.' : state.chats.length ? 'Semua chat ada di Arsip.' : 'Belum ada chat tercatat untuk worker ini.');
   for (const chat of chats) {
-    const unread = !chat.lastFromMe && chat.lastTs > (seen[chat.jid] || 0) && chat.jid !== state.chatJid;
+    const unread = isUnread(chat, seen);
     const row = el('li');
     const item = el('button', `chat-item${chat.jid === state.chatJid ? ' active' : ''}${unread ? ' unread' : ''}`);
     item.dataset.jid = chat.jid;
@@ -367,11 +434,18 @@ function renderChats() {
     const bottom = el('div', 'row');
     bottom.append(el('span', 'preview', previewText(chat)));
     if (chat.paused) bottom.append(el('span', 'paused-tag', '⏸ log off'));
+    if (chat.archived && !state.archiveView) bottom.append(el('span', 'paused-tag', 'Arsip'));
     if (unread) bottom.append(el('span', 'badge', '●'));
     body.append(top, bottom);
     item.append(body);
     item.addEventListener('click', () => openChat(chat.jid));
-    row.append(item);
+    const archive = el('button', 'chat-archive');
+    archive.type = 'button';
+    archive.title = chat.archived ? 'Keluarkan dari arsip' : 'Arsipkan (hanya di Web UI)';
+    archive.setAttribute('aria-label', `${chat.archived ? 'Keluarkan dari arsip' : 'Arsipkan'}: ${chatTitle(chat)}`);
+    archive.append(icon(chat.archived ? UNARCHIVE_ICON : ARCHIVE_ICON));
+    archive.addEventListener('click', () => setArchived(chat, archive));
+    row.append(item, archive);
     list.append(row);
     if (chat.jid === focused) item.focus({ preventScroll: true });
   }
@@ -1347,8 +1421,10 @@ function defaultCommandsToggle(worker) {
   const box = el('input');
   box.type = 'checkbox';
   box.checked = Boolean(worker.defaultCommands);
-  box.disabled = !worker.service;
-  label.title = worker.service
+  // The "second" service has no commands at all.
+  const locked = () => !worker.service || worker.service === 'second';
+  box.disabled = locked();
+  label.title = worker.service === 'second' ? 'Service second tidak punya command.' : worker.service
     ? 'Command default (,s, ,sb, ,m, ,dl, ,ai …) untuk worker ini dan chat yang dibuka dengan ,allow here on.'
     : 'Worker tanpa service selalu memakai command default.';
   label.append(box, el('span', '', 'Cmd default'));
@@ -1364,7 +1440,7 @@ function defaultCommandsToggle(worker) {
       box.checked = !enabled;
       displayError('settings-error', error.message);
     } finally {
-      box.disabled = !worker.service;
+      box.disabled = locked();
     }
   });
   return label;
@@ -1378,8 +1454,10 @@ async function changeService(worker, select) {
   try {
     await api(`/api/worker-services/${worker.id}`, { method: 'PUT', body: JSON.stringify({ service: next || null }) });
     worker.service = next || null;
-    const records = (name) => name === 'important' || name === 'second';
-    const message = records(next) && !records(previous)
+    const records = (name) => name === 'important';
+    const message = next === 'second'
+      ? `${workerName(worker)} sekarang hanya mengumpulkan stiker dan mengirim notifikasi. Log lama tetap tersimpan.`
+      : records(next) && !records(previous)
       ? `${workerName(worker)} mulai dicatat lagi.`
       : records(previous) && !records(next) ? `${workerName(worker)} berhenti dicatat. Log lama tetap tersimpan.` : 'Service disimpan.';
     // Re-read: the "Cmd default" box depends on the service.
@@ -1729,7 +1807,7 @@ $('compose-file-cancel').addEventListener('click', clearFile);
 $('compose-log-close').addEventListener('click', () => { $('compose-log').hidden = true; });
 
 // ---------- sticker library ----------
-// Stickers received by each Important account (newest 50 each) plus shared favorites. Any of
+// Stickers received by each Important account (newest 50, the "second" worker 100) plus shared favorites. Any of
 // them can be sent from the open tab's account; sending one moves it back to the top of its list.
 const STAR = '<path d="M11.5 2.8a.6.6 0 0 1 1 0l2.6 5.3 5.8.8a.6.6 0 0 1 .3 1l-4.2 4.1 1 5.8a.6.6 0 0 1-.8.6L12 17.7l-5.2 2.7a.6.6 0 0 1-.8-.6l1-5.8-4.2-4.1a.6.6 0 0 1 .3-1l5.8-.8Z"/>';
 
@@ -1768,7 +1846,7 @@ function renderStickers() {
   const account = data.accounts.find((item) => String(item.id) === state.stickerTab);
   $('sticker-hint').textContent = state.stickerTab === 'favorites'
     ? 'Favorit tidak ikut terhapus. Tekan bintang pada stiker untuk menambah atau melepasnya.'
-    : `Stiker yang diterima ${account?.name || 'akun ini'}: ${items.length} dari ${data.limit}. Yang terlama terhapus saat ada stiker baru, kecuali yang difavoritkan.`;
+    : `Stiker yang diterima ${account?.name || 'akun ini'}: ${items.length} dari ${account?.limit || 50}. Yang terlama terhapus saat ada stiker baru, kecuali yang difavoritkan.`;
   const grid = $('sticker-grid');
   if (!items.length) {
     grid.replaceChildren(el('p', 'sticker-empty', state.stickerTab === 'favorites'

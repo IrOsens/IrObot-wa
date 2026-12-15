@@ -211,7 +211,7 @@ export async function withSocialDownload(tools, url, {
         : sticker ? ['--no-playlist', '--playlist-items', '1', '--retries', '1'] : ['--playlist-items', '1-10']),
       '-f', audioOnly ? 'ba[ext=m4a]/ba/b' : sticker ? CLIP_FORMAT : VIDEO_FORMAT,
       '--merge-output-format', 'mp4',
-      '--no-simulate', '--print', postImages ? 'before_dl:%(playlist_index,autonumber)s:%(vcodec|photo)s' : 'before_dl:%(uploader|)s\t%(title|)s',
+      '--no-simulate', '--print', postImages ? 'before_dl:%(playlist_index,autonumber)s:%(vcodec|photo)s' : 'before_dl:%(uploader|)s\t%(title|)s\t%(track|)s\t%(artist|)s',
       '-o', path.join(dir, postImages ? '%(playlist_index,autonumber)02d.%(ext)s' : '%(autonumber)02d.%(ext)s')
     ];
     if (instagramCookies) {
@@ -249,8 +249,8 @@ export async function withSocialDownload(tools, url, {
       if (downloadError) throw new UserInputError(describeFailure(downloadError, true));
       throw new UserInputError('Tidak ada video/foto yang bisa diambil dari link ini.');
     }
-    const [uploader = '', title = ''] = String(stdout).split('\n').find((row) => row.includes('\t'))?.split('\t') || [];
-    return await use({ title: title.trim(), uploader: uploader.trim(), files });
+    const [uploader = '', title = '', track = '', artist = ''] = String(stdout).split('\n').find((row) => row.includes('\t'))?.split('\t') || [];
+    return await use({ title: title.trim(), uploader: uploader.trim(), track: track.trim(), artist: artist.trim(), files });
   } finally {
     await fs.rm(dir, { recursive: true, force: true, maxRetries: 3, retryDelay: 200 }).catch(() => {});
   }

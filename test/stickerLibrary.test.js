@@ -27,6 +27,15 @@ test('each account keeps its newest stickers, newest first, and drops the oldest
   assert.equal(files.length, 4, 'its file is deleted too');
 });
 
+test('limitFor gives one account its own limit', async () => {
+  const { dir, vault } = await makeLibrary();
+  const library = new StickerLibrary(path.join(dir, 'stickers'), vault, { limit: 2, limitFor: (account) => (account === 3 ? 4 : null) });
+  for (const n of [1, 2, 3, 4, 5]) { await library.add('me', sticker(n)); await library.add(3, sticker(n)); }
+  const list = await library.list();
+  assert.equal(list.accounts.me.length, 2);
+  assert.deepEqual(ids(list.accounts['3']), [5, 4, 3, 2].map((n) => stickerId(sticker(n))));
+});
+
 test('the same sticker is stored once and received again moves to the top', async () => {
   const { library } = await makeLibrary(3);
   await library.add('me', sticker(1));

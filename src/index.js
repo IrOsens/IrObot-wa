@@ -79,6 +79,7 @@ import {
 import { animatedStickerSeconds, applyStickerMetadata, crushStickerBuffer, detectBlackBars, isAnimatedMedia, makeSmemeSticker, makeSticker, parseSmemeArgs, parseStickerCommand, parseQualityValue, reverseSticker, stickerToAudioVideo, stickerToDownload } from './sticker.js';
 import { stickerEffectSettings, probeStickerStream, STICKER_DURATION_SECONDS } from './stickerEffects.js';
 import { searchSfx, fetchSfxBuffer, mp3ToOpus, nextSfxIndex } from './sfx.js';
+import { lyricStart, songGuesses, splitLyricQuery } from './lyrics.js';
 import { fetchMusic, parseMusicQuality, searchMusic } from './music.js';
 import {
   audioFromMedia, downloadStickerAudio, isAudioSourceMedia, prepareStickerAudio, stickerAudioOf
@@ -117,7 +118,7 @@ import { ReminderScheduler, parseDurationMs, createReminder, formatCountdown, li
 import { handleWolCommand, listWol } from './wol.js';
 import { DailyBackupScheduler, sendDataBackupToWhatsApp, createDataBackupFiles } from './backup.js';
 import { AUTH_BACKUP_KEEP } from './authBackup.js';
-import { StickerLibrary } from './stickerLibrary.js';
+import { SECOND_STICKER_LIMIT, StickerLibrary } from './stickerLibrary.js';
 import { ChatDirectory, ViewOnceCache, normalizeLookupText, sameActor } from './chatDirectory.js';
 import {
   aiChat, createSoundStickerCache, isBotEnabled, isSystemGroupJid, ollamaChat, ownUserJid, ownerState, runAsOwner, state,
@@ -127,6 +128,7 @@ import {
   botSender, editText, isIgnoredOwnOutput, rememberOwnOutput, rememberSoundSticker, sendBotMessage, sendStickerResult, sendText
 } from './messaging.js';
 import { handleAi } from './commands/ai.js';
+import { claimGameMessage, claimGameReaction, handleGame, handleKbbi, hasGame, stopHostedGames } from './commands/game.js';
 import { collectDashboardStatus, handleServerInfo, runAuthBackup } from './commands/system.js';
 import {
   TEXT_RESULT_COMMANDS, WEB_SESSION_INPUT, WEB_UPLOAD_MAX_BYTES, buildSyntheticMessage, contentForUpload, isWebSynthetic, keyFromEvent,
@@ -186,6 +188,7 @@ import {
   workerPublicCommandAllowed,
   WORKER_SERVICES,
   recordsChats,
+  collectsOnlyStickers,
   WORKER_PUBLIC_COMMANDS,
   WORKER_PUBLIC_CHAT_LIMIT
 } from './workerServices.js';
@@ -288,6 +291,13 @@ const HELP_SECTIONS = [
     ]
   },
   {
+    title: 'Game',
+    items: [
+      { name: 'game', text: ',game     Main sambung kata, sendiri atau ramai (,game kata)' },
+      { name: 'kbbi', text: ',kbbi     Cari arti kata di KBBI' }
+    ]
+  },
+  {
     title: 'Reminder',
     items: [
       { name: 'remindme', text: ',remindme Reminder cepat' },
@@ -365,6 +375,16 @@ const HELP_DETAILS = {
     'Model (owner/admin): -on/-off (izin tanya publik), -model, -ip, -role, -num, -temp, -think/-nothink, -opt "k=v;k=v", -reset. ,ai -status untuk lihat semua.',
     'Sintaks lama tetap jalan: ,ai on, ,ai off, ,ai group on, ,ai persona <teks>. Jadwal AFK diatur di web UI.'
   ],
+  game: [
+    'Format: ,game kata [-easy|-normal|-hard] (di grup atau DM, default normal, 1–6 pemain)',
+    'Ikut: react ✅/👍/❤️ di pesan lobi atau ,game join. Keluar: react ❌/👎/❎ atau ,game keluar.',
+    'Mulai: ,game ready (penyelenggara, admin, atau worker important). Hentikan: ,game stop (penyelenggara atau admin).',
+    'Saat giliranmu, ketik langsung satu kata KBBI sesuai awalan tanpa command. Contoh: A_ dijawab AIR, pemain berikutnya dapat R_.',
+    'Tiap pemain punya 3 nyawa. Salah jawab boleh coba lagi; nyawa hanya berkurang saat waktu habis. Main sendiri: kumpulkan kata sampai nyawa habis. Kata yang sudah dipakai siapa pun tidak bisa dipakai lagi.',
+    'Waktu per giliran makin pendek: easy 30→15 detik, normal 25→10, hard 20→7. Akhiran 2–3 huruf juga makin sering muncul.',
+    'Reaction jawaban: ✅ benar, 🔤 awalan salah, 🔁 sudah dipakai, ❌ bukan kata KBBI.'
+  ],
+  kbbi: ['Format: ,kbbi <kata>', 'Menampilkan kelas kata, arti, dan contoh dari KBBI. Contoh: ,kbbi gembira'],
   setup: ['Format: ,setup [statussave|backup|logs|changedmsg|errors]', ',setup root <path-server>', ',setup <fitur> group <nama-grup|jid>', ',setup <fitur> local [path]', 'Satu tujuan aktif per fitur. Error teknis selalu memakai grup.'],
   stext: ['Format: ,stext [-align justify|left|right|center] [-q 1-99] <teks>', 'Default rata kiri dengan jarak huruf normal; alias: kiri, kanan, tengah, kiri-kanan.', 'Stiker 512×512, Arial hitam, panel putih membulat, low quality sedikit buram. Ukuran font otomatis menyesuaikan isi.', '-q 1-99 menurunkan bitrate stiker (99 bagus, 1 hancur).', 'Contoh: ,stext -align center Halo dunia'],
   help: ['Format: ,help <command>', 'Opsi memakai -nama nilai atau -nama untuk sakelar. Kutip nilai berspasi.', 'Contoh: ,help s, ,help dl.'],
@@ -394,10 +414,11 @@ const HELP_DETAILS = {
     'Format: ,m <judul lagu>',
     'Mencari di YouTube Music dan YouTube sekaligus, lalu mengirim hasil yang judulnya paling cocok sebagai audio MP3, dibalas ke pesanmu. Lagu YouTube Music diutamakan; video YouTube dipakai kalau judulnya jelas lebih persis (mis. mashup/remix yang tidak ada di YouTube Music). Maksimal 15 menit; hasil yang lebih panjang dilewati.',
     'Kirim judul yang sama lagi untuk hasil berikutnya (ke-2, ke-3, dst). Ganti judul = mulai lagi dari hasil teratas.',
+    'Potong lagunya: ,m <judul> | <lirik> mulai dari baris lirik itu sampai lagu selesai (lirik bertimestamp dari lrclib.net; salah ketik sedikit tidak apa-apa). Atau pakai -start 1:05 dan/atau -end 2:10 seperti ,dl. -end juga bisa dipakai bersama | lirik.',
     'Pakai lagu sebagai audio stiker: ,s -m <judul lagu> (reply gambar/video/stiker).',
     'Kualitas otomatis: lagu ≤4 menit 192 kbps, ≤8 menit 128 kbps, lebih panjang 96 kbps. Atur sendiri dengan -q <kbps> (48–320), contoh ,m -q 320 evaluasi hindia.',
     'File tidak disimpan di server — hanya diteruskan sekali.',
-    'Contoh: ,m hindia evaluasi'
+    'Contoh: ,m hindia evaluasi · ,m hindia evaluasi | biarlah mengering sendiri · ,m hindia evaluasi -start 1:05'
   ],
   smeme: ['Format: ,smeme -up <teks atas> -bottom <teks bawah>', 'Bisa salah satu saja: ,smeme -up <teks> atau ,smeme -bottom <teks> (format lama up/down tetap jalan).', 'Kualitas: tambah -q 1-99 (atau angka di akhir) untuk menurunkan bitrate gambar dan audio; 99 bagus, 1 hancur.', 'Audio stiker beraudio tetap ikut.'],
   resend: ['Format: ,resend', 'Legacy: ,rs', 'Reply media/view-once. Sticker statis dikirim sebagai PNG, sticker bergerak sebagai GIF.', 'Sticker beraudio dikirim sebagai video MP4 dengan audionya.'],
@@ -413,7 +434,7 @@ const HELP_DETAILS = {
     'Pakai -q 1-99 saat membuka sesi untuk mengatur kualitas gambar dan audio.',
     'Selesaikan dengan ,end atau reaksi ✅/👍/❤️. Batalkan dengan ,cancel.'
   ],
-  dl: ['Format: ,dl <link> [-mp3] [-start 1:05] [-end 1:12]', 'Pakai -mp3 untuk audio saja.', 'Alias: ,yt, ,ig, ,tt. Bisa juga reply pesan yang berisi link.', 'Video maks 720p dan 64 MB. Carousel IG/TikTok foto dikirim semua (maks 10). File langsung dihapus dari server setelah terkirim.'],
+  dl: ['Format: ,dl <link> [-mp3] [-start 1:05] [-end 1:12]', 'Pakai -mp3 untuk audio saja.', 'Potong dari lirik: ,dl <link> | <lirik> mulai dari baris lirik itu sampai selesai (atau sampai -end). Hanya untuk video/audio lagu yang liriknya ada di lrclib.net dan durasinya cocok dengan versi rilisnya.', 'Alias: ,yt, ,ig, ,tt. Bisa juga reply pesan yang berisi link.', 'Video maks 720p dan 64 MB. Carousel IG/TikTok foto dikirim semua (maks 10). File langsung dihapus dari server setelah terkirim.'],
   toimg: ['Format: ,toimg', 'Reply/kirim dokumen PDF, lalu bot mengirim tiap halaman sebagai gambar.'],
   note: ['Format: ,note list', 'Format: ,note add <judul> <teks>', 'Format: ,note get <id|judul>', 'Format: ,note del <id|judul>', 'Format: ,note rename <id|judul> <judul-baru>', 'Legacy: ,note <judul> <teks> dan ,note change tetap didukung.'],
   link: ['Format: ,link list', 'Format: ,link add <nama> <https://link>', 'Format: ,link get <id|nama>', 'Format: ,link del <id|nama>', 'Format: ,link rename <id|nama> <nama-baru>', 'Legacy: ,link <nama> <url> dan ,link change tetap didukung.'],
@@ -485,6 +506,7 @@ const HELP_DETAILS = {
 };
 
 const HELP_ICONS = {
+  Game: '🎮',
   AI: '💬',
   Media: '🎨',
   Catatan: '📝',
@@ -2188,22 +2210,46 @@ async function handleSfx(message, command) {
 // ,m [-q kbps] <judul lagu>: the song from YouTube Music as an MP3 audio reply. Like ,sb, the
 // same title again (same user, same chat) sends the next result; another title starts over.
 // Without -q the quality follows the length (short songs 192 kbps, long ones lower); max 15 min.
+// -start/-end (positions in the song) or "| lirik" (start at that line, up to the end or -end).
+function musicCut(flags, lyric) {
+  if (lyric && flags.start !== undefined) throw new UserInputError('Pilih salah satu: | lirik atau -start, jangan keduanya.');
+  if (lyric) {
+    const end = parseMediaRange({ end: flags.end });
+    return { lyric, endSec: end?.endSec };
+  }
+  return parseMediaRange(flags);
+}
+
 async function handleMusic(message, command) {
   const jid = message.key.remoteJid;
-  const { flags, rest } = readCommandFlags(command.rawArgs, { values: ['q'] });
-  const query = String(rest || '').trim();
+  const { flags, rest } = readCommandFlags(command.rawArgs, { values: ['q', 'start', 'end'] });
+  const { text: query, lyric } = splitLyricQuery(rest);
   if (!query) throw new UserInputError(`Kasih judul lagu: ${cmd(`${COMMAND_PREFIX}m <judul lagu>`)}.`);
   const quality = parseMusicQuality(flags.q);
+  const cut = musicCut(flags, lyric);
   const index = nextSfxIndex(`m|${jid}|${messageActorJid(message)}`, query);
   state.sock?.sendPresenceUpdate?.('recording', jid).catch(() => {});
   try {
     const progress = currentProgress();
-    const song = await fetchMusic(state.tools, query, { index, quality, onProgress: (percent) => progress.update(percent) });
+    const song = await fetchMusic(state.tools, query, { index, quality, cut, onProgress: (percent) => progress.update(percent) });
     progress.update(90);
     await sendBotMessage(jid, { audio: song.buffer, mimetype: 'audio/mpeg', ptt: false, fileName: song.fileName }, { quoted: message });
   } finally {
     state.sock?.sendPresenceUpdate?.('paused', jid).catch(() => {});
   }
+}
+
+// ,dl <link> | <lirik>: the cut starts where the lyric is sung (timed lyrics from lrclib.net, matched
+// to the video's song and length) and runs to the end, or to -end.
+async function socialLyricRange(files, meta, lyric, range) {
+  const media = files.find((file) => file.kind === 'video' || file.kind === 'audio');
+  if (!media) throw new UserInputError('Potong dari lirik memerlukan video atau audio.');
+  if (!state.tools?.ffprobe) throw new UserInputError('FFprobe diperlukan untuk memotong media.');
+  const { stdout } = await runTool(state.tools.ffprobe, ['-v', 'error', '-show_entries', 'format=duration', '-of', 'default=nw=1:nk=1', media.path]);
+  const duration = Number(String(stdout).trim()) || 0;
+  const { startSec } = await lyricStart(songGuesses({ ...meta, duration }), lyric);
+  if (range?.endSec !== undefined && range.endSec <= startSec) throw new UserInputError('-end harus lebih besar dari waktu mulai lirik.');
+  return { startSec, endSec: range?.endSec };
 }
 
 // ,dl [-mp3] <link>: TikTok / Instagram / YouTube / ... -> video or photos (or audio) in the chat.
@@ -2214,14 +2260,17 @@ async function handleSocialDownload(message, command) {
   const { flags, rest } = readCommandFlags(command.rawArgs, {
     values: ['start', 'end'], switches: ['mp3'], aliases: { mp3: 'mp3', audio: 'mp3', '-audio': 'mp3', '-a': 'mp3' }, strict: true
   });
-  const range = parseMediaRange(flags);
-  const url = firstUrl(rest) || firstUrl(quoted ? getMessageText(quoted) : '');
+  const { text, lyric } = splitLyricQuery(rest);
+  if (lyric && flags.start !== undefined) throw new UserInputError('Pilih salah satu: | lirik atau -start, jangan keduanya.');
+  let range = parseMediaRange(flags);
+  const url = firstUrl(text) || firstUrl(quoted ? getMessageText(quoted) : '');
   if (!url) throw new UserInputError(`Kirim link-nya: ${cmd(`${COMMAND_PREFIX}${command.name} <link>`)} atau ${cmd(`${COMMAND_PREFIX}${command.name} -mp3 <link>`)} untuk audio saja. Bisa juga reply pesan yang berisi link.`);
   const audioOnly = Boolean(flags.mp3);
   const progress = currentProgress();
   progress.update(10);
-  await withSocialDownload(state.tools, url, { audioOnly }, async ({ title, uploader, files }) => {
+  await withSocialDownload(state.tools, url, { audioOnly }, async ({ title, uploader, track, artist, files }) => {
     progress.update(50);
+    if (lyric) range = await socialLyricRange(files, { title, uploader, track, artist }, lyric, range);
     const caption = [title ? `*${title.slice(0, 200)}*` : '', uploader ? replyHint(uploader) : ''].filter(Boolean).join('\n');
     let sent = 0;
     let skipped = 0;
@@ -3281,6 +3330,7 @@ async function handlePauseCommand(message, command, context) {
   const jid = message.key.remoteJid;
   const snapshot = await state.botState.setEnabled(command.name === 'resume');
   applyBotRuntimeState();
+  if (!snapshot.enabled) stopHostedGames('me');
   await sendText(jid, snapshot.enabled ? 'Bot aktif kembali.' : 'Bot di-pause. Ketik ,resume untuk mengaktifkan lagi.');
 }
 
@@ -3687,6 +3737,7 @@ const aiGroupCadence = new Map(); // groupJid -> { count, threshold }
 
 async function maybeAutoReplyAi(message, context) {
   const jid = message.key.remoteJid;
+  if (hasGame(message)) return; // sambung kata sedang jalan di chat ini
   if (!aiBasicEligible(context)) return;
   if (!getMessageText(message).trim()) return; // media tanpa teks: AI text-only, abaikan isinya
   if (jid.endsWith('@g.us')) {
@@ -3801,6 +3852,12 @@ async function runCommand(message, command, context) {
     case 'ai':
     case 'chat':
       await handleAi(message, command, context);
+      break;
+    case 'game':
+      await handleGame(message, command, { activeSession: activeSessionType(jid) });
+      break;
+    case 'kbbi':
+      await handleKbbi(jid, command);
       break;
     case 'status':
       if ((command.args[0] || '').toLowerCase() === 'bot') await handleStatusBot(jid);
@@ -4067,6 +4124,21 @@ async function registerMainAccountGroup(event, message) {
   }
 }
 
+// A message for the word game running in this chat: see claimGameMessage. Messages sent by one of
+// the bots are never answers.
+function takeGameMessage(message, event) {
+  if (!hasGame(message)) return null;
+  if (!workerScope.getStore() && !isBotEnabled()) return null;
+  if (isIgnoredOwnOutput(message) || isWorkerBotOutput(message) || ownerState.ignoredOwnMessageIds.has(message.key.id)) return null;
+  return claimGameMessage(message, { type: event.type });
+}
+
+// Called the moment messages arrive, before they queue behind a slow command: an answer must stop the
+// clock right away. The queued handler later sees the same message as already taken.
+function onGameMessagesArrived(event) {
+  for (const message of event.messages || []) takeGameMessage(message, event);
+}
+
 async function onMessageUpsert(event) {
   if (!event.web) recordMainAccountDm(event);
   if (!event.web) queueIncomingNotify('me', event);
@@ -4105,6 +4177,8 @@ async function onMessageUpsert(event) {
       state.viewOnceCache.remember(message);
       rememberSoundSticker(message);
       if (!message.message?.protocolMessage && !isWebSynthetic(message)) await maybeMirrorChangedMessage(message);
+      const gameWork = takeGameMessage(message, event);
+      if (gameWork) { await gameWork; continue; }
       if (['ai', 'chat'].includes(command?.name) && event.type !== 'notify') continue;
       const archiveDm = command?.name === 's' && canUseArchivedSticker(message, context)
         && importantStickerLink(parseStickerCommand(command.rawArgs).url);
@@ -4228,6 +4302,8 @@ async function onMessagesReaction(updates) {
     try {
       // The bot's own reactions (command progress 🤔/1️⃣…/✅/❌) are never a cancel/confirm.
       if (isIgnoredOwnOutput({ key: update.reaction?.key })) continue;
+      const gameWork = claimGameReaction(update);
+      if (gameWork) { await gameWork; continue; }
       if (await maybeHandleJadibotReaction(update)) continue;
       if (adminWorkerSession && update.reaction?.key?.fromMe && await handleAdminSessionReaction(update)) continue;
       if (await maybeForwardReactedViewOnce(update)) continue;
@@ -4444,6 +4520,7 @@ async function connect() {
         type: event.type, jid: message.key?.remoteJid, fromMe: Boolean(message.key?.fromMe), id: message.key?.id, reason: message.messageStubParameters?.[0]
       }).catch(() => {});
     }
+    try { onGameMessagesArrived(event); } catch (error) { logger.error('Word game failed', { error: error.message }).catch(() => {}); }
     enqueue(() => onMessageUpsert(event), `messages.upsert ${event.type} x${event.messages?.length || 0} ${commands.join(', ')}`.trim());
   });
   sock.ev.on('presence.update', ({ id, presences }) => noteAiPresence(id, presences));
@@ -4959,6 +5036,7 @@ async function startWorker(worker) {
       onClose: () => handleWorkerClose(runtime),
       onLoggedOut: () => handleWorkerLoggedOut(runtime),
       onMessages: (event) => workerScope.run(runtime.scope, () => onWorkerMessageUpsert(runtime, event)),
+      onMessagesArrived: (event) => workerScope.run(runtime.scope, () => onGameMessagesArrived(event)),
       onReactions: (updates) => workerScope.run(runtime.scope, () => onWorkerReactions(runtime, updates)),
       onContacts: (contacts) => rememberImportantContacts(runtime, contacts)
     }
@@ -5093,6 +5171,11 @@ async function showWorkerTyping(jid, delayRange) {
 }
 
 async function onWorkerMessageUpsert(runtime, event) {
+  const service = state.workerStore.get(runtime.workerId)?.service;
+  if (collectsOnlyStickers(service)) {
+    state.important?.recorder.collectStickers(runtime.workerId, runtime.connection?.sock, event);
+    return;
+  }
   if (!event.web) recordImportant(runtime, event);
   if (!event.web) queueIncomingNotify(runtime.workerId, event);
   if (event.type !== 'notify') return;
@@ -5109,6 +5192,8 @@ async function onWorkerMessageUpsert(runtime, event) {
       rememberMessageDirectory(message);
       state.viewOnceCache.remember(message);
       rememberSoundSticker(message);
+      const gameWork = takeGameMessage(message, event);
+      if (gameWork) { await gameWork; continue; }
       if (message.key.fromMe) await handleWorkerOperatorMessage(runtime, worker, message, text);
       else if (!await maybeHandleWorkerPublicMessage(runtime, worker, message, text)) await maybeReplyWorkerService(runtime, worker, message, text);
     } catch (error) {
@@ -5120,8 +5205,11 @@ async function onWorkerMessageUpsert(runtime, event) {
 async function onWorkerReactions(runtime, updates) {
   for (const update of updates || []) {
     try {
+      const gameWork = isIgnoredOwnOutput({ key: update.reaction?.key }) ? null : claimGameReaction(update);
+      if (gameWork) { await gameWork; continue; }
       if (!update.reaction?.key?.fromMe) continue;
-      if (state.workerStore.get(runtime.workerId)?.service === 'audit') continue;
+      const service = state.workerStore.get(runtime.workerId)?.service;
+      if (service === 'audit' || collectsOnlyStickers(service)) continue;
       if (await maybeReplyCintaReaction(runtime, update)) continue;
       await handleReactionAction(update);
     } catch (error) {
@@ -5417,7 +5505,7 @@ async function handleAdminSessionMessage(message, text, command) {
     adminWorkerSession = null;
     return false;
   }
-  if (command?.name === 'worker' || command?.name === 'jadibot') return false;
+  if (command?.name === 'worker' || command?.name === 'jadibot' || command?.name === 'game') return false;
   return workerScope.run(adminWorkerSession.scope, async () => {
     if (!command && !activeSessionType(message.key.remoteJid)) return false;
     const runtime = workerRuntimes.get(worker.id) || { limiter: new ReplyLimiter() };
@@ -5500,7 +5588,7 @@ async function handleWorkerServiceCommand(jid, args) {
   }
   const service = findWorkerService(serviceName);
   if (!service) throw new UserInputError(`Service "${serviceName}" tidak ada. Lihat ,worker service list`);
-  await state.workerStore.update(worker.id, { service: service.name });
+  await state.workerStore.update(worker.id, serviceChanges(service.name));
   await syncImportantWeb();
   if (recordsChats(service.name)) {
     await sendText(jid, card({
@@ -5508,7 +5596,19 @@ async function handleWorkerServiceCommand(jid, args) {
       title: `Worker #${worker.id} pakai service ${service.name}`,
       lines: [
         'Semua chat masuk & keluar dicatat terenkripsi.',
-        service.name === 'second' ? 'Worker ini juga mengirim notifikasi (trigger word, reminder, notifikasi bot) ke DM akun utama.' : null,
+        ...importantUrls().map((url) => `• ${url}`)
+      ],
+      hint: `Key login: ${cmd(',worker key')}`
+    }));
+    return;
+  }
+  if (collectsOnlyStickers(service.name)) {
+    await sendText(jid, card({
+      icon: ICON.ok,
+      title: `Worker #${worker.id} pakai service ${service.name}`,
+      lines: [
+        `Hanya stiker yang diterima yang dikumpulkan (${SECOND_STICKER_LIMIT} terbaru). Pesan lain diabaikan dan worker ini tidak punya command.`,
+        'Notifikasi (trigger word akun lain, reminder, notifikasi bot) dikirim ke DM akun utama.',
         ...importantUrls().map((url) => `• ${url}`)
       ],
       hint: `Key login: ${cmd(',worker key')}`
@@ -5529,6 +5629,7 @@ async function handleWorkerDefaultCommand(jid, args) {
   const worker = state.workerStore.find(args[0]);
   const value = (args[1] || '').toLowerCase();
   if (!['on', 'off'].includes(value)) throw new UserInputError('Format: ,worker default <id|nomor> on|off');
+  if (value === 'on' && collectsOnlyStickers(worker.service)) throw new UserInputError('Service second tidak punya command. Ganti service worker ini dulu.');
   await state.workerStore.update(worker.id, { allowDefaultCommands: value === 'on' });
   await sendText(jid, botText(`Command default worker #${worker.id} ${value === 'on' ? 'diaktifkan' : 'dinonaktifkan'}.${worker.service ? '' : ' Worker tanpa service selalu memakai command default.'}`));
 }
@@ -5538,6 +5639,16 @@ const IMPORTANT_RETENTION_DAYS = 7;
 
 function importantWorkers() {
   return (state.workerStore?.list() || []).filter((worker) => recordsChats(worker.service) && worker.status !== 'logged_out');
+}
+
+// Connected "second" workers: no chat tab in the Web UI, only a sticker tab.
+function stickerWorkers() {
+  return (state.workerStore?.list() || []).filter((worker) => collectsOnlyStickers(worker.service) && worker.status !== 'logged_out');
+}
+
+// A "second" worker answers nobody, so it must not keep groups it opened with ,allow here on.
+function serviceChanges(service) {
+  return collectsOnlyStickers(service) ? { service, publicChats: [] } : { service };
 }
 
 function isImportantWorker(id) {
@@ -5557,6 +5668,7 @@ async function setupImportant() {
   const auth = await new ImportantAuth(path.join(ROOT_DIR, 'data', 'important-auth.json')).load();
   // Library stickers carry the bot's own author/title (config sticker.defaultAuthor/defaultTitle).
   const stickers = new StickerLibrary(path.join(root, 'stickers'), vault, {
+    limitFor: (account) => (collectsOnlyStickers(state.workerStore?.get(account)?.service) ? SECOND_STICKER_LIMIT : null),
     retag: (buffer) => applyStickerMetadata(buffer, { author: DEFAULT_STICKER_AUTHOR, title: DEFAULT_STICKER_TITLE }),
     tagStamp: () => JSON.stringify([DEFAULT_STICKER_AUTHOR, DEFAULT_STICKER_TITLE])
   });
@@ -5592,6 +5704,7 @@ async function setupImportant() {
     store,
     stickers: {
       list: () => stickers.list(),
+      limitOf: (account) => stickers.limitOf(account),
       read: (id) => stickers.read(id),
       favorite: (id, on) => stickers.setFavorite(id, on),
       onChange: (listener) => stickers.on('change', listener)
@@ -5755,6 +5868,10 @@ async function setupImportant() {
           hasAvatar: Boolean(worker.hasProfilePicture)
         }))
       ],
+      stickerAccounts: () => [
+        { id: 'me', name: state.sock?.user?.name || state.sock?.user?.notify || 'Saya (akun utama)' },
+        ...[...importantWorkers(), ...stickerWorkers()].sort((a, b) => a.id - b.id).map((worker) => ({ id: worker.id, name: worker.name || '' }))
+      ],
       avatar: async (id) => {
         if (id === 'me') return null;
         const worker = state.workerStore.get(id);
@@ -5772,12 +5889,13 @@ async function setupImportant() {
           status: worker.status,
           service: worker.service || null,
           // A worker without a service always has its default commands.
-          defaultCommands: !worker.service || Boolean(worker.allowDefaultCommands)
+          defaultCommands: !worker.service || (Boolean(worker.allowDefaultCommands) && !collectsOnlyStickers(worker.service))
         }))
       }),
       setDefaultCommands: async (id, enabled) => {
         const worker = state.workerStore.get(Number(id));
         if (!worker) throw new UserInputError('Worker tidak ditemukan.');
+        if (enabled && collectsOnlyStickers(worker.service)) throw new UserInputError('Service second tidak punya command.');
         await state.workerStore.update(worker.id, { allowDefaultCommands: Boolean(enabled) });
         await logger.info('Worker default commands changed from Web UI', { workerId: worker.id, enabled: Boolean(enabled) });
         return { id: worker.id, defaultCommands: !worker.service || Boolean(enabled) };
@@ -5947,7 +6065,7 @@ async function setWorkerServiceFromWeb(id, name) {
   const key = String(name || '').trim().toLowerCase();
   const service = key && key !== 'off' ? findWorkerService(key) : null;
   if (key && key !== 'off' && !service) throw new UserInputError(`Service "${key}" tidak ada.`);
-  await state.workerStore.update(worker.id, { service: service?.name || null });
+  await state.workerStore.update(worker.id, serviceChanges(service?.name || null));
   await state.important?.web?.start().catch(() => {});
   await logger.info('Worker service changed from Web UI', { workerId: worker.id, service: service?.name || null });
   return { id: worker.id, service: service?.name || null };
@@ -5956,8 +6074,8 @@ async function setWorkerServiceFromWeb(id, name) {
 async function syncImportantWeb() {
   const web = state.important?.web;
   if (!web) return;
-  // Jalankan web jika ada worker important ATAU fitur AI aktif (halaman /ai butuh server hidup).
-  if (importantWorkers().length || aiChatEnabled()) await web.start().catch(() => {});
+  // Jalankan web jika ada worker important/second ATAU fitur AI aktif (halaman /ai butuh server hidup).
+  if (importantWorkers().length || stickerWorkers().length || aiChatEnabled()) await web.start().catch(() => {});
   else if (web.running) await web.stop();
 }
 
@@ -6303,7 +6421,7 @@ async function handleWorkerKeyCommand(jid, args) {
   if (action && action !== 'reset') throw new UserInputError(`Format: ${cmd(',worker key')} atau ${cmd(',worker key reset')}`);
   const status = state.important.web.running
     ? '🟢 Web UI aktif (khusus Tailscale/NetBird)'
-    : (importantWorkers().length ? '🟡 Web UI menunggu IP Tailscale/NetBird' : '⚪ Web UI mati: belum ada worker dengan service important');
+    : (importantWorkers().length || stickerWorkers().length ? '🟡 Web UI menunggu IP Tailscale/NetBird' : '⚪ Web UI mati: belum ada worker dengan service important');
   const links = importantUrls().map((url) => `• ${url}`);
   if (!action && auth.hasKey()) {
     await sendText(jid, card({
@@ -6674,7 +6792,7 @@ process.on('uncaughtException', (error) => {
     .finally(() => shutdown('uncaughtException', 1));
 });
 
-export { collectDashboardStatus, composeFromWeb, sendStickerFromWeb, state, workerRuntimes, workerScope, createWorkerScope, onWorkerMessageUpsert, onWorkerReactions, onMessageUpsert, onMessagesReaction, onMessagesUpdate, handleSetup, handleFailure, storageTarget, archiveStatus, handleStatusBrowse, resolveErrorGroup, runConfiguredBackup, expireListeningSessions, rememberContacts };
+export { collectDashboardStatus, composeFromWeb, sendStickerFromWeb, state, workerRuntimes, workerScope, createWorkerScope, onWorkerMessageUpsert, onWorkerReactions, onGameMessagesArrived, onMessageUpsert, onMessagesReaction, onMessagesUpdate, handleSetup, handleFailure, storageTarget, archiveStatus, handleStatusBrowse, resolveErrorGroup, runConfiguredBackup, expireListeningSessions, rememberContacts };
 
 if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) main().catch(async (error) => {
   await logger.error('Fatal startup error', { error: error.message });

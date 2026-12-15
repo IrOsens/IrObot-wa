@@ -2,6 +2,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { UserInputError } from './errors.js';
+import { lyricStart } from './lyrics.js';
 import { ensureYtdlp } from './socialAudio.js';
 import { runTool } from './tools.js';
 
@@ -129,9 +130,22 @@ function safeFileName(text) {
   return String(text || 'lagu').replace(/[\\/:*?"<>|\u0000-\u001f]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 100) || 'lagu';
 }
 
-// Downloads one song's best audio and converts it to MP3 (ID3 title/artist/album). Returns null
-// when it is longer than 15 minutes. The temp folder is always removed.
-export async function downloadMusic(tools, url, { quality = null, run = runTool } = {}) {
+// The part of the song to keep: cut.lyric starts at that lyric line and runs to the end (or to
+// cut.endSec); otherwise cut.startSec/cut.endSec are positions in the song. -> { startSec, endSec, line }
+async function resolveCut(cut, song, fetchImpl) {
+  if (!cut) return null;
+  let startSec = cut.startSec || 0;
+  let line = null;
+  if (cut.lyric) ({ startSec, line } = await lyricStart(song, cut.lyric, { fetchImpl }));
+  if (startSec >= song.duration) throw new UserInputError('Waktu mulai berada di luar durasi lagu.');
+  const endSec = cut.endSec === undefined ? undefined : Math.min(cut.endSec, song.duration);
+  if (endSec !== undefined && endSec <= startSec) throw new UserInputError('-end harus lebih besar dari waktu mulai.');
+  return { startSec, endSec, line };
+}
+
+// Downloads one song's best audio and converts it to MP3 (ID3 title/artist/album), cut to `cut`
+// when given. Returns null when it is longer than 15 minutes. The temp folder is always removed.
+export async function downloadMusic(tools, url, { quality = null, cut = null, run = runTool, fetchImpl = globalThis.fetch } = {}) {
   await ensureYtdlp(tools);
   if (!tools?.ffmpeg) throw new UserInputError('ffmpeg belum terpasang di server.');
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'irobot-music-'));
@@ -159,12 +173,16 @@ export async function downloadMusic(tools, url, { quality = null, run = runTool 
     const info = JSON.parse(line);
     const duration = Number(info.duration) || 0;
     if (duration > MUSIC_MAX_SECONDS) return null;
-    const kbps = musicBitrate(duration, quality);
     const title = info.track || info.title || '';
     const artist = artistOf(info);
+    const range = await resolveCut(cut, { title, artist, duration }, fetchImpl);
+    const length = range ? (range.endSec ?? duration) - range.startSec : duration;
+    const kbps = musicBitrate(length, quality);
     const output = path.join(dir, 'song.mp3');
     await run(tools.ffmpeg, [
-      '-hide_banner', '-loglevel', 'error', '-y', '-i', path.join(dir, source),
+      '-hide_banner', '-loglevel', 'error', '-y',
+      ...(range ? ['-ss', String(range.startSec)] : []), '-i', path.join(dir, source),
+      ...(range?.endSec !== undefined ? ['-t', String(length)] : []),
       '-vn', '-map_metadata', '-1', '-c:a', 'libmp3lame', '-b:a', `${kbps}k`, '-ar', '44100',
       '-id3v2_version', '3',
       '-metadata', `title=${title}`, '-metadata', `artist=${artist}`,
@@ -178,6 +196,7 @@ export async function downloadMusic(tools, url, { quality = null, run = runTool 
       artist,
       duration,
       kbps,
+      cut: range,
       fileName: `${safeFileName(artist ? `${artist} - ${title}` : title)}.mp3`
     };
   } finally {
@@ -187,13 +206,14 @@ export async function downloadMusic(tools, url, { quality = null, run = runTool 
 
 // The index-th search result (wrapping around), skipping songs over 15 minutes.
 // onProgress(percent) hears the coarse steps: search done, each download attempt.
-export async function fetchMusic(tools, query, { index = 0, quality = null, run = runTool, onProgress = () => {} } = {}) {
+// cut: see downloadMusic.
+export async function fetchMusic(tools, query, { index = 0, quality = null, cut = null, run = runTool, fetchImpl, onProgress = () => {} } = {}) {
   const list = await searchMusic(tools, query, { run });
   onProgress(30);
   for (let attempt = 0; attempt < Math.min(MAX_ATTEMPTS, list.length); attempt += 1) {
     if (attempt) onProgress(30 + attempt * 10);
     const position = (index + attempt) % list.length;
-    const song = await downloadMusic(tools, list[position].url, { quality, run });
+    const song = await downloadMusic(tools, list[position].url, { quality, cut, run, fetchImpl });
     if (song) return { ...song, index: position, total: list.length };
   }
   throw new UserInputError('Lagu yang ditemukan lebih dari 15 menit. Coba judul yang lebih spesifik.');

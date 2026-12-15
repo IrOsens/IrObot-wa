@@ -407,6 +407,16 @@ test('web UI requires the key and only serves important workers', async () => {
     assert.deepEqual(await off.json(), { ok: true, logging: false });
     assert.equal(await store.isPaused(7, chat), true);
 
+    const setArchive = (jid, archived, withAuth = auth1) => fetch(`${workerApi}/${encodeURIComponent(jid)}/archive`, { method: 'PUT', headers: { ...headers, ...withAuth }, body: JSON.stringify({ archived }) });
+    const archivedJids = async () => (await (await get(workerApi)).json()).chats.filter((item) => item.archived).map((item) => item.jid);
+    assert.equal((await setArchive(oldChat, true, {})).status, 401);
+    assert.equal((await setArchive('999@s.whatsapp.net', true)).status, 404);
+    assert.deepEqual(await (await setArchive(oldChat, true)).json(), { ok: true, archived: true });
+    await store.append(7, { t: 'msg', id: 'D', chat: oldChat, ts: oldTs + 6000, kind: 'text', text: 'baru' });
+    assert.deepEqual(await archivedJids(), [oldChat], 'a new message does not take it out of the archive');
+    assert.deepEqual(await (await setArchive(oldChat, false)).json(), { ok: true, archived: false });
+    assert.deepEqual(await archivedJids(), []);
+
     const put = await fetch(`${base}/api/w/7/retention`, { method: 'PUT', headers: { ...headers, ...auth1 }, body: JSON.stringify({ enabled: true }) });
     assert.equal(put.status, 200);
     assert.equal(retention, true);
@@ -458,6 +468,19 @@ test('exportText writes [time] name : message with media as labels', async () =>
     '[26/11/2026 14:05] +6281234567 : [dokumen: a.pdf] (dihapus)'
   ]);
   assert.match(text, /\n  semua\n/);
+});
+
+test('an archived chat emptied by retention is unlisted but comes back archived', async () => {
+  const { store } = await makeStore();
+  const old = Date.now() - 20 * 86_400_000;
+  const [kept, plain] = ['1@s.whatsapp.net', '2@s.whatsapp.net'];
+  for (const chat of [kept, plain]) await store.append(7, { t: 'msg', id: 'A', chat, ts: old, kind: 'text', text: 'x' });
+  await store.setArchived(7, kept, true);
+  await store.purgeOlderThan(7, 7);
+  assert.deepEqual(await store.chats(7), []);
+  for (const chat of [kept, plain]) await store.append(7, { t: 'msg', id: 'B', chat, ts: Date.now(), kind: 'text', text: 'y' });
+  const archived = Object.fromEntries((await store.chats(7)).map((chat) => [chat.jid, Boolean(chat.archived)]));
+  assert.deepEqual(archived, { [kept]: true, [plain]: false });
 });
 
 test('recorder skips chats whose logging is switched off', async () => {
@@ -693,6 +716,31 @@ test('recorder hands received stickers (not own ones, not paused chats) to the s
   assert.equal(got[0].from, 'Ani');
 });
 
+test('collectStickers downloads only received stickers and writes no chat log', async () => {
+  const { store } = await makeStore();
+  const got = [];
+  const downloads = [];
+  const recorder = new ImportantRecorder({
+    store,
+    fetchImpl: async () => { throw new Error('no profile lookups'); },
+    downloadMedia: async (sock, message) => { downloads.push(message.key.id); return { buffer: Buffer.from('webp') }; },
+    onSticker: (item) => { got.push(item); }
+  });
+  const chat = '628@s.whatsapp.net';
+  const make = (id, message, fromMe = false) => ({ key: { remoteJid: chat, id, fromMe }, messageTimestamp: 1_700_000_000, pushName: 'Ani', message });
+  const stickerMessage = { mimetype: 'image/webp', isAnimated: true };
+  const event = { type: 'notify', messages: [
+    make('S1', { stickerMessage }), make('OUT', { stickerMessage }, true),
+    make('IMG', { imageMessage: { mimetype: 'image/jpeg' } }), make('TXT', { conversation: 'halo' })
+  ] };
+  await recorder.collectStickers(3, null, event);
+  await recorder.collectStickers(3, null, event);
+  assert.deepEqual(downloads, ['S1'], 'one download, the repeat is skipped');
+  assert.deepEqual([got.length, got[0].workerId, got[0].from, got[0].animated], [1, 3, 'Ani', true]);
+  assert.deepEqual(await store.messages(3, chat), []);
+  assert.equal(Object.keys(await store.contacts(3)).length, 0);
+});
+
 test('Web UI sticker library and saved previews: list, picture, favorite, send, entries', async () => {
   const { store } = await makeStore();
   const dir = await tempDir();
@@ -733,7 +781,7 @@ test('Web UI sticker library and saved previews: list, picture, favorite, send, 
 
     const library = await (await fetch(`${base}/api/stickers`, { headers: withCookie })).json();
     assert.deepEqual(library.accounts.map((item) => [item.id, item.name, item.items.length]), [['me', 'ryo', 1], [7, 'Toko', 0]], 'one tab per Important account, named after it');
-    assert.equal(library.limit, 50);
+    assert.equal(library.accounts[0].limit, 50);
 
     const picture = await fetch(`${base}/api/stickers/${id}`, { headers: withCookie });
     assert.equal(picture.headers.get('content-type'), 'image/webp');
