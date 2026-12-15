@@ -170,7 +170,7 @@ Gambar anime dan jokes (`,waifu`, `,hug`, `,jokes`):
 
 - `,waifu` mengirim gambar acak; `,waifu hug` atau `,waifu -genre hug` memilih genre. Tiap genre juga jadi command sendiri, mis. `,hug`. Daftarnya di `,waifu -list`. Yang baru dikirim tidak langsung berulang di chat yang sama.
 - `,s -waifu <genre>` langsung membuat stikernya, dan bisa digabung dengan opsi `,s` lain: `,s -waifu hug -sb bonk`, `,s -waifu dance -m <judul lagu>`. `,smeme`, `,tovideo`, dan `,stimpa` bisa dipakai dengan me-reply hasilnya.
-- `-nsfw` (`,waifu -nsfw -genre neko`, `,s -waifu neko -nsfw`) mati secara default. Owner atau admin bot membukanya per chat dengan `,waifu nsfw on` dan menutupnya dengan `,waifu nsfw off`; operator worker tidak bisa. Selama terbuka, semua orang yang boleh memakai command di chat itu bisa memakainya.
+- `-nsfw` (`,waifu -nsfw -genre neko`, `,s -waifu neko -nsfw`) selalu bisa dipakai owner dan admin bot. Untuk yang lain mati secara default; owner atau admin bot membukanya per chat dengan `,waifu nsfw on` dan menutupnya dengan `,waifu nsfw off`; operator worker tidak bisa. Selama terbuka, semua orang yang boleh memakai command di chat itu bisa memakainya.
 - Sumber: nekos.best dan purrbot.site, tanpa API key. (waifu.pics tidak dipakai karena API-nya sudah mati.)
 - `,jokes` mengirim gambar jokes bapak-bapak acak dari jokesbapak2.reinaldyrafli.com; `,jokes today` untuk jokes hari ini.
 

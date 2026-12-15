@@ -212,7 +212,7 @@ test(',hug sends a picture, ,s -waifu a sticker, ,jokes a joke', () => withBot(a
   assert.match(results().at(-1).text, /hug[\s\S]*NSFW/);
 }));
 
-test('NSFW is closed until the owner or a bot admin opens it in that chat', () => withBot(async ({ dir, send, results, calls }) => {
+test('NSFW: always for the owner and bot admins, for others once one of them opens the chat', () => withBot(async ({ dir, send, results, calls }) => {
   const last = () => results().at(-1);
   for (const text of [',waifu -nsfw', ',neko -nsfw', ',s -waifu neko -nsfw']) {
     await send(ani, text);
@@ -221,6 +221,18 @@ test('NSFW is closed until the owner or a bot admin opens it in that chat', () =
   await send(ani, ',waifu nsfw on');
   assert.match(last().text, /Hanya owner atau admin/);
   assert.equal(calls.length, 0);
+
+  // The owner, a bot admin and the owner's Web UI need no switch, and using it opens nothing for others.
+  await send(admin, ',neko -nsfw');
+  assert.ok(last().image);
+  await send(undefined, ',s -waifu neko -nsfw', { fromMe: true });
+  assert.ok(Buffer.isBuffer(last().sticker));
+  const web = await composeFromWeb('me', group, { text: ',waifu -nsfw' });
+  assert.deepEqual(web.errors ?? [], []);
+  assert.ok(last().image);
+  await send(ani, ',waifu -nsfw');
+  assert.match(last().text, /NSFW mati di chat ini/);
+  calls.length = 0;
 
   await send(admin, ',waifu nsfw on');
   assert.match(last().text, /aktif/);
@@ -232,16 +244,10 @@ test('NSFW is closed until the owner or a bot admin opens it in that chat', () =
   const reloaded = new CommandAccessStore(path.join(dir, 'access.json'));
   await reloaded.load();
   assert.equal(reloaded.isNsfwOpen([group]), true);
-  await onMessageUpsert({ messages: [message(undefined, ',waifu -nsfw', { remoteJid: ani, fromMe: true })] });
-  assert.match(last().text, /NSFW mati/);
+  assert.equal(reloaded.isNsfwOpen([`me|${ani}`]), false);
   await send(undefined, ',waifu nsfw off', { fromMe: true });
   await send(ani, ',waifu -nsfw');
   assert.match(last().text, /NSFW mati/);
-  // The owner's Web UI goes through the same gate.
-  const before = results().length;
-  const web = await composeFromWeb('me', group, { text: ',waifu -nsfw' });
-  assert.match(web.errors.join(), /NSFW mati/);
-  assert.equal(results().length, before);
 }));
 
 test('a worker operator cannot open NSFW, and the main account opening a DM does not open the worker\'s', () => withBot(async ({ sock }) => {

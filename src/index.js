@@ -397,7 +397,7 @@ const HELP_DETAILS = {
     'Format: ,waifu [genre] atau ,waifu -genre <genre>. Tanpa genre = waifu acak. Daftar genre: ,waifu -list.',
     'Tiap genre juga jadi command sendiri: ,hug, ,pat, ,kiss, ,slap, ,neko, dan seterusnya. Gambar/GIF selalu acak dan tidak langsung berulang di chat yang sama.',
     'Jadikan stiker: ,s -waifu <genre>. Bisa digabung dengan opsi ,s lain, mis. ,s -waifu hug -sb bonk atau ,s -waifu dance -m <judul lagu>.',
-    'NSFW: ,waifu -nsfw [-genre <genre>] atau ,s -waifu <genre> -nsfw. Mati secara default di setiap chat; owner atau admin bot membukanya dengan ,waifu nsfw on dan menutupnya dengan ,waifu nsfw off.',
+    'NSFW: ,waifu -nsfw [-genre <genre>] atau ,s -waifu <genre> -nsfw. Owner dan admin bot selalu bisa memakainya. Untuk yang lain mati secara default di setiap chat; owner atau admin bot membukanya dengan ,waifu nsfw on dan menutupnya dengan ,waifu nsfw off.',
     'Sumber: nekos.best dan purrbot.site.'
   ],
   jokes: ['Format: ,jokes', 'Mengirim gambar jokes bapak-bapak acak. ,jokes today untuk jokes hari ini.', 'Sumber: jokesbapak2.reinaldyrafli.com.'],
@@ -1132,7 +1132,7 @@ async function handleSticker(message, command, context) {
   let media = null;
   try {
     // ,s -waifu <genre>: the picture is a random one from ,waifu instead of the replied media.
-    media = waifu ? await downloadAnime(message, waifu) : await downloadQuotedOrOwnMedia(state.sock, message, 'sticker-source');
+    media = waifu ? await downloadAnime(message, context, waifu) : await downloadQuotedOrOwnMedia(state.sock, message, 'sticker-source');
     if (sb) {
       if (!media) throw new UserInputError('Reply gambar/video/stiker lalu pakai -sb <kata kunci>.');
       return await withStickerProgress(async () => {
