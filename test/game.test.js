@@ -260,3 +260,50 @@ test('an important worker with default commands off plays alone in a DM and gets
   assert.match(out.at(-1).text, /gugur[\s\S]*Skor \*Opi\*: \*1 kata\*/);
   assert.equal(sent.length, 0, 'the main account stays silent in that DM');
 }));
+
+// The bot's ❌ on a wrong answer comes back as a reaction event from its own account, on its own
+// message. Outside a game an own ❌ means "delete this message".
+test('a wrong answer from the hosting account is never deleted', () => withBot(async ({ sent, send, last, prefix }) => {
+  const worker = await state.workerStore.create({ phoneJid: operator, name: 'host' });
+  const out = [];
+  const connection = {
+    connected: true,
+    sock: { user: { id: operator }, sendPresenceUpdate: async () => {}, sendMessage: async (jid, content, options) => { out.push({ ...content, id: options?.messageId }); return { key: { remoteJid: jid, id: options?.messageId || `w-${out.length}`, fromMe: true } }; } }
+  };
+  const runtime = { workerId: worker.id, connection, scope: createWorkerScope(worker, connection), limiter: new ReplyLimiter() };
+  workerRuntimes.set(worker.id, runtime);
+  const workerReacts = (updates) => workerScope.run(runtime.scope, () => onWorkerReactions(runtime, updates));
+  const type = async (text) => {
+    const msg = dm(ani, text, true);
+    await workerScope.run(runtime.scope, () => onWorkerMessageUpsert(runtime, { type: 'notify', messages: [msg] }));
+    await settle();
+    return msg.key;
+  };
+  await type(',game kata -easy');
+  await type(',game ready');
+  const workerPrefix = out.at(-1).text.match(/Awalan: \*([A-Z]+)_\*/)[1].toLowerCase();
+  const key = await type(`${workerPrefix}qwertyx`);
+  const wrong = out.at(-1);
+  assert.equal(wrong.react.text, '❌');
+  await workerReacts([{ key, reaction: { text: '❌', key: { remoteJid: ani, id: wrong.id, fromMe: true } } }]);
+  // The player's own ❌ during the game does not delete either.
+  await workerReacts([{ key, reaction: { text: '❌', key: { remoteJid: ani, id: 'manual', fromMe: true } } }]);
+  assert.equal(out.some((content) => content.delete), false);
+  await type(',game stop');
+  // A late echo after the game is still the bot's own reaction.
+  await workerReacts([{ key, reaction: { text: '❌', key: { remoteJid: ani, id: wrong.id, fromMe: true } } }]);
+  assert.equal(out.some((content) => content.delete), false);
+  await workerReacts([{ key, reaction: { text: '❌', key: { remoteJid: ani, id: 'manual2', fromMe: true } } }]);
+  assert.equal(out.at(-1).delete.id, key.id, 'outside a game a manual ❌ still deletes');
+
+  // The main account as host.
+  await send(undefined, ',game kata -easy', { fromMe: true });
+  await send(undefined, ',game ready', { fromMe: true });
+  assert.match(last(), /Awalan/);
+  const answer = message(undefined, `${prefix()}qwertyx`, { fromMe: true });
+  await onMessageUpsert({ messages: [answer] });
+  await settle();
+  assert.equal(sent.at(-1).react.text, '❌');
+  await onMessagesReaction([{ key: answer.key, reaction: { text: '❌', key: { remoteJid: group, id: 'manual3', fromMe: true } } }]);
+  assert.equal(sent.some((content) => content.delete), false);
+}));

@@ -4326,7 +4326,8 @@ async function handleReactionAction(update, { allowDelete = true } = {}) {
     action = state.reactionActions.get(update.key, prompt.actorJid);
   }
   if (!action) {
-    if (allowDelete && intent === 'cancel' && update.reaction?.key?.fromMe && update.key?.fromMe && !state.reactionActions.isPrompt(update.key)) await sendBotMessage(update.key.remoteJid, { delete: update.key });
+    // Nothing is deleted while a game runs in the chat: ❌ there marks a wrong answer.
+    if (allowDelete && intent === 'cancel' && update.reaction?.key?.fromMe && update.key?.fromMe && !hasGame({ key: update.key }) && !state.reactionActions.isPrompt(update.key)) await sendBotMessage(update.key.remoteJid, { delete: update.key });
     return false;
   }
   const handler = intent === 'confirm' ? action.onConfirm : action.onCancel;
@@ -5205,7 +5206,9 @@ async function onWorkerMessageUpsert(runtime, event) {
 async function onWorkerReactions(runtime, updates) {
   for (const update of updates || []) {
     try {
-      const gameWork = isIgnoredOwnOutput({ key: update.reaction?.key }) ? null : claimGameReaction(update);
+      // The worker's own reactions (game answers, command progress) are never a cancel/confirm.
+      if (isIgnoredOwnOutput({ key: update.reaction?.key })) continue;
+      const gameWork = claimGameReaction(update);
       if (gameWork) { await gameWork; continue; }
       if (!update.reaction?.key?.fromMe) continue;
       const service = state.workerStore.get(runtime.workerId)?.service;
