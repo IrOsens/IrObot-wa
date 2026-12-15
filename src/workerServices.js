@@ -2,7 +2,7 @@ import { UserInputError } from './errors.js';
 
 export const WORKER_BASE_COMMANDS = new Set(['help', 'status', 'end', 'cancel', 'confirm', 'allow']);
 export const WORKER_DEFAULT_COMMANDS = new Set([
-  's', 'stext', 'smeme', 'rs', 'resend', 'qr', 'topdf', 'tovideo', 'stimpa', 'toimg', 'dl', 'yt', 'ig', 'tt', 'sb', 'm', 'ai', 'chat', 'game', 'kbbi'
+  's', 'stext', 'smeme', 'rs', 'resend', 'qr', 'topdf', 'tovideo', 'stimpa', 'toimg', 'dl', 'yt', 'ig', 'tt', 'sb', 'm', 'ai', 'chat', 'game', 'kbbi', 'waifu', 'jokes'
 ]);
 
 // Commands other people may use in a chat the worker operator opened with ,allow here on: help plus

@@ -1,3 +1,4 @@
+import { SFW_GENRES } from './animeGenres.js';
 import { COMMAND_PREFIX } from './config.js';
 
 export function tokenize(input) {
@@ -18,7 +19,9 @@ export function parseCommand(text) {
   if (!body) return null;
   const [name, ...rest] = tokenize(body);
   const rawArgs = body.slice(name.length).trim();
-  return { name: name.toLowerCase(), args: rest, rawArgs };
+  const command = { name: name.toLowerCase(), args: rest, rawArgs };
+  // ,hug is ,waifu hug: access rules and help only need to know ,waifu.
+  return SFW_GENRES.has(command.name) && command.name !== 'waifu' ? { ...command, name: 'waifu', genre: command.name } : command;
 }
 
 export function getMessageText(message) {

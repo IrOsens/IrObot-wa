@@ -64,7 +64,11 @@ sudo npm run setup -- --system-service
 ```env
 LINUX_SUDO_PASSWORD=
 BACKUP_PART_SIZE_MB=45
+KLIPY_API_KEY=
+GIPHY_API_KEY=
 ```
+
+`KLIPY_API_KEY` dan `GIPHY_API_KEY` untuk tab **Cari GIF** di Web UI. Keduanya gratis ([KLIPY](https://partner.klipy.com/api-keys), [GIPHY](https://developers.giphy.com)) dan boleh diisi salah satu saja. Variabel lain dijelaskan di `.env.example`.
 
 `data/config.json` dibuat dari `config.example.json` dan berisi target grup, default sticker, nama PDF default, WOL broadcast/port, timeout sesi, destination `logs/changedmsg/saved/backup`, backup otomatis, dan setting update/restart service. Owner bisa melihat/mengubah key aman dengan `,config`.
 
@@ -146,6 +150,7 @@ Pakai `npm run service:install -- --as-root` kalau memang ingin tetap root. Saat
 - Note/link: `,note list|add|get|del|rename`, `,link list|add|get|del|rename`
 - AI: `,ai <teks>` (alias `,chat`) untuk bertanya; AFK lewat flag `,ai -afk on|off`, `-dm`, `-sticker`, `-groupmode`, `-group on|off`, `-persona`; `,ai -status`
 - Game: `,game kata [-easy|-normal|-hard]`, `,game join|keluar|ready|stop`, `,kbbi <kata>`
+- Hiburan: `,waifu [genre]` dan pintasan per genre (`,hug`, `,pat`, `,slap`, ...), `,waifu -list`, `,waifu nsfw on|off`, `,jokes`, `,jokes today`
 - Utility: `,info`, `,typing`, `,status`, `,status bot`, `,health`, `,serverinfo`, `,services`, `,wol`, `,backup`, `,backup auth`, `,restore`, `,clear`, `,update`, `,pull`, `,restartbot`, `,allow`, `,admin`, `,pause`, `,resume`, `,anticall`, `,changedmsg`, `,statussave`, `,config`, `,webhook`, `,log`, `,net`, `,button`
 - Worker: `,jadibot`, `,jadibot -kode`, `,worker list|info|session|exit|service|default|key`, `,cinta`
 - Session: `,end`, `,cancel`, `,confirm`
@@ -160,6 +165,14 @@ View-once/media:
 - Legacy `,rs` tetap didukung.
 - Jika owner membalas media view-once dengan pesan biasa, bot otomatis mengirim medianya ke grup target `IrOBot`. Owner juga bisa memberi reaksi emoji apa pun pada pesan view-once yang sama untuk meneruskannya (sekali per pesan). Reaksi pada pesan biasa tidak diteruskan.
 - Teks balasan dipakai sebagai caption baru jika media mendukung caption; balasan berupa command tidak memicu pengiriman otomatis.
+
+Gambar anime dan jokes (`,waifu`, `,hug`, `,jokes`):
+
+- `,waifu` mengirim gambar acak; `,waifu hug` atau `,waifu -genre hug` memilih genre. Tiap genre juga jadi command sendiri, mis. `,hug`. Daftarnya di `,waifu -list`. Yang baru dikirim tidak langsung berulang di chat yang sama.
+- `,s -waifu <genre>` langsung membuat stikernya, dan bisa digabung dengan opsi `,s` lain: `,s -waifu hug -sb bonk`, `,s -waifu dance -m <judul lagu>`. `,smeme`, `,tovideo`, dan `,stimpa` bisa dipakai dengan me-reply hasilnya.
+- `-nsfw` (`,waifu -nsfw -genre neko`, `,s -waifu neko -nsfw`) mati secara default. Owner atau admin bot membukanya per chat dengan `,waifu nsfw on` dan menutupnya dengan `,waifu nsfw off`; operator worker tidak bisa. Selama terbuka, semua orang yang boleh memakai command di chat itu bisa memakainya.
+- Sumber: nekos.best dan purrbot.site, tanpa API key. (waifu.pics tidak dipakai karena API-nya sudah mati.)
+- `,jokes` mengirim gambar jokes bapak-bapak acak dari jokesbapak2.reinaldyrafli.com; `,jokes today` untuk jokes hari ini.
 
 Sticker:
 
@@ -202,7 +215,7 @@ Operasional:
 - `,allow here on|off` membuka/menutup akses publik di chat/grup tempat command dikirim.
 - `,allow all on|off` membuka/menutup akses publik di semua chat/grup.
 - Legacy `true|false` tetap didukung untuk `,allow`.
-- Akses publik berlaku untuk `,help`, `,s`, `,stext`, `,smeme`, `,sb`, `,m`, `,resend`/`,rs`, `,qr`, `,tovideo`, `,stimpa`, `,dl`/`,yt`/`,ig`/`,tt`, `,ai`/`,chat`, `,game`, `,kbbi`, dan `,jadibot` (balasan `,allow` menampilkan daftar ini).
+- Akses publik berlaku untuk `,help`, `,s`, `,stext`, `,smeme`, `,sb`, `,m`, `,resend`/`,rs`, `,qr`, `,tovideo`, `,stimpa`, `,dl`/`,yt`/`,ig`/`,tt`, `,ai`/`,chat`, `,game`, `,kbbi`, `,waifu` (beserta pintasannya), `,jokes`, dan `,jadibot` (balasan `,allow` menampilkan daftar ini).
 - `,help` dinamis: publik hanya melihat command publik, admin tambahan melihat command yang boleh dia pakai, owner melihat semuanya. `,help <command|prefix>` menampilkan detail atau kandidat command.
 - `,admin list|add|del <nomor|id>` mengelola admin tambahan. Hanya owner/session WhatsApp yang bisa menjalankannya.
 - Admin tambahan hanya aktif saat akses publik chat/all terbuka, dan tetap tidak bisa memakai command server/security seperti `,admin`, `,pause`, `,worker`, `,backup`, `,restore`, `,update`, dan `,restartbot`.
@@ -399,6 +412,7 @@ Service `important`:
 - Media di atas 50 MB hanya dicatat keterangannya. Pasang dengan `,worker service <id|nomor> important`.
 - Tab **Saya** (akun utama) tampil seperti worker lain, apa pun status AFK.
 - **Kirim dari web**: di bawah tiap chat ada kolom ketik, tombol 📎 (lampirkan media) di kiri, dan tombol kirim. Pesan terkirim dari akun tab itu (akun utama atau worker). Untuk membalas: tombol balas di samping bubble, atau geser pesan ke kanan di HP.
+- **Cari GIF** (panel stiker → tab *Cari GIF*): satu pencarian ke KLIPY dan GIPHY. Pilih *Stiker* atau *GIF*, lalu klik hasilnya untuk mengirim ke chat yang terbuka. Butuh API key di `.env` (lihat Konfigurasi). Tenor tidak didukung karena API-nya sudah ditutup.
 - **Command dari web**: teks diawali `,` tidak dikirim ke WhatsApp. Command dijalankan di server seolah diketik di HP, dan yang terkirim ke chat **hanya hasilnya** (stiker, media, jawaban `,ai`). Pesan progres, instruksi, dan error bot hanya muncul di kotak **Log bot** di web. Jika command gagal, tidak ada apa pun yang terkirim. Contoh: balas sebuah stiker di web lalu ketik `,stimpa …` atau `,s -q 50`. Media yang dibalas diambil dari arsip terenkripsi (harus sudah tercatat). Upload maksimal 64 MB.
 - **Command bersesi dari web** (`,stimpa`, `,qr`, `,tovideo`, PDF, restore): gambar instruksi seperti kanvas stimpa tidak dikirim ke chat. Gambarnya tampil di Log bot dengan tombol **Unduh gambar**. Selama sesi aktif, pesan atau unggahan 📎 berikutnya dari web masuk ke sesi (tidak terkirim ke chat), lalu `,end` mengirim hasilnya saja.
 - **Koleksi stiker** (tombol stiker di samping 📎): setiap stiker yang **diterima** akun utama, worker `important`, dan worker `second` otomatis dikumpulkan. Ada satu tab per akun, berlabel nama WhatsApp akun itu (mis. `ryo`, `Toko`), dan tiap akun menyimpan **50 stiker terbaru** (worker `second`: **100**). Kalau ada stiker baru melebihi batas itu, yang terlama dihapus. Stiker yang sama hanya disimpan sekali dan naik ke atas. Klik stiker untuk mengirimnya dari akun tab yang sedang dibuka (stiker milik akun lain juga bisa dipakai); stiker yang dipakai naik lagi ke atas daftarnya. Tekan ☆ untuk memasukkannya ke tab **Favorit** (bersama untuk semua akun), yang tidak pernah terhapus otomatis. Chat dengan log mati tidak dikumpulkan. File stiker dienkripsi di `<important root>/stickers`. "Hapus semua data" sebuah akun ikut mengosongkan tab stikernya (favorit tetap).
@@ -583,7 +597,7 @@ Kirim isi setelah command, lalu `,end`. Tanpa `-at`, pengiriman pertama dilakuka
 
 ## Reaksi hapus dan error teknis
 
-Reaksi ❌/👎/❎ **dari owner pada pesan akun sendiri** meminta hapus untuk semua orang. Prompt sesi, konfirmasi, dan item daftar tetap menjalankan fungsi reaksinya; prompt kedaluwarsa yang dikenali tidak berubah menjadi target hapus otomatis. Reaksi orang lain tidak memicu fitur ini. WhatsApp tetap menentukan apakah pesan dapat dicabut.
+Reaksi ❌/👎/❎ **dari owner pada pesan akun sendiri** meminta hapus untuk semua orang. Selama ada game di chat itu tidak ada pesan yang dihapus lewat reaksi. Prompt sesi, konfirmasi, dan item daftar tetap menjalankan fungsi reaksinya; prompt kedaluwarsa yang dikenali tidak berubah menjadi target hapus otomatis. Reaksi orang lain tidak memicu fitur ini. WhatsApp tetap menentukan apakah pesan dapat dicabut.
 
 Kesalahan format/input tetap dijelaskan di chat command. Error teknis media, jaringan, server, filesystem, scheduler, dan kegagalan revoke dicatat ke log serta antrean `data/error-outbox.json`, lalu dikirim ke grup `errormsg` dalam community `dev`. Bot memilih otomatis hanya jika hubungan community cocok dan hasilnya tunggal; jika belum bisa ditentukan, owner menerima menu setup. Tujuan dapat disimpan eksplisit dengan `,setup errors group <jid>`.
 

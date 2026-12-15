@@ -612,6 +612,16 @@ select.field { max-width: 100%; }
 .sticker-cell.is-favorite .sticker-star .i { fill: currentColor; filter: drop-shadow(0 1px 1px rgba(0,0,0,.35)); }
 @media (hover: none) { .sticker-star { opacity: .75; } }
 
+/* GIF search tab of the sticker panel */
+.gif-form { display: flex; gap: 6px; padding: 8px 8px 0; flex-shrink: 0; }
+.gif-form[hidden] { display: none; }
+.gif-form input { flex: 1; min-width: 0; padding: 8px 12px; border: 1px solid var(--line); border-radius: 10px; font-size: 14px; }
+.gif-form select { width: auto; flex-shrink: 0; }
+.gif-form .btn { flex-shrink: 0; }
+.sticker-grid.gif-results { grid-template-columns: repeat(6, minmax(0, 1fr)); }
+.gif-provider { position: absolute; left: 4px; bottom: 4px; padding: 1px 5px; border-radius: 6px; background: rgba(11,20,26,.6); color: #fff; font-size: 10px; pointer-events: none; }
+.gif-more { grid-column: 1 / -1; justify-self: center; margin: 6px 0; }
+
 /* ===== Saved media page (/saved) ===== */
 .page-wrap.narrow { width: min(820px, 100%); }
 .saved-filter { width: 100%; margin: 4px 0 16px; }
@@ -643,4 +653,5 @@ select.field { max-width: 100%; }
   .saved-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .saved-tile img, .saved-tile video { height: 120px; }
   .sticker-grid { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+  .sticker-grid.gif-results { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 }

@@ -174,7 +174,7 @@ async function sendBinary(req, res, buffer, { fileName = '', download = false } 
 // The Web UI for workers with the "important" service. Listens only on the private VPN
 // addresses (Tailscale and NetBird), never on the LAN or public interfaces.
 export class ImportantWeb {
-  constructor({ auth, store, workers, ai = null, chat = null, config = null, control = null, saved = null, compose = null, status = null, stickers = null, port = 8790, host = '', logger = null, resolveHost = vpnHosts, exportSticker = null }) {
+  constructor({ auth, store, workers, ai = null, chat = null, config = null, control = null, saved = null, compose = null, status = null, stickers = null, gifs = null, port = 8790, host = '', logger = null, resolveHost = vpnHosts, exportSticker = null }) {
     this.exportSticker = exportSticker;
     this.auth = auth;
     this.store = store;
@@ -197,6 +197,7 @@ export class ImportantWeb {
     this.static = new Map();
     this.onStoreEvent = (payload) => this.broadcast('message', payload);
     this.onStorePurge = (payload) => this.broadcast('purge', payload);
+    this.gifs = gifs;
     this.stickers = stickers;
     // Debounced: a burst of incoming stickers is one refresh in the open sticker panels.
     stickers?.onChange?.(() => {
@@ -493,6 +494,30 @@ export class ImportantWeb {
       json(res, 200, await this.stickerLibrary());
       return;
     }
+    // GIF search (KLIPY + GIPHY). Pictures go through this server: the page may only load its own.
+    if (pathname === '/api/gifs' && req.method === 'GET') {
+      if (!this.gifs) { json(res, 404, { error: 'Cari GIF tidak tersedia.' }); return; }
+      try {
+        json(res, 200, await this.gifs.search(url.searchParams.get('q'), url.searchParams.get('page')));
+      } catch (error) {
+        this.log('warn', 'GIF search failed', { error: error.message });
+        json(res, 400, { error: error.message });
+      }
+      return;
+    }
+    const gifPreview = pathname.match(/^\/api\/gifs\/([kg]-[\w-]{1,64})\/preview$/);
+    if (gifPreview && req.method === 'GET' && this.gifs) {
+      let media;
+      try {
+        media = await this.gifs.preview(gifPreview[1]);
+      } catch (error) {
+        json(res, 502, { error: error.message });
+        return;
+      }
+      if (!media) { json(res, 404, { error: 'GIF tidak ditemukan. Cari lagi.' }); return; }
+      send(res, 200, media.buffer, { 'Content-Type': media.mimetype, 'Cache-Control': 'private, max-age=3600' });
+      return;
+    }
     const stickerRoute = pathname.match(/^\/api\/stickers\/([a-f0-9]{32})(?:\/(favorite|audio))?$/);
     if (stickerRoute && this.stickers) {
       const [, id, action] = stickerRoute;
@@ -727,6 +752,22 @@ export class ImportantWeb {
       } catch (error) {
         this.log('warn', 'Web sticker send failed', { workerId, error: error.message });
         json(res, 400, { error: error.message || 'Gagal mengirim stiker.' });
+      }
+      return;
+    }
+    const gifSend = rest.match(/^chats\/([^/]+)\/send-gif$/);
+    if (gifSend && req.method === 'POST') {
+      if (!this.compose?.sendGif) { json(res, 501, { error: 'Kirim GIF tidak tersedia' }); return; }
+      const body = await readJson(req);
+      try {
+        json(res, 200, await this.compose.sendGif(workerId, decodeURIComponent(gifSend[1]), {
+          id: String(body.id || ''),
+          as: body.as === 'gif' ? 'gif' : 'sticker',
+          quotedId: body.quotedId ? String(body.quotedId) : null
+        }));
+      } catch (error) {
+        this.log('warn', 'Web GIF send failed', { workerId, error: error.message });
+        json(res, 400, { error: error.message || 'Gagal mengirim GIF.' });
       }
       return;
     }

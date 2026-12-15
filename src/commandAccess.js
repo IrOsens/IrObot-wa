@@ -4,7 +4,7 @@ import { COMMAND_ACCESS_FILE } from './config.js';
 import { displayPhoneFromJid, normalizePhoneToJid, sameJid, tryNormalizeJid } from './phone.js';
 import { atomicJson, quarantineCorrupt } from './storage.js';
 
-export const PUBLIC_COMMANDS = new Set(['help', 'stext', 's', 'sb', 'm', 'smeme', 'rs', 'resend', 'qr', 'tovideo', 'stimpa', 'dl', 'yt', 'ig', 'tt', 'jadibot', 'ai', 'chat', 'game', 'kbbi']);
+export const PUBLIC_COMMANDS = new Set(['help', 'stext', 's', 'sb', 'm', 'smeme', 'rs', 'resend', 'qr', 'tovideo', 'stimpa', 'dl', 'yt', 'ig', 'tt', 'jadibot', 'ai', 'chat', 'game', 'kbbi', 'waifu', 'jokes']);
 export const ADMIN_RESTRICTED_COMMANDS = new Set([
   'allow',
   'admin',
@@ -32,13 +32,14 @@ const DEFAULT_ACCESS = {
   all: false,
   chats: {},
   admins: [],
-  nextAdminId: 1
+  nextAdminId: 1,
+  nsfwChats: {}
 };
 
 export class CommandAccessStore {
   constructor(filePath = COMMAND_ACCESS_FILE) {
     this.filePath = filePath;
-    this.data = { ...DEFAULT_ACCESS, chats: {} };
+    this.data = structuredClone(DEFAULT_ACCESS);
   }
 
   async load() {
@@ -47,7 +48,7 @@ export class CommandAccessStore {
       this.data = normalizeAccess(parsed);
     } catch (error) {
       if (error instanceof SyntaxError) await quarantineCorrupt(this.filePath);
-      this.data = { ...DEFAULT_ACCESS, chats: {} };
+      this.data = structuredClone(DEFAULT_ACCESS);
       await this.save();
     }
     return this.data;
@@ -79,6 +80,19 @@ export class CommandAccessStore {
 
   isAdmin(actorJid) {
     return Boolean(findAdmin(this.data.admins, actorJid));
+  }
+
+  // Chats where ,waifu -nsfw is allowed; keys come from nsfwKeys in commands/fun.js.
+  isNsfwOpen(keys) {
+    return keys.some((key) => this.data.nsfwChats?.[key] === true);
+  }
+
+  async setNsfw(keys, enabled) {
+    for (const key of keys) {
+      if (enabled) this.data.nsfwChats[key] = true;
+      else delete this.data.nsfwChats[key];
+    }
+    await this.save();
   }
 
   async setHere(jid, enabled) {
@@ -153,12 +167,10 @@ export function parseAllowArgs(args) {
 }
 
 function normalizeAccess(value) {
-  const chats = {};
-  if (value?.chats && typeof value.chats === 'object' && !Array.isArray(value.chats)) {
-    for (const [jid, enabled] of Object.entries(value.chats)) {
-      if (jid && enabled === true) chats[jid] = true;
-    }
-  }
+  const enabledOnly = (map) => (map && typeof map === 'object' && !Array.isArray(map)
+    ? Object.fromEntries(Object.entries(map).filter(([jid, enabled]) => jid && enabled === true))
+    : {});
+  const chats = enabledOnly(value?.chats);
   const admins = [];
   const seen = new Set();
   if (Array.isArray(value?.admins)) {
@@ -180,7 +192,8 @@ function normalizeAccess(value) {
     all: value?.all === true,
     chats,
     admins,
-    nextAdminId: Number.isInteger(value?.nextAdminId) && value.nextAdminId > 0 ? value.nextAdminId : admins.length + 1
+    nextAdminId: Number.isInteger(value?.nextAdminId) && value.nextAdminId > 0 ? value.nextAdminId : admins.length + 1,
+    nsfwChats: enabledOnly(value?.nsfwChats)
   };
   renumberAdmins(normalized);
   return normalized;

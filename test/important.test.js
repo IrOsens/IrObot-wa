@@ -593,6 +593,42 @@ test('Web UI compose and status routes pass payloads through and require login',
   }
 });
 
+test('Web UI GIF search: needs a login, proxies previews by id, and sends as sticker or GIF', async () => {
+  const { store } = await makeStore();
+  const auth = await new ImportantAuth(path.join(await tempDir(), 'auth.json')).load();
+  const key = await auth.createKey();
+  const calls = [];
+  const web = new ImportantWeb({
+    auth, store, port: 0, host: '127.0.0.1',
+    workers: { isImportant: (id) => id === 'me', list: async () => [], avatar: async () => null, retention: () => false, setRetention: async () => {} },
+    gifs: {
+      search: async (q, page) => { if (!q) throw new Error('Isi kata kunci dulu.'); return { items: [{ id: 'k-1', title: q, provider: 'KLIPY' }], more: false, configured: true, failed: [], page }; },
+      preview: async (id) => (id === 'k-1' ? { buffer: Buffer.from('webp'), mimetype: 'image/webp' } : null)
+    },
+    compose: { sendGif: async (...args) => { calls.push(args); return { ok: true, sent: ['G1'] }; } }
+  });
+  await web.start();
+  const base = `http://127.0.0.1:${web.server.address().port}`;
+  try {
+    const headers = { 'X-Requested-With': 'iw', 'Content-Type': 'application/json' };
+    const send = `${base}/api/w/me/chats/${encodeURIComponent('628@s.whatsapp.net')}/send-gif`;
+    for (const url of [`${base}/api/gifs?q=x`, `${base}/api/gifs/k-1/preview`]) assert.equal((await fetch(url)).status, 401);
+    assert.equal((await fetch(send, { method: 'POST', headers, body: '{"id":"k-1"}' })).status, 401);
+    const login = await fetch(`${base}/api/login`, { method: 'POST', headers, body: JSON.stringify({ key }) });
+    const withCookie = { ...headers, cookie: login.headers.get('set-cookie').split(';')[0] };
+    const get = (route) => fetch(`${base}${route}`, { headers: withCookie });
+    assert.equal((await (await get('/api/gifs?q=kucing%20kaget&page=2')).json()).items[0].title, 'kucing kaget');
+    assert.equal((await get('/api/gifs?q=')).status, 400);
+    const preview = await get('/api/gifs/k-1/preview');
+    assert.equal(preview.headers.get('content-type'), 'image/webp');
+    assert.equal((await get('/api/gifs/k-2/preview')).status, 404);
+    for (const as of ['gif', 'other']) assert.equal((await fetch(send, { method: 'POST', headers: withCookie, body: JSON.stringify({ id: 'k-1', as }) })).status, 200);
+    assert.deepEqual(calls, ['gif', 'sticker'].map((as) => ['me', '628@s.whatsapp.net', { id: 'k-1', as, quotedId: null }]));
+  } finally {
+    await web.stop();
+  }
+});
+
 test('Web UI notify settings route reads and saves through the workers adapter', async () => {
   const { store } = await makeStore();
   const dir = await tempDir();

@@ -140,6 +140,11 @@
           <div id="sticker-panel" class="sticker-panel" hidden>
             <div id="sticker-tabs" class="sticker-tabs" role="tablist" aria-label="Koleksi stiker"></div>
             <p id="sticker-hint" class="sticker-hint"></p>
+            <form id="gif-form" class="gif-form" role="search" hidden>
+              <input id="gif-query" type="search" maxlength="100" placeholder="Cari GIF di KLIPY dan GIPHY" aria-label="Cari GIF" enterkeyhint="search">
+              <select id="gif-as" aria-label="Kirim sebagai"><option value="sticker">Stiker</option><option value="gif">GIF</option></select>
+              <button class="btn">Cari</button>
+            </form>
             <div id="sticker-grid" class="sticker-grid" role="tabpanel" aria-labelledby="sticker-tabs"></div>
           </div>
           <form id="compose-form" class="compose-form" autocomplete="off">

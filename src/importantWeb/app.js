@@ -1814,7 +1814,7 @@ const STAR = '<path d="M11.5 2.8a.6.6 0 0 1 1 0l2.6 5.3 5.8.8a.6.6 0 0 1 .3 1l-4
 async function loadStickers() {
   state.stickers = await api('/api/stickers');
   state.stickersStale = false;
-  const tabs = ['favorites', ...state.stickers.accounts.map((account) => String(account.id))];
+  const tabs = ['favorites', 'gif', ...state.stickers.accounts.map((account) => String(account.id))];
   if (!tabs.includes(state.stickerTab)) state.stickerTab = tabs.includes(String(state.workerId)) ? String(state.workerId) : 'favorites';
   renderStickers();
 }
@@ -1835,13 +1835,23 @@ function renderStickers() {
     button.setAttribute('role', 'tab');
     button.setAttribute('aria-selected', String(state.stickerTab === key));
     if (key === 'favorites') button.append(icon(STAR));
-    button.append(el('span', '', label), el('small', '', String(count)));
+    button.append(el('span', '', label));
+    if (count !== null) button.append(el('small', '', String(count)));
     button.addEventListener('click', () => { state.stickerTab = key; renderStickers(); });
     tabs.append(button);
   };
   addTab('favorites', 'Favorit', data.favorites.length);
+  addTab('gif', 'Cari GIF', null);
   for (const account of data.accounts) addTab(String(account.id), account.name, account.items.length);
 
+  const searching = state.stickerTab === 'gif';
+  $('gif-form').hidden = !searching;
+  $('sticker-grid').classList.toggle('gif-results', searching);
+  if (searching) {
+    stopStickerPreview();
+    renderGifs();
+    return;
+  }
   const items = stickerTabItems(state.stickerTab);
   const account = data.accounts.find((item) => String(item.id) === state.stickerTab);
   $('sticker-hint').textContent = state.stickerTab === 'favorites'
@@ -1918,6 +1928,89 @@ function soundPreviewButton(item) {
   });
   return button;
 }
+
+// "Cari GIF": one search over KLIPY and GIPHY. A click sends the result as a sticker or a GIF.
+const gifs = { query: '', page: 0, items: [], more: false, loading: false, message: '', run: 0 };
+
+function renderGifs() {
+  $('sticker-hint').textContent = 'Klik hasil untuk langsung mengirimnya ke chat ini.';
+  const grid = $('sticker-grid');
+  const cells = gifs.items.map((item) => {
+    const cell = el('div', 'sticker-cell');
+    const button = el('button', 'sticker-send');
+    button.type = 'button';
+    button.title = item.title || 'Kirim GIF';
+    const img = el('img');
+    img.src = `/api/gifs/${item.id}/preview`;
+    img.alt = item.title || 'GIF';
+    img.loading = 'lazy';
+    img.decoding = 'async';
+    button.append(img);
+    button.addEventListener('click', () => sendGif(item, button));
+    cell.append(button, el('span', 'gif-provider', item.provider));
+    return cell;
+  });
+  if (gifs.message) cells.push(el('p', 'sticker-empty', gifs.message));
+  if (gifs.more && !gifs.loading) {
+    const more = el('button', 'btn gif-more', 'Muat lagi');
+    more.type = 'button';
+    more.addEventListener('click', () => searchGifs(gifs.page + 1));
+    cells.push(more);
+  }
+  if (!cells.length) cells.push(el('p', 'sticker-empty', 'Ketik kata kunci, misalnya "kucing kaget".'));
+  grid.replaceChildren(...cells);
+}
+
+async function searchGifs(page = 1) {
+  const run = ++gifs.run; // a newer search makes this answer stale
+  if (page === 1) {
+    gifs.query = $('gif-query').value.trim();
+    gifs.items = [];
+    gifs.more = false;
+  }
+  if (!gifs.query) return;
+  gifs.loading = true;
+  gifs.message = 'Mencari…';
+  renderStickers();
+  try {
+    const data = await api(`/api/gifs?${new URLSearchParams({ q: gifs.query, page })}`);
+    if (run !== gifs.run) return;
+    const known = new Set(gifs.items.map((item) => item.id));
+    gifs.items.push(...data.items.filter((item) => !known.has(item.id)));
+    gifs.page = page;
+    gifs.more = data.more;
+    gifs.message = !data.configured
+      ? 'Belum ada API key. Isi KLIPY_API_KEY dan/atau GIPHY_API_KEY di .env, lalu restart bot.'
+      : data.failed.length ? `${data.failed.join(', ')} sedang tidak bisa dihubungi.` : (gifs.items.length ? '' : 'Tidak ada hasil.');
+  } catch (error) {
+    if (run !== gifs.run) return;
+    gifs.message = error.message;
+  }
+  gifs.loading = false;
+  renderStickers();
+}
+
+async function sendGif(item, button) {
+  if (state.sending || !state.chatJid) return;
+  const as = $('gif-as').value;
+  state.sending = true;
+  button.disabled = true;
+  composeStatus(as === 'sticker' ? '⏳ Membuat stiker…' : '⏳ Mengirim GIF…');
+  try {
+    await api(`${chatPath()}/send-gif`, { method: 'POST', body: JSON.stringify({ id: item.id, as, quotedId: state.replyTo?.id || null }) });
+    clearReply();
+    composeStatus(`${as === 'sticker' ? 'Stiker' : 'GIF'} terkirim.${state.deleteForMe ? ' Dihapus untuk saya.' : ''}`);
+    followSent();
+    refreshLiveMessages().catch(() => {});
+  } catch (error) {
+    composeStatus(`❌ ${error.message}`, { error: true });
+  } finally {
+    state.sending = false;
+    button.disabled = false;
+  }
+}
+
+$('gif-form').addEventListener('submit', (event) => { event.preventDefault(); searchGifs(); });
 
 async function openStickers() {
   $('sticker-panel').hidden = false;

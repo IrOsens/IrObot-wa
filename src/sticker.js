@@ -1550,9 +1550,11 @@ function quotePhraseFlags(input) {
 }
 
 export function parseStickerCommand(input, defaults) {
-  const { flags, positional } = readCommandFlags(quotePhraseFlags(input), {
-    values: ['author', 'title', 'q', 'px', 'blur', 'fx', 'speed', 'slow', 'start', 'end', 'sb', 'm'],
-    switches: ['audio'], aliases: { '-a': 'audio' }, legacyEquals: ['q', 'px', 'blur', 'fx', 'speed', 'slow'],
+  // -waifu without a genre is a random one.
+  const raw = quotePhraseFlags(input).replace(/(^|\s)--?waifu(?=\s+-|\s*$)/i, '$1-waifu acak');
+  const { flags, positional } = readCommandFlags(raw, {
+    values: ['author', 'title', 'q', 'px', 'blur', 'fx', 'speed', 'slow', 'start', 'end', 'sb', 'm', 'waifu'],
+    switches: ['audio', 'nsfw'], aliases: { '-a': 'audio' }, legacyEquals: ['q', 'px', 'blur', 'fx', 'speed', 'slow'],
     strict: true
   });
   const urlToken = positional.find(({ value }) => /^https?:\/\//i.test(value));
@@ -1564,12 +1566,15 @@ export function parseStickerCommand(input, defaults) {
   const sb = typeof flags.sb === 'string' ? flags.sb.trim() : undefined;
   const music = typeof flags.m === 'string' ? flags.m.trim() : undefined;
   if (sb && music) throw new UserInputError('Pilih salah satu: -sb (SFX) atau -m (lagu).');
+  if (flags.nsfw && !flags.waifu) throw new UserInputError('-nsfw dipakai bersama -waifu, contoh: ,s -waifu neko -nsfw.');
+  if (flags.waifu && urlToken && !flags.audio) throw new UserInputError('Pilih salah satu: -waifu atau link media.');
   return {
     url: urlToken?.value,
     range,
     audio: Boolean(flags.audio),
     sb: sb || undefined,
     music: music || undefined,
+    waifu: flags.waifu ? { genre: flags.waifu, nsfw: Boolean(flags.nsfw) } : undefined,
     options: {
       ...parseStickerMeta(text, defaults), ...settings,
       ...(flags.author !== undefined && { author: flags.author }),

@@ -128,6 +128,8 @@ import {
   botSender, editText, isIgnoredOwnOutput, rememberOwnOutput, rememberSoundSticker, sendBotMessage, sendStickerResult, sendText
 } from './messaging.js';
 import { handleAi } from './commands/ai.js';
+import { GifSearch } from './gifSearch.js';
+import { downloadAnime, handleJokes, handleWaifu } from './commands/fun.js';
 import { claimGameMessage, claimGameReaction, handleGame, handleKbbi, hasGame, stopHostedGames } from './commands/game.js';
 import { collectDashboardStatus, handleServerInfo, runAuthBackup } from './commands/system.js';
 import {
@@ -298,6 +300,13 @@ const HELP_SECTIONS = [
     ]
   },
   {
+    title: 'Hiburan',
+    items: [
+      { name: 'waifu', text: ',waifu    Gambar/GIF anime acak per genre (,hug, ,pat, ,slap, ... ; ,waifu -list)' },
+      { name: 'jokes', text: ',jokes    Jokes bapak-bapak' }
+    ]
+  },
+  {
     title: 'Reminder',
     items: [
       { name: 'remindme', text: ',remindme Reminder cepat' },
@@ -384,6 +393,14 @@ const HELP_DETAILS = {
     'Waktu per giliran makin pendek: easy 30→15 detik, normal 25→10, hard 20→7. Akhiran 2–3 huruf juga makin sering muncul.',
     'Reaction jawaban: ✅ benar, 🔤 awalan salah, 🔁 sudah dipakai, ❌ bukan kata KBBI.'
   ],
+  waifu: [
+    'Format: ,waifu [genre] atau ,waifu -genre <genre>. Tanpa genre = waifu acak. Daftar genre: ,waifu -list.',
+    'Tiap genre juga jadi command sendiri: ,hug, ,pat, ,kiss, ,slap, ,neko, dan seterusnya. Gambar/GIF selalu acak dan tidak langsung berulang di chat yang sama.',
+    'Jadikan stiker: ,s -waifu <genre>. Bisa digabung dengan opsi ,s lain, mis. ,s -waifu hug -sb bonk atau ,s -waifu dance -m <judul lagu>.',
+    'NSFW: ,waifu -nsfw [-genre <genre>] atau ,s -waifu <genre> -nsfw. Mati secara default di setiap chat; owner atau admin bot membukanya dengan ,waifu nsfw on dan menutupnya dengan ,waifu nsfw off.',
+    'Sumber: nekos.best dan purrbot.site.'
+  ],
+  jokes: ['Format: ,jokes', 'Mengirim gambar jokes bapak-bapak acak. ,jokes today untuk jokes hari ini.', 'Sumber: jokesbapak2.reinaldyrafli.com.'],
   kbbi: ['Format: ,kbbi <kata>', 'Menampilkan kelas kata, arti, dan contoh dari KBBI. Contoh: ,kbbi gembira'],
   setup: ['Format: ,setup [statussave|backup|logs|changedmsg|errors]', ',setup root <path-server>', ',setup <fitur> group <nama-grup|jid>', ',setup <fitur> local [path]', 'Satu tujuan aktif per fitur. Error teknis selalu memakai grup.'],
   stext: ['Format: ,stext [-align justify|left|right|center] [-q 1-99] <teks>', 'Default rata kiri dengan jarak huruf normal; alias: kiri, kanan, tengah, kiri-kanan.', 'Stiker 512×512, Arial hitam, panel putih membulat, low quality sedikit buram. Ukuran font otomatis menyesuaikan isi.', '-q 1-99 menurunkan bitrate stiker (99 bagus, 1 hancur).', 'Contoh: ,stext -align center Halo dunia'],
@@ -394,6 +411,7 @@ const HELP_DETAILS = {
     'Pakai ,s -audio untuk suara video. Sambil reply media, ,s -audio <link audio> [-start 1:05] [-end 1:12] mengganti audionya.',
     'Pakai ,s -sb <kata kunci> untuk memasang SFX teratas dari myinstants sebagai audio stiker (reply gambar/video/stiker).',
     'Pakai ,s -m <judul lagu> untuk memasang lagu (seperti ,m) sebagai audio stiker; -start 1:05 memilih bagian lagunya. Contoh: ,s -m evaluasi hindia -start 0:42.',
+    'Pakai ,s -waifu <genre> untuk stiker dari gambar/GIF anime acak (lihat ,help waifu), bisa digabung dengan -sb atau -m. Contoh: ,s -waifu hug -sb bonk.',
     'Progres terlihat dari reaction di pesan command: 🤔 menunggu, 1️⃣–🔟 berjalan, ✅ selesai, ❌ gagal.',
     'Pakai ,s <link> untuk media langsung atau sosmed. Postingan carousel Instagram mengirim satu stiker per item, hingga 10.',
     'Efek audio: -fx chipmunk, -fx deep, -fx earrape, atau -fx off. Level 2–5 membuat efek lebih kuat, misalnya -fx deep4. Contoh: ,s -audio -fx chipmunk -q 80.',
@@ -1102,7 +1120,7 @@ async function readArchivedStickerMedia(link) {
 
 async function handleSticker(message, command, context) {
   const jid = message.key.remoteJid;
-  const { url, range, audio, sb, music, options } = parseStickerCommand(command.rawArgs, {
+  const { url, range, audio, sb, music, waifu, options } = parseStickerCommand(command.rawArgs, {
     defaultAuthor: DEFAULT_STICKER_AUTHOR, defaultTitle: null
   });
   const withAudio = audio || Boolean(options.effect);
@@ -1113,7 +1131,8 @@ async function handleSticker(message, command, context) {
 
   let media = null;
   try {
-    media = await downloadQuotedOrOwnMedia(state.sock, message, 'sticker-source');
+    // ,s -waifu <genre>: the picture is a random one from ,waifu instead of the replied media.
+    media = waifu ? await downloadAnime(message, waifu) : await downloadQuotedOrOwnMedia(state.sock, message, 'sticker-source');
     if (sb) {
       if (!media) throw new UserInputError('Reply gambar/video/stiker lalu pakai -sb <kata kunci>.');
       return await withStickerProgress(async () => {
@@ -3816,7 +3835,7 @@ async function runAiReply(jid, message, quoted = null, texts = null) {
 
 // Commands that take a while: their progress shows as reactions on the command message
 // (🤔 → 1️⃣…🔟 → ✅/❌) instead of a progress message that keeps being edited.
-const PROGRESS_COMMANDS = new Set(['s', 'smeme', 'sb', 'm', 'rs', 'resend', 'stext', 'toimg', 'dl', 'yt', 'ig', 'tt']);
+const PROGRESS_COMMANDS = new Set(['s', 'smeme', 'sb', 'm', 'rs', 'resend', 'stext', 'toimg', 'dl', 'yt', 'ig', 'tt', 'waifu', 'jokes']);
 // ,end only renders something (and takes a while) in these sessions; the others just save.
 const PROGRESS_SESSIONS = new Set(['video', 'stimpa', 'PDF']);
 
@@ -3855,6 +3874,12 @@ async function runCommand(message, command, context) {
       break;
     case 'game':
       await handleGame(message, command, { activeSession: activeSessionType(jid) });
+      break;
+    case 'waifu':
+      await handleWaifu(message, command, context);
+      break;
+    case 'jokes':
+      await handleJokes(message, command);
       break;
     case 'kbbi':
       await handleKbbi(jid, command);
@@ -5712,6 +5737,7 @@ async function setupImportant() {
       favorite: (id, on) => stickers.setFavorite(id, on),
       onChange: (listener) => stickers.on('change', listener)
     },
+    gifs: gifSearch,
     exportSticker: exportImportantSticker,
     logger,
     host: IMPORTANT_HOST,
@@ -5795,6 +5821,7 @@ async function setupImportant() {
     compose: {
       send: (workerId, jid, payload) => composeFromWeb(workerId, jid, payload),
       sendSticker: (workerId, jid, payload) => sendStickerFromWeb(workerId, jid, payload),
+      sendGif: (workerId, jid, payload) => sendGifFromWeb(workerId, jid, payload),
       getDeleteForMe: (workerId) => webDeleteForMeEnabled(workerId),
       setDeleteForMe: (workerId, enabled) => setWebDeleteForMe(workerId, enabled)
     },
@@ -6381,6 +6408,39 @@ async function sendStickerFromWeb(workerId, chatJid, { sticker = '', from = null
   return { ok: true, sent: sent?.key?.id ? [sent.key.id] : [] };
 }
 
+const gifSearch = new GifSearch();
+
+// A GIF found in the Web UI search, sent as a sticker or as a GIF from the account of the open tab.
+async function sendGifFromWeb(workerId, chatJid, { id = '', as = 'sticker', quotedId = null } = {}, { gifs = gifSearch } = {}) {
+  const jid = String(chatJid || '');
+  if (!/@(s\.whatsapp\.net|g\.us|lid)$/.test(jid)) throw new UserInputError('Chat tidak valid.');
+  const runtime = workerId === 'me' ? null : workerRuntimes.get(Number(workerId));
+  if (workerId !== 'me' && !runtime) throw new UserInputError('Worker tidak aktif.');
+  const inAccount = (fn) => (runtime ? workerScope.run(runtime.scope, fn) : runAsOwner(fn));
+  return inAccount(async () => {
+    if (!state.sock || !state.connected) throw new UserInputError('Akun ini sedang tidak terhubung ke WhatsApp.');
+    const video = await gifs.video(id);
+    if (!video) throw new UserInputError('GIF tidak ditemukan. Cari lagi.');
+    let content = { video, mimetype: 'video/mp4', gifPlayback: true };
+    if (as === 'sticker') {
+      const media = await saveBufferToTemp(video, 'web-gif', '.mp4');
+      try {
+        content = {
+          sticker: await makeSticker(media, { author: DEFAULT_STICKER_AUTHOR, title: DEFAULT_STICKER_TITLE, animated: true, tools: state.tools }),
+          isAnimated: true
+        };
+      } finally {
+        await cleanupFiles([media.path]);
+      }
+    }
+    const quotedEvent = quotedId ? await findStoredMessage(workerId, jid, String(quotedId)) : null;
+    const quoted = quotedEvent ? { key: keyFromEvent(quotedEvent, jid, ownUserJid()), message: protoFromEvent(quotedEvent) } : undefined;
+    const sent = await state.sock.sendMessage(jid, content, quoted ? { quoted } : {});
+    if (webDeleteForMeEnabled(workerId)) await deleteSentForMe(jid, sent);
+    return { ok: true, sent: sent?.key?.id ? [sent.key.id] : [] };
+  });
+}
+
 async function findStoredMessage(workerId, jid, id) {
   const store = state.important?.store;
   if (!store) return null;
@@ -6795,7 +6855,7 @@ process.on('uncaughtException', (error) => {
     .finally(() => shutdown('uncaughtException', 1));
 });
 
-export { collectDashboardStatus, composeFromWeb, sendStickerFromWeb, state, workerRuntimes, workerScope, createWorkerScope, onWorkerMessageUpsert, onWorkerReactions, onGameMessagesArrived, onMessageUpsert, onMessagesReaction, onMessagesUpdate, handleSetup, handleFailure, storageTarget, archiveStatus, handleStatusBrowse, resolveErrorGroup, runConfiguredBackup, expireListeningSessions, rememberContacts };
+export { collectDashboardStatus, composeFromWeb, sendStickerFromWeb, sendGifFromWeb, state, workerRuntimes, workerScope, createWorkerScope, onWorkerMessageUpsert, onWorkerReactions, onGameMessagesArrived, onMessageUpsert, onMessagesReaction, onMessagesUpdate, handleSetup, handleFailure, storageTarget, archiveStatus, handleStatusBrowse, resolveErrorGroup, runConfiguredBackup, expireListeningSessions, rememberContacts };
 
 if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) main().catch(async (error) => {
   await logger.error('Fatal startup error', { error: error.message });
