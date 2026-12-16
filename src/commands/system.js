@@ -108,7 +108,8 @@ function formatNetworkInterfaces() {
 }
 
 export function authBackupDir() {
-  const configured = String(APP_CONFIG.backup?.authDir || '').trim();
+  // The running config wins: the folder can be changed from the Web UI without a restart.
+  const configured = String((state.runtimeConfig ? state.runtimeConfig.get('backup.authDir') : APP_CONFIG.backup?.authDir) || '').trim();
   if (configured) return configured;
   const root = String(state.runtimeConfig?.get('storage.root') || '').trim();
   return root ? path.join(root, 'auth-backup') : '';

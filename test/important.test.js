@@ -6,7 +6,8 @@ import path from 'node:path';
 import { canUseImportantMediaLink, ImportantStore, ImportantVault, parseImportantMediaLink } from '../src/importantStore.js';
 import { ImportantAuth, generateKey, normalizeKey } from '../src/importantAuth.js';
 import crypto from 'node:crypto';
-import { proto } from 'baileys';
+import { proto, unpadRandomMax16 } from 'baileys';
+import { keepDeviceSentSecret } from '../src/deviceSentSecret.js';
 import sharp from 'sharp';
 import { CommandAccessStore } from '../src/commandAccess.js';
 import { IMPORTANT_PORT, TEMP_DIR } from '../src/config.js';
@@ -221,7 +222,6 @@ function encryptSecretEdit(secret, messageId, sender, message) {
   const key = crypto.createHmac('sha256', key0).update(sign).digest();
   const iv = crypto.randomBytes(12);
   const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
-  cipher.setAAD(Buffer.from(`${messageId}\u0000${sender}`));
   const body = Buffer.concat([cipher.update(proto.Message.encode(message).finish()), cipher.final()]);
   return { encPayload: Buffer.concat([body, cipher.getAuthTag()]), encIv: iv, secretEncType: 2 };
 }
@@ -261,6 +261,87 @@ test('encrypted edits (secretEncryptedMessage) are decrypted with the stored mes
   assert.equal(byId.M0.text, 'tetap');
   assert.ok(byId.M0.edited);
   assert.equal(normalizeMessage({ key: { remoteJid: chat, id: 'R1' }, message: { encReactionMessage: {} } }), null);
+});
+
+test('the messageSecret of an own DM is kept from the deviceSentMessage wrapper', () => {
+  const secret = crypto.randomBytes(32);
+  const pad = (message) => Buffer.concat([proto.Message.encode(message).finish(), Buffer.alloc(5, 5)]);
+  const wrapped = pad({ deviceSentMessage: { destinationJid: '62@s.whatsapp.net', message: { conversation: 'halo' } }, messageContextInfo: { messageSecret: secret } });
+  const inner = proto.Message.decode(unpadRandomMax16(keepDeviceSentSecret(wrapped))).deviceSentMessage;
+  assert.deepEqual(Buffer.from(inner.message.messageContextInfo.messageSecret), secret);
+  assert.equal(inner.message.conversation, 'halo');
+  assert.equal(inner.destinationJid, '62@s.whatsapp.net');
+
+  const plain = pad({ conversation: 'biasa', messageContextInfo: { messageSecret: secret } });
+  assert.equal(keepDeviceSentSecret(plain), plain, 'other messages pass through untouched');
+});
+
+test('the chat list preview follows an edit of the newest message only', async () => {
+  const { store } = await makeStore();
+  const chat = '62@s.whatsapp.net';
+  const message = (id, ts, text) => ({ t: 'msg', id, chat, ts, sender: chat, fromMe: false, kind: 'text', text });
+  await store.append(3, message('A', 1_700_000_000_000, 'satu'));
+  await store.append(3, message('B', 1_700_000_001_000, 'dua'));
+  const preview = async () => (await store.chats(3)).find((item) => item.jid === chat).lastPreview;
+  await store.append(3, { t: 'edit', id: 'A', chat, ts: 1_700_000_002_000, text: 'satu baru' });
+  assert.equal(await preview(), 'dua');
+  await store.append(3, { t: 'edit', id: 'B', chat, ts: 1_700_000_003_000, text: 'dua baru' });
+  assert.equal(await preview(), 'dua baru');
+});
+
+test('a message deleted for me stays readable and is marked, even when the mark was stored first', async () => {
+  const { store } = await makeStore();
+  const chat = '62@s.whatsapp.net';
+  const now = 1_700_000_000_000;
+  await store.append(3, { t: 'dfm', id: 'A', chat, ts: now + 500 });
+  await store.append(3, { t: 'msg', id: 'A', chat, ts: now, sender: 'me', fromMe: true, kind: 'text', text: 'halo' });
+  const [message] = await store.messages(3, chat);
+  assert.deepEqual([message.text, message.deletedForMe, message.deleted], ['halo', now + 500, undefined]);
+});
+
+test('Web UI routes: delete for everyone, backup folder and webhooks', async () => {
+  const dir = await tempDir();
+  const auth = await new ImportantAuth(path.join(dir, 'auth.json')).load();
+  const key = await auth.createKey();
+  const { store } = await makeStore();
+  const calls = [];
+  const record = (name, result) => async (...args) => { calls.push([name, ...args]); return result; };
+  const web = new ImportantWeb({
+    auth, store, host: '127.0.0.1', port: 0,
+    workers: { isImportant: () => true, list: async () => [], avatar: async () => null },
+    compose: { deleteForEveryone: async (worker, jid, id) => { if (id === 'OLD') throw new Error('terlalu lama'); calls.push(['revoke', worker, jid, id]); return { ok: true, deleted: 5 }; } },
+    backup: { get: record('backup-get', { mode: 'group' }), update: record('backup-set', { mode: 'local' }) },
+    webhooks: { list: record('list', { hooks: [] }), groups: record('groups', []), create: record('create', {}), update: record('update', {}), remove: record('remove', {}), regenerate: record('regenerate', {}), test: record('test') }
+  });
+  await web.start();
+  const base = `http://127.0.0.1:${web.server.address().port}`;
+  try {
+    for (const route of ['/api/backup', '/api/webhooks']) assert.equal((await fetch(base + route)).status, 401);
+    const login = await fetch(`${base}/api/login`, { method: 'POST', headers: { 'X-Requested-With': 'iw', 'Content-Type': 'application/json' }, body: JSON.stringify({ key }) });
+    const headers = { cookie: login.headers.get('set-cookie').split(';')[0], 'X-Requested-With': 'iw', 'Content-Type': 'application/json' };
+    const send = (route, method = 'GET', body = undefined) => fetch(base + route, { method, headers, body: body && JSON.stringify(body) });
+    const chat = encodeURIComponent('62@s.whatsapp.net');
+    assert.deepEqual(await (await send(`/api/w/me/chats/${chat}/delete-message`, 'POST', { id: 'A' })).json(), { ok: true, deleted: 5 });
+    const old = await send(`/api/w/me/chats/${chat}/delete-message`, 'POST', { id: 'OLD' });
+    assert.equal(old.status, 400);
+    assert.match((await old.json()).error, /terlalu lama/);
+    const id = 'a1b2c3d4e5f6';
+    await send('/api/backup', 'PUT', { mode: 'local', path: '/x' });
+    await send('/api/webhooks');
+    await send('/api/webhooks/groups?sender=me');
+    await send('/api/webhooks', 'POST', { name: 'CI' });
+    await send(`/api/webhooks/${id}`, 'PUT', { enabled: false });
+    await send(`/api/webhooks/${id}/regenerate`, 'POST', {});
+    await send(`/api/webhooks/${id}/test`, 'POST', {});
+    await send(`/api/webhooks/${id}`, 'DELETE');
+    assert.equal((await send('/api/webhooks/nope', 'DELETE')).status, 404);
+    assert.deepEqual(calls, [
+      ['revoke', 'me', '62@s.whatsapp.net', 'A'], ['backup-set', { mode: 'local', path: '/x' }], ['list'], ['groups', 'me'],
+      ['create', { name: 'CI' }], ['update', id, { enabled: false }], ['regenerate', id], ['test', id], ['remove', id]
+    ]);
+  } finally {
+    await web.stop();
+  }
 });
 
 test('auth shows a key once, verifies it loosely, rate limits and resets', async () => {
@@ -786,6 +867,7 @@ test('Web UI sticker library and saved previews: list, picture, favorite, send, 
   const calls = [];
   let favorite = false;
   let changed = null;
+  const removed = [];
   const web = new ImportantWeb({
     auth, store, port: 0, host: '127.0.0.1',
     workers: {
@@ -797,6 +879,7 @@ test('Web UI sticker library and saved previews: list, picture, favorite, send, 
       list: async () => ({ accounts: { me: [{ id, favorite }], 7: [] }, favorites: favorite ? [{ id, favorite }] : [] }),
       read: async (sid) => (sid === id ? { id, buffer: Buffer.from('RIFFwebp'), audio: Buffer.from('OggS') } : sid === 'c'.repeat(32) ? { id: sid, buffer: Buffer.from('RIFFwebp'), audio: null } : null),
       favorite: async (sid, on) => { favorite = on; return on; },
+      remove: async (account, sid) => { removed.push([account, sid]); return sid === id; },
       onChange: (listener) => { changed = listener; }
     },
     compose: { send: async () => ({ ok: true }), sendSticker: async (workerId, jid, payload) => { calls.push({ workerId, jid, payload }); return { ok: true, sent: ['S1'] }; } },
@@ -830,6 +913,14 @@ test('Web UI sticker library and saved previews: list, picture, favorite, send, 
 
     const fav = await fetch(`${base}/api/stickers/${id}/favorite`, { method: 'PUT', headers: withCookie, body: JSON.stringify({ favorite: true }) });
     assert.equal((await fav.json()).favorite, true);
+    const del = (sid, query, headers = withCookie) => fetch(`${base}/api/stickers/${sid}${query}`, { method: 'DELETE', headers });
+    assert.equal((await del(id, '?account=7', headers)).status, 401);
+    assert.equal((await del(id, '')).status, 400);
+    assert.equal((await del(id, '?account=__proto__')).status, 400);
+    assert.deepEqual(removed, []);
+    assert.equal((await del(id, '?account=7')).status, 200);
+    assert.equal((await del('b'.repeat(32), '?account=me')).status, 404);
+    assert.deepEqual(removed, [['7', id], ['me', 'b'.repeat(32)]]);
     assert.equal(typeof changed, 'function', 'library changes are subscribed for live refresh');
 
     const chat = encodeURIComponent('628@s.whatsapp.net');

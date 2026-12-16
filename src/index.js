@@ -94,8 +94,9 @@ import { canUseImportantMediaLink, ImportantStore, ImportantVault, parseImportan
 import { IMPORTANT_MAX_MEDIA_BYTES, ImportantRecorder, normalizeMessage } from './importantRecorder.js';
 import { NotifyLimiter, normalizeNotifyMode, shouldNotify } from './notifications.js';
 import { ImportantAuth } from './importantAuth.js';
-import { ImportantWeb } from './importantWeb.js';
+import { ImportantWeb, vpnHosts } from './importantWeb.js';
 import { WebhookServer, WebhookConfigStore } from './webhook.js';
+import { makeSignalRepository } from './deviceSentSecret.js';
 import { TAILSCALE_HOSTNAME } from './services.js';
 import { ICON, botText, card, cmd, hint as replyHint, monoCommands, userErrorText } from './reply.js';
 import { pdfToImages } from './pdfImages.js';
@@ -155,6 +156,7 @@ import {
 import { StatusSaveStore } from './statusSave.js';
 import {
   displayPhoneFromJid,
+  normalizePhoneNumber,
   normalizePhoneToJid as normalizePhoneToWhatsAppJid,
   sameJid
 } from './phone.js';
@@ -406,7 +408,8 @@ const HELP_DETAILS = {
   stext: ['Format: ,stext [-align justify|left|right|center] [-q 1-99] <teks>', 'Default rata kiri dengan jarak huruf normal; alias: kiri, kanan, tengah, kiri-kanan.', 'Stiker 512×512, Arial hitam, panel putih membulat, low quality sedikit buram. Ukuran font otomatis menyesuaikan isi.', '-q 1-99 menurunkan bitrate stiker (99 bagus, 1 hancur).', 'Contoh: ,stext -align center Halo dunia'],
   help: ['Format: ,help <command>', 'Opsi memakai -nama nilai atau -nama untuk sakelar. Kutip nilai berspasi.', 'Contoh: ,help s, ,help dl.'],
   s: [
-    'Kirim/reply gambar, video, atau stiker dengan ,s [-title "judul"] [-author "nama"] [-q 1-99] [-px 1-100] [-blur 1-100]. Stiker beraudio membawa audio sumbernya.',
+    'Kirim/reply gambar, video, atau stiker dengan ,s [-title "judul"] [-author "nama"] [-q 1-99] [-px 1-100] [-blur 1-100] [-crop]. Stiker beraudio membawa audio sumbernya.',
+    '-crop memotong gambar/video/stiker jadi 1:1 pas di tengah. Contoh: ,s -crop.',
     '-q menurunkan bitrate, -px memperbesar kotak piksel, -blur mengaburkan. Semua relatif ke sumber: reply stiker lalu ulangi untuk makin rendah (mis. -px 1 berulang sampai 1 piksel).',
     'Pakai ,s -audio untuk suara video. Sambil reply media, ,s -audio <link audio> [-start 1:05] [-end 1:12] mengganti audionya.',
     'Pakai ,s -sb <kata kunci> untuk memasang SFX teratas dari myinstants sebagai audio stiker (reply gambar/video/stiker).',
@@ -4459,6 +4462,7 @@ async function connect() {
   const version = await waWebVersion();
   const sock = makeWASocket({
     auth: authState,
+    makeSignalRepository,
     version,
     emitOwnEvents: true,
     markOnlineOnConnect: false,
@@ -5735,6 +5739,7 @@ async function setupImportant() {
       limitOf: (account) => stickers.limitOf(account),
       read: (id) => stickers.read(id),
       favorite: (id, on) => stickers.setFavorite(id, on),
+      remove: (account, id) => stickers.remove(account, id),
       onChange: (listener) => stickers.on('change', listener)
     },
     gifs: gifSearch,
@@ -5822,9 +5827,12 @@ async function setupImportant() {
       send: (workerId, jid, payload) => composeFromWeb(workerId, jid, payload),
       sendSticker: (workerId, jid, payload) => sendStickerFromWeb(workerId, jid, payload),
       sendGif: (workerId, jid, payload) => sendGifFromWeb(workerId, jid, payload),
+      deleteForEveryone: (workerId, jid, id) => deleteForEveryoneFromWeb(workerId, jid, id),
       getDeleteForMe: (workerId) => webDeleteForMeEnabled(workerId),
       setDeleteForMe: (workerId, enabled) => setWebDeleteForMe(workerId, enabled)
     },
+    webhooks: webhookAdmin,
+    backup: { get: () => backupSettings(), update: (body) => setBackupSettings(body) },
     status: { get: () => collectDashboardStatus(), action: (name) => dashboardAction(name) },
     saved: {
       list: async () => (await listSaved()).map((item) => ({
@@ -5976,31 +5984,171 @@ async function setImportantRetention(id, enabled) {
   });
 }
 
-// A Discord-style webhook: another service POSTs text to a private link and the bot relays it to
-// the chat where ,webhook on was run (any group or DM). The link appears right there. The server
-// listens on loopback + VPN only; admins manage it with ,webhook.
+// Discord-style webhooks: another service POSTs text to a private link and the bot relays it to
+// WhatsApp. Managed on the Web UI dashboard (sending account and target per webhook); ,webhook on
+// makes one for the chat it is typed in. The server listens on the VPN addresses only, and only
+// while at least one webhook is switched on.
 async function setupWebhook() {
-  state.webhookConfig = new WebhookConfigStore();
-  await state.webhookConfig.load();
+  const config = new WebhookConfigStore();
+  await config.load();
+  state.webhookConfig = config;
   state.webhook = new WebhookServer({
     port: WEBHOOK_PORT,
     logger,
-    deliver: deliverWebhookMessage,
-    targetName: () => state.webhookConfig?.snapshot().targetName || ''
+    resolveHost: async () => (await vpnHosts()).map((host) => (host.kind === 'tailscale' ? { ...host, name: TAILSCALE_HOSTNAME } : host)),
+    findHook: (token) => config.findByToken(token),
+    deliver: deliverWebhookMessage
   });
-  if (state.webhookConfig.enabled) {
-    state.webhook.setToken(state.webhookConfig.snapshot().token);
-    await state.webhook.start().catch((error) => logger.warn('Webhook start failed', { error: error.message }));
-  }
+  await syncWebhookServer();
 }
 
-// Relays one webhook payload to the bound chat. Throws with a .status so the HTTP side can answer.
-async function deliverWebhookMessage({ content, username }) {
-  const config = state.webhookConfig?.snapshot();
-  if (!config?.targetJid) throw Object.assign(new Error('Tujuan webhook belum diset. Ketik ,webhook on di chat tujuan.'), { status: 503 });
-  if (!state.connected || !state.sock) throw Object.assign(new Error('WhatsApp sedang tidak terhubung.'), { status: 503 });
-  const text = username ? `*${username}*\n${content}` : content;
-  await sendBotMessage(config.targetJid, { text });
+async function syncWebhookServer() {
+  const { webhook: server, webhookConfig: config } = ownerState;
+  if (!config?.anyEnabled) await server?.stop();
+  else if (!server.running) await server.start().catch((error) => logger.warn('Webhook start failed', { error: error.message }));
+}
+
+const webhookError = (message) => Object.assign(new Error(message), { status: 503 });
+
+// The account a webhook sends from: { run } executes inside it. Null when it is not connected.
+function webhookSender(sender) {
+  if (sender === 'me') return ownerState.connected && ownerState.sock ? { run: (fn) => runAsOwner(fn) } : null;
+  const worker = sender === 'second' ? null : ownerState.workerStore?.list().find((item) => item.phone === sender);
+  const runtime = sender === 'second' ? secondRuntime() : worker && workerRuntimes.get(worker.id);
+  const scope = runtime?.scope;
+  return scope?.state?.connected && scope.state.sock ? { run: (fn) => workerScope.run(scope, fn) } : null;
+}
+
+// Relays one webhook payload. Throws with a .status so the HTTP side can answer.
+async function deliverWebhookMessage(hook, { content, username }) {
+  const sender = webhookSender(hook.sender);
+  if (!sender) throw webhookError(hook.sender === 'second' ? 'Belum ada worker second yang terhubung ke WhatsApp.' : 'Akun pengirim webhook sedang tidak terhubung ke WhatsApp.');
+  const target = hook.target === 'me' ? runAsOwner(() => (ownerState.sock ? ownUserJid() : 'me')) : hook.target;
+  if (target === 'me') throw webhookError('Akun utama belum terhubung, jadi nomornya belum diketahui.');
+  // A zero-width space keeps ",command" text from a service from being run as a command by an
+  // account that trusts the sender.
+  const text = username ? `*${username}*\n${content}` : content.replace(/^\s*,/, '\u200b,');
+  await sender.run(() => {
+    // Known before sending: the main account must not notify about (or run) the bot's own message.
+    const messageId = generateMessageIDV2(ownUserJid());
+    rememberSecondSent(messageId);
+    return sendBotMessage(target, { text }, { messageId, plain: true });
+  });
+}
+
+// ---------- Web UI webhook management ----------
+function listWebhooks() {
+  const config = ownerState.webhookConfig;
+  const online = (sender) => Boolean(webhookSender(sender));
+  return {
+    hooks: (config?.list() || []).map((hook) => ({ ...hook, urls: hook.enabled ? ownerState.webhook.urls(hook.token) : [] })),
+    senders: [
+      { id: 'second', name: 'Worker second', online: online('second') },
+      { id: 'me', name: 'Akun utama', online: online('me') },
+      ...(ownerState.workerStore?.list() || []).filter((worker) => worker.status !== 'logged_out').map((worker) => ({
+        id: worker.phone, name: `${worker.name || `+${worker.phone}`} (#${worker.id})`, online: online(worker.phone)
+      }))
+    ]
+  };
+}
+
+// Groups an account is in, as webhook targets. Asked from WhatsApp, so kept for a few minutes.
+const webhookGroupCache = new Map();
+async function listWebhookGroups(sender) {
+  const cached = webhookGroupCache.get(sender);
+  if (cached && Date.now() - cached.at < 5 * 60_000) return cached.groups;
+  const account = webhookSender(sender);
+  if (!account) throw new UserInputError('Akun pengirim sedang tidak terhubung ke WhatsApp.');
+  const found = await account.run(() => state.sock.groupFetchAllParticipating());
+  const groups = Object.values(found || {}).filter((group) => group?.id && group.subject && !group.isCommunity)
+    .map((group) => ({ id: group.id, name: group.subject }))
+    .sort((a, b) => a.name.localeCompare(b.name, 'id'));
+  webhookGroupCache.set(sender, { at: Date.now(), groups });
+  return groups;
+}
+
+async function webhookFields({ name, sender, target, enabled } = {}, current = null) {
+  const fields = {};
+  if (name !== undefined) fields.name = String(name);
+  if (enabled !== undefined) fields.enabled = Boolean(enabled);
+  if (sender !== undefined) {
+    const id = String(sender);
+    if (!['second', 'me'].includes(id) && !ownerState.workerStore?.list().some((worker) => worker.phone === id)) throw new UserInputError('Akun pengirim tidak dikenal.');
+    fields.sender = id;
+  }
+  if (target !== undefined) {
+    const value = String(target).trim();
+    if (value === 'me') Object.assign(fields, { target: 'me', targetName: '' });
+    else if (value === current?.target && (!value.endsWith('@g.us') || (fields.sender ?? current.sender) === current.sender)) fields.target = value;
+    else if (value.endsWith('@g.us')) {
+      const group = (await listWebhookGroups(fields.sender ?? current?.sender ?? 'second')).find((item) => item.id === value);
+      if (!group) throw new UserInputError('Akun pengirim tidak ada di grup itu.');
+      Object.assign(fields, { target: group.id, targetName: group.name });
+    } else {
+      const phone = normalizePhoneNumber(value.split('@')[0]);
+      Object.assign(fields, { target: `${phone}@s.whatsapp.net`, targetName: `+${phone}` });
+    }
+  }
+  return fields;
+}
+
+const webhookAdmin = {
+  list: async () => listWebhooks(),
+  groups: (sender) => listWebhookGroups(sender),
+  create: async (body) => {
+    await ownerState.webhookConfig.create(await webhookFields(body));
+    await syncWebhookServer();
+    return listWebhooks();
+  },
+  update: async (id, body) => {
+    const current = ownerState.webhookConfig.get(id);
+    // A group target belongs to its sender, so a new sender has to be in that group too.
+    const input = body.sender !== undefined && body.target === undefined ? { ...body, target: current.target } : body;
+    await ownerState.webhookConfig.update(id, await webhookFields(input, current));
+    await syncWebhookServer();
+    return listWebhooks();
+  },
+  regenerate: async (id) => {
+    await ownerState.webhookConfig.regenerate(id);
+    return listWebhooks();
+  },
+  remove: async (id) => {
+    await ownerState.webhookConfig.remove(id);
+    await syncWebhookServer();
+    return listWebhooks();
+  },
+  test: async (id) => {
+    const hook = ownerState.webhookConfig.get(id);
+    await deliverWebhookMessage(hook, { username: hook.name, content: `Tes webhook (${new Date().toLocaleString('id-ID', { timeZone: 'Asia/Jakarta' })} WIB).` });
+  }
+};
+
+// ---------- Web UI backup settings ----------
+function backupSettings() {
+  const target = state.runtimeConfig.storageTarget('backup');
+  const group = state.runtimeConfig.destination('backup');
+  const root = state.runtimeConfig.get('storage.root') || '';
+  return {
+    mode: target.mode,
+    path: target.mode === 'local' ? target.path || '' : '',
+    defaultPath: root ? path.join(root, 'backup') : '',
+    group: group && typeof group === 'object' ? group.savedName || group.jid : String(group || ''),
+    authDir: state.runtimeConfig.get('backup.authDir') || '',
+    defaultAuthDir: root ? path.join(root, 'auth-backup') : ''
+  };
+}
+
+async function setBackupSettings({ mode, path: folder, authDir } = {}) {
+  if (authDir !== undefined) await state.runtimeConfig.set('backup.authDir', String(authDir));
+  if (mode === 'local') await state.runtimeConfig.setStorage('backup', 'local', String(folder || '').trim());
+  else if (mode === 'group') {
+    if (state.runtimeConfig.storageTarget('backup').mode !== 'group') await state.runtimeConfig.setStorage('backup', 'group', state.runtimeConfig.destination('backup'));
+  }
+  else if (mode !== undefined) throw new UserInputError('Pilih tujuan backup: folder server atau grup WhatsApp.');
+  state.setupNotices.delete('backup');
+  applyBotRuntimeState();
+  await logger.info('Backup settings changed from Web UI', { mode });
+  return backupSettings();
 }
 
 function webhookChatName(jid) {
@@ -6008,34 +6156,36 @@ function webhookChatName(jid) {
   return state.chatDirectory.nameFor(jid) || 'chat ini';
 }
 
-function webhookUrlLines() {
-  const hosts = state.webhook?.hosts || [];
-  const token = state.webhookConfig?.snapshot().token;
-  if (!token || !hosts.length) return ['(belum ada alamat aktif — server atau VPN belum siap)'];
-  const label = { local: 'Lokal', tailscale: 'Tailscale', netbird: 'NetBird' };
-  return hosts.map((host) => `• ${label[host.kind] || host.kind}: http://${host.name || host.ip}:${WEBHOOK_PORT}/hook/${token}`);
+function webhookUrlLines(hook) {
+  const urls = hook ? state.webhook.urls(hook.token) : [];
+  if (!urls.length) return ['(belum ada alamat aktif: Tailscale atau NetBird belum siap)'];
+  const label = { tailscale: 'Tailscale', netbird: 'NetBird' };
+  return urls.map(({ kind, url }) => `• ${label[kind] || kind}: ${url}`);
 }
 
+const WEBHOOK_WEB_HINT = 'Webhook lain (pengirim dan tujuan bebas) diatur di Web UI → Dashboard → Webhook.';
+
 function webhookStatusText() {
-  const config = state.webhookConfig?.snapshot();
-  if (!config?.enabled || !config.token) {
-    return 'Webhook: nonaktif.\nKetik ,webhook on di chat yang mau jadi tujuan. Link-nya muncul di sini, lalu service lain bisa kirim pesan lewat link itu.';
+  const hook = state.webhookConfig.commandHook;
+  if (!hook?.enabled) {
+    return `Webhook chat: nonaktif.\nKetik ,webhook on di chat yang mau jadi tujuan. Link-nya muncul di sini, lalu service lain bisa kirim pesan lewat link itu.\n${WEBHOOK_WEB_HINT}`;
   }
   return [
-    `Webhook: aktif → ${config.targetName || 'chat tujuan'}.`,
+    `Webhook: aktif → ${hook.targetName || 'chat tujuan'}.`,
     '',
-    ...webhookUrlLines(),
+    ...webhookUrlLines(hook),
     '',
     'Kirim POST {"content":"pesan"} atau teks biasa ke link di atas. Rahasiakan link ini — siapa pun yang punya link bisa kirim ke chat tujuan.',
-    'Ganti token: ,webhook reset · matikan: ,webhook off · uji: ,webhook test.'
+    'Ganti token: ,webhook reset · matikan: ,webhook off · uji: ,webhook test.',
+    WEBHOOK_WEB_HINT
   ].join('\n');
 }
 
 async function handleWebhookCommand(message, command) {
   const jid = message.key.remoteJid;
   const config = state.webhookConfig;
-  const server = state.webhook;
-  if (!config || !server) { await sendText(jid, 'Webhook belum siap, coba lagi sebentar.'); return; }
+  if (!config || !state.webhook) { await sendText(jid, 'Webhook belum siap, coba lagi sebentar.'); return; }
+  const current = config.commandHook;
   const action = (command.args[0] || '').toLowerCase();
 
   if (!action || action === 'status' || action === 'info') {
@@ -6044,13 +6194,12 @@ async function handleWebhookCommand(message, command) {
   }
   if (['on', 'create', 'enable'].includes(action)) {
     const name = webhookChatName(jid);
-    await config.enable({ targetJid: jid, targetName: name });
-    server.setToken(config.snapshot().token);
-    await server.start();
+    const hook = await config.bindCommandHook({ target: jid, targetName: name });
+    await syncWebhookServer();
     await sendText(jid, [
       `Webhook aktif → pesan dari link akan dikirim ke ${name}.`,
       '',
-      ...webhookUrlLines(),
+      ...webhookUrlLines(hook),
       '',
       'Pakai seperti webhook Discord: POST {"content":"pesan"} atau teks biasa. Rahasiakan link ini.',
       'Ganti token: ,webhook reset · matikan: ,webhook off · uji: ,webhook test.'
@@ -6058,25 +6207,22 @@ async function handleWebhookCommand(message, command) {
     return;
   }
   if (['reset', 'rotate'].includes(action)) {
-    if (!config.snapshot().token) { await sendText(jid, 'Webhook belum aktif. Ketik ,webhook on dulu di chat tujuan.'); return; }
-    await config.reset();
-    server.setToken(config.snapshot().token);
-    if (!server.running) await server.start();
-    await sendText(jid, `Token baru dibuat, link lama sudah mati.\n\n${webhookUrlLines().join('\n')}`);
+    if (!current?.enabled) { await sendText(jid, 'Webhook belum aktif. Ketik ,webhook on dulu di chat tujuan.'); return; }
+    const hook = await config.regenerate(current.id);
+    await sendText(jid, `Token baru dibuat, link lama sudah mati.\n\n${webhookUrlLines(hook).join('\n')}`);
     return;
   }
   if (['off', 'delete', 'disable'].includes(action)) {
-    await config.disable();
-    server.setToken(null);
-    await server.stop();
-    await sendText(jid, 'Webhook dimatikan. Semua link lama berhenti berfungsi.');
+    if (current) await config.remove(current.id);
+    await syncWebhookServer();
+    await sendText(jid, 'Webhook chat dimatikan dan link-nya berhenti berfungsi.');
     return;
   }
   if (action === 'test') {
-    if (!config.enabled) { await sendText(jid, 'Webhook belum aktif. Ketik ,webhook on dulu di chat tujuan.'); return; }
+    if (!current?.enabled) { await sendText(jid, 'Webhook belum aktif. Ketik ,webhook on dulu di chat tujuan.'); return; }
     try {
-      await deliverWebhookMessage({ username: 'IrObot', content: `Tes webhook (${new Date().toLocaleString('id-ID')}).` });
-      await sendText(jid, `Pesan tes dikirim ke ${config.snapshot().targetName || 'chat tujuan'}.`);
+      await webhookAdmin.test(current.id);
+      await sendText(jid, `Pesan tes dikirim ke ${current.targetName || 'chat tujuan'}.`);
     } catch (error) {
       await sendText(jid, `Gagal kirim tes: ${error.message}`);
     }
@@ -6122,6 +6268,10 @@ async function dashboardAction(action) {
     const result = await runAuthBackup();
     return `Backup auth dibuat: ${result.name} (${formatBytes(result.size)}).`;
   }
+  if (action === 'backup-data') {
+    const files = await runConfiguredBackup();
+    return `Backup data selesai: ${files.join(', ')}.`;
+  }
   if (action === 'pause' || action === 'resume') {
     await ownerState.botState.setEnabled(action === 'resume');
     applyBotRuntimeState();
@@ -6138,6 +6288,10 @@ const triggerLimiter = new NotifyLimiter(60_000);
 // Ids of the messages the second worker sent to the main account: they arrive there as incoming
 // messages, and their text contains the trigger word, so they must not trigger again.
 const secondSentIds = new Set();
+function rememberSecondSent(messageId) {
+  secondSentIds.add(messageId);
+  if (secondSentIds.size > 500) secondSentIds.delete(secondSentIds.values().next().value);
+}
 
 function notifyModeOf(workerId) {
   if (workerId === 'me') return ownerState.botState?.webNotifyMode?.() || 'all';
@@ -6266,9 +6420,8 @@ async function notifyViaSecond(text) {
       // The id is known before sending: the main account may receive the message before
       // sendMessage returns.
       const messageId = generateMessageIDV2(ownUserJid());
-      secondSentIds.add(messageId);
+      rememberSecondSent(messageId);
       rememberOwnOutput({ key: { id: messageId } }); // the worker's own echo is not an operator command
-      if (secondSentIds.size > 500) secondSentIds.delete(secondSentIds.values().next().value);
       await state.sock.sendMessage(target, { text }, { messageId });
     });
     return true;
@@ -6296,21 +6449,59 @@ async function setWebDeleteForMe(workerId, enabled) {
   return Boolean(enabled);
 }
 
+// The archive keeps the message; the Web UI shows it with an orange bubble.
+async function markDeletedForMe(workerId, jid, id) {
+  const store = ownerState.important?.store;
+  if (!store?.append) return;
+  try {
+    if (await store.isPaused(workerId, jid)) return;
+    await store.append(workerId, { t: 'dfm', id, chat: jid, ts: Date.now() });
+  } catch (error) {
+    await logger.warn('Could not mark a message as deleted for me', { error: error.message });
+  }
+}
+
 // Runs inside the sending account's scope. Failures are logged and reported, never thrown: the
 // message itself was already sent.
-async function deleteSentForMe(jid, sent) {
+async function deleteSentForMe(workerId, jid, sent) {
   const list = (Array.isArray(sent) ? sent : [sent]).filter((item) => item?.key?.id);
   let failed = 0;
   for (const item of list) {
     try {
       const timestamp = Number(item.messageTimestamp) || Math.floor(Date.now() / 1000);
       await state.sock.chatModify({ deleteForMe: { key: { ...item.key, fromMe: true }, timestamp, deleteMedia: false } }, jid);
+      await markDeletedForMe(workerId, jid, item.key.id);
     } catch (error) {
       failed += 1;
       await logger.warn('Web delete-for-me failed', { jid, id: item.key.id, error: error.message });
     }
   }
   return failed ? `Terkirim, tapi ${failed} pesan gagal dihapus untuk saya.` : null;
+}
+
+// WhatsApp takes a "delete for everyone" for a bit over two days after sending; a later one is
+// silently ignored by the receivers, so it is refused here instead of pretending it worked.
+const REVOKE_MAX_AGE_MS = 60 * 60 * 60 * 1000;
+
+// Deletes one of the account's own messages for everyone. The archive keeps it, marked deleted.
+async function deleteForEveryoneFromWeb(workerId, chatJid, id) {
+  const jid = String(chatJid || '');
+  if (!/@(s\.whatsapp\.net|g\.us|lid)$/.test(jid)) throw new UserInputError('Chat tidak valid.');
+  const runtime = workerId === 'me' ? null : workerRuntimes.get(Number(workerId));
+  if (workerId !== 'me' && !runtime) throw new UserInputError('Worker tidak aktif.');
+  const event = await findStoredMessage(workerId, jid, String(id || ''));
+  if (!event) throw new UserInputError('Pesan tidak ditemukan di arsip.');
+  if (!event.fromMe) throw new UserInputError('Hanya pesan dari akun ini yang bisa dihapus untuk semua orang.');
+  if (event.deleted) throw new UserInputError('Pesan ini sudah dihapus.');
+  if (Date.now() - event.ts > REVOKE_MAX_AGE_MS) throw new UserInputError('Pesan lebih dari 2 hari tidak bisa dihapus untuk semua orang (batas WhatsApp).');
+  const revoke = async () => {
+    if (!state.sock || !state.connected) throw new UserInputError('Akun ini sedang tidak terhubung ke WhatsApp.');
+    await sendBotMessage(jid, { delete: { remoteJid: jid, id: event.id, fromMe: true } });
+  };
+  await (runtime ? workerScope.run(runtime.scope, revoke) : runAsOwner(revoke));
+  const deleted = Date.now();
+  await ownerState.important.store.append(workerId, { t: 'del', id: event.id, chat: jid, ts: deleted, sender: 'me', senderAlt: '', fromMe: true, pushName: '' });
+  return { ok: true, deleted };
 }
 
 // payload: { text, quotedId, upload: { buffer, mimetype, fileName } }. Plain messages are sent from
@@ -6341,7 +6532,7 @@ async function composeFromWeb(workerId, chatJid, { text = '', quotedId = null, u
         : { text: body };
       const quoted = quotedEvent ? { key: keyFromEvent(quotedEvent, jid, ownUserJid()), message: protoFromEvent(quotedEvent) } : undefined;
       const sent = await state.sock.sendMessage(jid, content, quoted ? { quoted } : {});
-      const warning = webDeleteForMeEnabled(workerId) ? await deleteSentForMe(jid, sent) : null;
+      const warning = webDeleteForMeEnabled(workerId) ? await deleteSentForMe(workerId, jid, sent) : null;
       return { ok: true, command: null, sent: sent?.key?.id ? [sent.key.id] : [], log: warning ? [warning] : [], errors: [], deletedForMe: webDeleteForMeEnabled(workerId) && !warning };
     }
 
@@ -6401,7 +6592,7 @@ async function sendStickerFromWeb(workerId, chatJid, { sticker = '', from = null
     const quoted = quotedEvent ? { key: keyFromEvent(quotedEvent, jid, ownUserJid()), message: protoFromEvent(quotedEvent) } : undefined;
     return state.sock.sendMessage(jid, { sticker: item.buffer, isAnimated: item.animated || undefined }, quoted ? { quoted } : {});
   }).then(async (result) => {
-    if (webDeleteForMeEnabled(workerId)) await inAccount(() => deleteSentForMe(jid, result));
+    if (webDeleteForMeEnabled(workerId)) await inAccount(() => deleteSentForMe(workerId, jid, result));
     return result;
   });
   await library.use(from ?? workerId, item.id).catch(() => {});
@@ -6436,7 +6627,7 @@ async function sendGifFromWeb(workerId, chatJid, { id = '', as = 'sticker', quot
     const quotedEvent = quotedId ? await findStoredMessage(workerId, jid, String(quotedId)) : null;
     const quoted = quotedEvent ? { key: keyFromEvent(quotedEvent, jid, ownUserJid()), message: protoFromEvent(quotedEvent) } : undefined;
     const sent = await state.sock.sendMessage(jid, content, quoted ? { quoted } : {});
-    if (webDeleteForMeEnabled(workerId)) await deleteSentForMe(jid, sent);
+    if (webDeleteForMeEnabled(workerId)) await deleteSentForMe(workerId, jid, sent);
     return { ok: true, sent: sent?.key?.id ? [sent.key.id] : [] };
   });
 }
@@ -6855,7 +7046,7 @@ process.on('uncaughtException', (error) => {
     .finally(() => shutdown('uncaughtException', 1));
 });
 
-export { collectDashboardStatus, composeFromWeb, sendStickerFromWeb, sendGifFromWeb, state, workerRuntimes, workerScope, createWorkerScope, onWorkerMessageUpsert, onWorkerReactions, onGameMessagesArrived, onMessageUpsert, onMessagesReaction, onMessagesUpdate, handleSetup, handleFailure, storageTarget, archiveStatus, handleStatusBrowse, resolveErrorGroup, runConfiguredBackup, expireListeningSessions, rememberContacts };
+export { collectDashboardStatus, backupSettings, setBackupSettings, deleteForEveryoneFromWeb, deliverWebhookMessage, webhookAdmin, composeFromWeb, sendStickerFromWeb, sendGifFromWeb, state, workerRuntimes, workerScope, createWorkerScope, onWorkerMessageUpsert, onWorkerReactions, onGameMessagesArrived, onMessageUpsert, onMessagesReaction, onMessagesUpdate, handleSetup, handleFailure, storageTarget, archiveStatus, handleStatusBrowse, resolveErrorGroup, runConfiguredBackup, expireListeningSessions, rememberContacts };
 
 if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) main().catch(async (error) => {
   await logger.error('Fatal startup error', { error: error.message });

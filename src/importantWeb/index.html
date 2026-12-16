@@ -176,8 +176,8 @@
 </section>
 
 <dialog id="settings" class="settings" aria-labelledby="settings-title">
-  <form method="dialog" class="settings-body">
-    <h2 id="settings-title">Pengaturan</h2>
+  <div class="settings-body">
+    <div class="dialog-heading"><h2 id="settings-title">Pengaturan</h2><button type="button" class="icon-btn" data-close="settings" title="Tutup" aria-label="Tutup"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button></div>
     <p id="settings-usage" class="muted" role="status"></p>
     <div class="fields">
       <label>Tema <select id="theme"><option value="system">Ikuti perangkat</option><option value="light">Terang</option><option value="dark">Gelap</option></select></label>
@@ -212,15 +212,12 @@
       </label>
       <button id="notify-triggers-save" type="button" class="btn-plain">Simpan trigger</button>
     </section>
-    <div class="settings-actions">
-      <button value="close" class="btn-plain">Tutup</button>
-    </div>
-  </form>
+  </div>
 </dialog>
 
 <dialog id="search-dialog" class="settings wide" aria-labelledby="search-title">
   <div class="settings-body">
-    <div class="dialog-heading"><h2 id="search-title">Cari riwayat pesan</h2><form method="dialog"><button class="btn-plain">Tutup</button></form></div>
+    <div class="dialog-heading"><h2 id="search-title">Cari riwayat pesan</h2><button type="button" class="icon-btn" data-close="search-dialog" title="Tutup" aria-label="Tutup"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button></div>
     <form id="message-search" class="fields">
       <label class="full">Kata kunci <input type="search" name="q" maxlength="200" placeholder="Isi pesan, nama, nomor, atau nama file"></label>
       <label>Dari (WIB) <input type="date" name="from"></label>
@@ -239,7 +236,7 @@
 
 <dialog id="gallery" class="settings wide" aria-labelledby="gallery-title">
   <div class="settings-body">
-    <div class="dialog-heading"><h2 id="gallery-title">Media chat</h2><form method="dialog"><button class="btn-plain">Tutup</button></form></div>
+    <div class="dialog-heading"><h2 id="gallery-title">Media chat</h2><button type="button" class="icon-btn" data-close="gallery" title="Tutup" aria-label="Tutup"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button></div>
     <div id="gallery-tabs" class="filter-tabs" role="group" aria-label="Jenis media">
       <button type="button" data-kind="">Semua</button><button type="button" data-kind="visual">Foto &amp; video</button>
       <button type="button" data-kind="sound">Audio</button><button type="button" data-kind="document">Dokumen</button>
@@ -252,7 +249,7 @@
 
 <dialog id="export-dialog" class="settings" aria-labelledby="export-title">
   <form id="export-form" class="settings-body">
-    <h2 id="export-title">Ekspor chat</h2>
+    <div class="dialog-heading"><h2 id="export-title">Ekspor chat</h2><button type="button" class="icon-btn" data-close="export-dialog" title="Tutup" aria-label="Tutup"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button></div>
     <p class="muted">Tanggal mengikuti WIB. File media tidak disertakan.</p>
     <div class="fields">
       <label>Dari <input type="date" name="from"></label>
@@ -266,7 +263,7 @@
 
 <dialog id="purge-dialog" class="settings" aria-labelledby="purge-title">
   <form id="purge-form" class="settings-body">
-    <h2 id="purge-title">Hapus worker</h2>
+    <div class="dialog-heading"><h2 id="purge-title">Hapus worker</h2><button type="button" class="icon-btn" data-close="purge-dialog" title="Tutup" aria-label="Tutup"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button></div>
     <p id="purge-description"></p>
     <label for="purge-confirm">Ketik <strong id="purge-name"></strong> untuk mengonfirmasi</label>
     <input id="purge-confirm" required autocomplete="off">

@@ -79,7 +79,23 @@
         <h2>Backup</h2>
         <div class="rows">
           <dl id="backups" class="kv"></dl>
-          <div class="group-actions pad"><button id="backup-auth" type="button" class="btn">Backup sesi sekarang</button></div>
+          <form id="backup-form" class="fields-grid pad" autocomplete="off">
+            <label class="full">Tujuan backup data
+              <select id="backup-mode" class="field"><option value="local">Folder di server</option><option value="group">Grup WhatsApp</option></select>
+            </label>
+            <label id="backup-path-row" class="full">Folder backup data <small>Path absolut di server, dibuat otomatis kalau belum ada.</small>
+              <input id="backup-path" class="field" spellcheck="false">
+            </label>
+            <label class="full">Folder backup sesi WhatsApp <small>Kosongkan untuk folder bawaan. Arsip lama tidak ikut dipindah.</small>
+              <input id="backup-auth-dir" class="field" spellcheck="false">
+            </label>
+            <p id="backup-error" class="error full" role="alert" hidden></p>
+            <div class="group-actions full"><button id="backup-save" class="btn ghost">Simpan folder</button></div>
+          </form>
+          <div class="group-actions pad">
+            <button id="backup-data" type="button" class="btn">Backup data sekarang</button>
+            <button id="backup-auth" type="button" class="btn">Backup sesi sekarang</button>
+          </div>
         </div>
       </section>
 
@@ -91,6 +107,24 @@
       <section class="group">
         <h2>Tool sistem</h2>
         <div class="rows pad"><ul id="tools" class="chips"></ul></div>
+      </section>
+
+      <section id="webhooks" class="group span">
+        <h2>Webhook <small id="hook-count"></small></h2>
+        <p class="group-desc">Link rahasia seperti webhook Discord: service lain mengirim <code>POST</code> ke link, bot meneruskannya ke WhatsApp. Link hanya bisa dibuka perangkat di Tailscale atau NetBird.</p>
+        <div id="hook-list" class="rows"></div>
+        <div class="group-actions"><button id="hook-add" type="button" class="btn">Tambah webhook</button></div>
+        <form id="hook-form" class="rows" autocomplete="off" hidden>
+          <div class="fields-grid pad">
+            <label class="full">Nama <input id="hook-name" class="field" maxlength="60" placeholder="mis. CI server"></label>
+            <label>Dikirim oleh <select id="hook-sender" class="field"></select></label>
+            <label>Dikirim ke <select id="hook-target-kind" class="field"><option value="me">Saya (akun utama)</option><option value="phone">Nomor WhatsApp</option><option value="group">Grup</option></select></label>
+            <label id="hook-phone-row" class="full" hidden>Nomor tujuan <input id="hook-phone" class="field" inputmode="tel" placeholder="0812…"></label>
+            <label id="hook-group-row" class="full" hidden>Grup tujuan <small>Grup yang diikuti akun pengirim.</small><select id="hook-group" class="field"></select></label>
+            <p id="hook-error" class="error full" role="alert" hidden></p>
+            <div class="group-actions full"><button id="hook-cancel" type="button" class="btn ghost">Batal</button><button id="hook-save" class="btn">Simpan</button></div>
+          </div>
+        </form>
       </section>
 
       <section class="group span">

@@ -13,6 +13,7 @@ export const CONFIG_KEY_DEFS = {
   'dest.backup': { type: 'destination', label: 'Tujuan backup data' },
   'backup.autoDaily': { type: 'boolean', label: 'Backup otomatis harian' },
   'backup.dailyTimeWib': { type: 'time', label: 'Jam backup otomatis WIB' },
+  'backup.authDir': { type: 'localPath', label: 'Folder backup sesi WhatsApp' },
   'backup.partSizeMb': { type: 'positiveNumber', label: 'Ukuran part backup MB' },
   'changedmsg.enabled': { type: 'boolean', label: 'Changed-message logging' },
   'changedmsg.indexMaxItems': { type: 'positiveInteger', label: 'Jumlah index changedmsg' },
@@ -69,10 +70,24 @@ export class RuntimeConfigStore {
   set(key, rawValue) {
     return this.mutate(async () => {
       const def = assertKnownKey(key);
-      const value = def.type === 'localPath' ? await prepareLocalPath(rawValue) : normalizeConfigValue(def, rawValue);
+      let value;
+      if (key === 'backup.authDir') {
+        // Empty = back to the default, <storage.root>/auth-backup.
+        value = String(rawValue ?? '').trim();
+        if (value) {
+          this.assertOutsideData(value);
+          value = await prepareLocalPath(value);
+        }
+      } else value = def.type === 'localPath' ? await prepareLocalPath(rawValue) : normalizeConfigValue(def, rawValue);
       setPath(this.data, keyPath(key), value);
       return value;
     });
+  }
+
+  // data/ is what the backup packs up, so a backup folder may not be in it.
+  assertOutsideData(target) {
+    const relative = path.relative(path.dirname(this.filePath), path.resolve(target));
+    if (!relative.startsWith('..') && !path.isAbsolute(relative)) throw new UserInputError('Tujuan backup lokal harus di luar data/ agar backup tidak memasukkan arsipnya sendiri.');
   }
 
   setDestination(key, destination) {
@@ -96,10 +111,7 @@ export class RuntimeConfigStore {
     return this.mutate(async () => {
       if (!STORAGE_FEATURES.includes(feature) || !['local', 'group'].includes(mode)) throw new UserInputError('Pilih fitur dan mode group/local melalui ,setup.');
       const local = value || (this.data.storage?.root && path.join(this.data.storage.root, feature));
-      if (mode === 'local' && feature === 'backup' && local) {
-        const relative = path.relative(path.dirname(this.filePath), path.resolve(local));
-        if (!relative.startsWith('..') && !path.isAbsolute(relative)) throw new UserInputError('Tujuan backup lokal harus di luar data/ agar backup tidak memasukkan arsipnya sendiri.');
-      }
+      if (mode === 'local' && feature === 'backup' && local) this.assertOutsideData(local);
       const target = mode === 'local' ? { mode, path: await prepareLocalPath(local) } : { mode };
       if (mode === 'group') setPath(this.data, ['destinations', destinationAlias(feature)], normalizeDestinationConfig(value));
       setPath(this.data, ['storage', 'features', feature], target);

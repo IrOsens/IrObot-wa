@@ -1,20 +1,24 @@
 import http from 'node:http';
 import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
-import { atomicJson } from './storage.js';
+import { UserInputError } from './errors.js';
+import { atomicJson, quarantineCorrupt } from './storage.js';
 import { WEBHOOK_FILE } from './config.js';
 import { vpnHosts } from './importantWeb.js';
 
-// A webhook, Discord-style: another service POSTs to /hook/<token> and the bot relays the text
-// to a WhatsApp group. It listens only on loopback and the private VPN addresses (Tailscale and
-// NetBird) — never on the LAN or any public interface — and the random token is the only secret.
-const LOOPBACK = { ip: '127.0.0.1', kind: 'local' };
+// Webhooks, Discord-style: another service POSTs to /hook/<token> and the bot relays the text to
+// WhatsApp. Each webhook has its own link, sending account and target; they are managed on the
+// Web UI dashboard (and one per bot with ,webhook in a chat). The server listens only on the
+// Tailscale and NetBird addresses, never on the LAN or a public interface, and the random token
+// in the link is the only secret.
 const MAX_BODY = 16 * 1024;
 const MAX_MESSAGE_CHARS = 4096;
 const RETRY_BIND_MS = 60_000;
-// A small rate limit so a looping service can never flood the WhatsApp group.
+// A small rate limit per webhook so a looping service can never flood a WhatsApp chat.
 const RATE_WINDOW_MS = 10_000;
 const RATE_MAX = 20;
+export const WEBHOOK_LIMIT = 25;
+const NAME_MAX = 60;
 const SECURITY_HEADERS = {
   'X-Content-Type-Options': 'nosniff',
   'Cache-Control': 'no-store',
@@ -33,6 +37,17 @@ export function tokensMatch(a, b) {
   return crypto.timingSafeEqual(bufA, bufB);
 }
 
+// Text of Discord embeds, for services that send only those.
+function embedText(embeds) {
+  if (!Array.isArray(embeds)) return '';
+  return embeds.filter((item) => item && typeof item === 'object').map((item) => [
+    item.title && `*${item.title}*`,
+    item.description,
+    ...(Array.isArray(item.fields) ? item.fields.map((field) => `${field?.name ?? ''}: ${field?.value ?? ''}`) : []),
+    item.url
+  ].filter(Boolean).join('\n')).filter(Boolean).join('\n\n');
+}
+
 // Pull the message text out of a Discord-style JSON body, a plain-text body, or a form post.
 export function parseWebhookPayload(contentType, raw) {
   const type = String(contentType || '').split(';')[0].trim().toLowerCase();
@@ -43,7 +58,7 @@ export function parseWebhookPayload(contentType, raw) {
     let data;
     try { data = JSON.parse(body || '{}'); } catch { throw Object.assign(new Error('Body JSON tidak valid.'), { status: 400 }); }
     if (data && typeof data === 'object' && !Array.isArray(data)) {
-      content = String(data.content ?? data.text ?? data.message ?? '');
+      content = [data.content ?? data.text ?? data.message, embedText(data.embeds)].filter(Boolean).join('\n\n');
       username = String(data.username ?? data.source ?? '');
     } else {
       content = String(data ?? '');
@@ -62,77 +77,126 @@ export function parseWebhookPayload(contentType, raw) {
   return { content, username };
 }
 
-// Persists the webhook's on/off state, secret token and target chat to data/webhook.json.
-// The target is whichever chat the admin ran ,webhook on in — any group or DM, not a fixed name.
+// One webhook. sender: 'second' (whichever worker has the "second" service), 'me', or a worker's
+// phone number (worker ids are renumbered, numbers are not). target: 'me' (the main account's own
+// number) or a chat JID. command: the one managed with ,webhook in a chat.
+function normalizeHook(item) {
+  if (!item || typeof item.token !== 'string' || !item.token) return null;
+  return {
+    id: String(item.id || crypto.randomBytes(6).toString('hex')),
+    name: cleanName(item.name),
+    token: item.token,
+    enabled: item.enabled !== false,
+    sender: String(item.sender || 'second'),
+    target: String(item.target || 'me'),
+    targetName: String(item.targetName || ''),
+    ...(item.command && { command: true }),
+    createdAt: typeof item.createdAt === 'string' ? item.createdAt : new Date().toISOString()
+  };
+}
+
+const cleanName = (value) => String(value || '').replace(/\s+/g, ' ').trim().slice(0, NAME_MAX) || 'Webhook';
+
+// All webhooks, in data/webhook.json.
 export class WebhookConfigStore {
   constructor(filePath = WEBHOOK_FILE) {
     this.filePath = filePath;
-    this.data = { enabled: false, token: null, targetJid: null, targetName: null, createdAt: null };
+    this.hooks = [];
   }
 
   async load() {
+    let parsed = null;
     try {
-      const parsed = JSON.parse(await fs.readFile(this.filePath, 'utf8'));
-      if (parsed && typeof parsed === 'object') {
-        this.data = {
-          enabled: Boolean(parsed.enabled),
-          token: typeof parsed.token === 'string' ? parsed.token : null,
-          // Accept the older groupJid/groupName field names from an earlier version.
-          targetJid: typeof (parsed.targetJid ?? parsed.groupJid) === 'string' ? (parsed.targetJid ?? parsed.groupJid) : null,
-          targetName: typeof (parsed.targetName ?? parsed.groupName) === 'string' ? (parsed.targetName ?? parsed.groupName) : null,
-          createdAt: typeof parsed.createdAt === 'string' ? parsed.createdAt : null
-        };
-      }
-    } catch { /* no file yet: keep defaults */ }
-    return this.snapshot();
+      parsed = JSON.parse(await fs.readFile(this.filePath, 'utf8'));
+    } catch (error) {
+      if (error.code !== 'ENOENT') await quarantineCorrupt(this.filePath);
+    }
+    if (Array.isArray(parsed?.hooks)) this.hooks = parsed.hooks.map(normalizeHook).filter(Boolean);
+    else if (parsed?.token) {
+      // Before there could be several: the single ,webhook, sent by the main account.
+      this.hooks = [normalizeHook({
+        token: parsed.token,
+        enabled: Boolean(parsed.enabled),
+        name: 'Webhook chat',
+        sender: 'me',
+        target: parsed.targetJid ?? parsed.groupJid,
+        targetName: parsed.targetName ?? parsed.groupName,
+        createdAt: parsed.createdAt,
+        command: true
+      })];
+    }
+    return this.list();
   }
 
-  snapshot() { return { ...this.data }; }
-  get enabled() { return this.data.enabled && Boolean(this.data.token); }
+  async save() { await atomicJson(this.filePath, { hooks: this.hooks }); }
 
-  async save() { await atomicJson(this.filePath, this.data); }
+  list() { return this.hooks.map((hook) => ({ ...hook })); }
+  get anyEnabled() { return this.hooks.some((hook) => hook.enabled); }
+  get commandHook() { return this.hooks.find((hook) => hook.command) || null; }
 
-  // Turn on (creating a token if there is none) and bind to the target chat.
-  async enable({ targetJid, targetName }) {
-    this.data.enabled = true;
-    if (!this.data.token) this.data.token = generateWebhookToken();
-    if (!this.data.createdAt) this.data.createdAt = new Date().toISOString();
-    this.data.targetJid = targetJid;
-    this.data.targetName = targetName;
-    await this.save();
-    return this.snapshot();
+  get(id) {
+    const hook = this.hooks.find((item) => item.id === id);
+    if (!hook) throw new UserInputError('Webhook tidak ditemukan.');
+    return hook;
   }
 
-  // Issue a fresh token, invalidating every old link; stays enabled, keeps the target.
-  async reset() {
-    this.data.token = generateWebhookToken();
-    this.data.enabled = true;
-    this.data.createdAt = new Date().toISOString();
-    await this.save();
-    return this.snapshot();
+  findByToken(token) {
+    return this.hooks.find((hook) => hook.enabled && tokensMatch(token, hook.token)) || null;
   }
 
-  // Turn off and drop the token so old links stop working.
-  async disable() {
-    this.data = { enabled: false, token: null, targetJid: null, targetName: null, createdAt: null };
+  async create(fields = {}) {
+    if (this.hooks.length >= WEBHOOK_LIMIT) throw new UserInputError(`Maksimal ${WEBHOOK_LIMIT} webhook.`);
+    const hook = normalizeHook({ ...fields, id: null, token: generateWebhookToken(), createdAt: null });
+    this.hooks.push(hook);
     await this.save();
-    return this.snapshot();
+    return { ...hook };
+  }
+
+  async update(id, patch = {}) {
+    const hook = this.get(id);
+    for (const key of ['sender', 'target', 'targetName']) if (patch[key] !== undefined) hook[key] = String(patch[key]);
+    if (patch.name !== undefined) hook.name = cleanName(patch.name);
+    if (patch.enabled !== undefined) hook.enabled = Boolean(patch.enabled);
+    await this.save();
+    return { ...hook };
+  }
+
+  // A fresh token: every old link of this webhook stops working.
+  async regenerate(id) {
+    const hook = this.get(id);
+    hook.token = generateWebhookToken();
+    await this.save();
+    return { ...hook };
+  }
+
+  async remove(id) {
+    this.get(id);
+    this.hooks = this.hooks.filter((hook) => hook.id !== id);
+    await this.save();
+  }
+
+  // ,webhook on: the command's own webhook, (re)bound to the chat it was typed in.
+  async bindCommandHook({ target, targetName }) {
+    const existing = this.commandHook;
+    if (existing) return this.update(existing.id, { target, targetName, enabled: true });
+    return this.create({ name: 'Webhook chat', sender: 'me', target, targetName, command: true });
   }
 }
 
 export class WebhookServer {
-  constructor({ port = 8791, logger = null, resolveHost = vpnHosts, deliver, targetName = () => '' } = {}) {
+  // findHook(token) gives the enabled webhook for a link; deliver(hook, payload) sends the message.
+  constructor({ port = 8791, logger = null, resolveHost = vpnHosts, findHook, deliver } = {}) {
     this.port = port;
     this.logger = logger;
     this.resolveHost = resolveHost;
+    this.findHook = findHook;
     this.deliver = deliver;
-    this.targetName = targetName;
-    this.token = null;
+    this.active = false;
     this.servers = new Map();
     this.listening = [];
     this.retryTimer = null;
     this.starting = null;
-    this.hits = [];
+    this.hits = new Map();
   }
 
   get running() { return [...this.servers.values()].some((server) => server.listening); }
@@ -142,27 +206,21 @@ export class WebhookServer {
     this.logger?.[level]?.(message, meta)?.catch?.(() => {});
   }
 
-  setToken(token) { this.token = token || null; }
-
-  // Full webhook URLs for every address we listen on (loopback first), for the ,webhook command.
-  urls() {
-    if (!this.token) return [];
-    return this.listening.map((host) => ({
-      kind: host.kind,
-      name: host.name || null,
-      url: `http://${host.name || host.ip}:${this.port}/hook/${this.token}`
-    }));
+  // A webhook's link on every address we listen on.
+  urls(token) {
+    return this.listening.map((host) => ({ kind: host.kind, url: `http://${host.name || host.ip}:${this.port}/hook/${token}` }));
   }
 
   start() {
+    this.active = true;
     if (this.retryTimer) { clearTimeout(this.retryTimer); this.retryTimer = null; }
     this.starting ||= this.bind().finally(() => { this.starting = null; });
     return this.starting;
   }
 
   async bind() {
-    const vpn = await this.resolveHost().catch(() => []);
-    const wanted = [LOOPBACK, ...vpn.filter((item) => item?.ip && item.ip !== LOOPBACK.ip)];
+    const wanted = (await this.resolveHost().catch(() => [])).filter((item) => item?.ip);
+    if (!wanted.length) this.log('warn', 'Webhook waiting for a Tailscale/NetBird IP');
     for (const [ip, server] of this.servers) {
       if (wanted.some((item) => item.ip === ip)) continue;
       this.servers.delete(ip);
@@ -178,6 +236,7 @@ export class WebhookServer {
       }
     }
     this.listening = wanted.filter((item) => this.servers.has(item.ip));
+    if (!this.active) { await this.stop(); return; } // switched off while it was starting
     // A VPN address can come up after the bot starts; keep re-checking for it.
     this.retryTimer = setTimeout(() => { this.retryTimer = null; this.start().catch(() => {}); }, RETRY_BIND_MS);
     this.retryTimer.unref?.();
@@ -200,6 +259,7 @@ export class WebhookServer {
   }
 
   async stop() {
+    this.active = false;
     clearTimeout(this.retryTimer);
     this.retryTimer = null;
     const servers = [...this.servers.values()];
@@ -218,11 +278,12 @@ export class WebhookServer {
     res.end(buffer);
   }
 
-  allow() {
+  allow(hookId) {
     const now = Date.now();
-    this.hits = this.hits.filter((time) => now - time < RATE_WINDOW_MS);
-    if (this.hits.length >= RATE_MAX) return false;
-    this.hits.push(now);
+    const recent = (this.hits.get(hookId) || []).filter((time) => now - time < RATE_WINDOW_MS);
+    this.hits.set(hookId, recent);
+    if (recent.length >= RATE_MAX) return false;
+    recent.push(now);
     return true;
   }
 
@@ -241,23 +302,24 @@ export class WebhookServer {
     const url = new URL(req.url, 'http://local');
     const match = url.pathname.match(/^\/hook\/([^/]+)\/?$/);
     if (!match) { this.send(res, 404, { error: 'Not found' }); return; }
-    if (!this.token || !tokensMatch(decodeURIComponent(match[1]), this.token)) {
+    const hook = this.findHook(match[1]);
+    if (!hook) {
       this.send(res, 401, { error: 'Token webhook salah.' });
       return;
     }
     // Discord-style: GET returns the webhook's identity without sending anything.
     if (req.method === 'GET') {
-      this.send(res, 200, { ok: true, name: 'webhook', target: this.targetName() || null });
+      this.send(res, 200, { ok: true, name: hook.name, target: hook.target === 'me' ? 'akun utama' : hook.targetName || null });
       return;
     }
     if (req.method !== 'POST') { this.send(res, 405, { error: 'Pakai POST.' }); return; }
-    if (!this.allow()) { this.send(res, 429, { error: 'Terlalu banyak pesan, coba lagi sebentar.' }); return; }
+    if (!this.allow(hook.id)) { this.send(res, 429, { error: 'Terlalu banyak pesan, coba lagi sebentar.' }); return; }
     const raw = await this.readBody(req);
     const payload = parseWebhookPayload(req.headers['content-type'], raw);
     try {
-      await this.deliver(payload);
+      await this.deliver(hook, payload);
     } catch (error) {
-      this.send(res, error.status || 503, { error: error.message || 'Gagal mengirim ke grup.' });
+      this.send(res, error.status || 503, { error: error.message || 'Gagal mengirim pesan.' });
       return;
     }
     this.send(res, 200, { ok: true });

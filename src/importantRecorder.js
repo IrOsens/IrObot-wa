@@ -24,7 +24,8 @@ const plainJid = (jid) => {
 };
 
 // Newer WhatsApp clients send edits as a SecretEncryptedMessage, encrypted with the
-// messageSecret of the edited message (same scheme as Baileys' decryptPollVote).
+// messageSecret of the edited message: the key is derived as in Baileys' decryptPollVote, but
+// unlike poll votes, edits carry no additional authenticated data (see whatsmeow's msgsecret.go).
 // Tries each sender JID form (LID / phone number); the GCM tag tells which one is right.
 export function decryptSecretEncrypted({ encPayload, encIv, secretEncType }, { secret, messageId, senders }) {
   if (!secret || !encPayload || !encIv || !messageId) return null;
@@ -41,7 +42,6 @@ export function decryptSecretEncrypted({ encPayload, encIv, secretEncType }, { s
         const key = crypto.createHmac('sha256', key0).update(sign).digest();
         try {
           const decipher = crypto.createDecipheriv('aes-256-gcm', key, Buffer.from(encIv));
-          decipher.setAAD(Buffer.from(`${messageId}\u0000${editor}`));
           decipher.setAuthTag(tag);
           const plain = Buffer.concat([decipher.update(cipher), decipher.final()]);
           return proto.Message.decode(plain);
@@ -336,10 +336,16 @@ export class ImportantRecorder {
   async readSecretEdit(workerId, sock, message, secretEdit) {
     try {
       const secret = await this.store.secret?.(workerId, message.key.remoteJid, secretEdit.target.id);
-      if (!secret) return null;
+      if (!secret) {
+        this.warn('Important edit unreadable: no message secret stored', { worker: workerId, fromMe: Boolean(message.key.fromMe) });
+        return null;
+      }
       const senders = await this.senderForms(sock, message);
       const decrypted = decryptSecretEncrypted(secretEdit, { secret, messageId: secretEdit.target.id, senders });
-      if (!decrypted) return null;
+      if (!decrypted) {
+        this.warn('Important edit unreadable: decryption failed', { worker: workerId, type: Number(secretEdit.secretEncType), senders: senders.length });
+        return null;
+      }
       const inner = decrypted.protocolMessage?.editedMessage || decrypted.editedMessage?.message?.protocolMessage?.editedMessage || decrypted;
       return getMessageText({ message: inner });
     } catch (error) {

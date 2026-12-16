@@ -9,7 +9,7 @@ import {
 import { extractQuotedMessage } from '../src/text.js';
 import { mediaNode, preloadedMediaBuffer, registerPreloadedMedia } from '../src/media.js';
 import os from 'node:os';
-import { collectDashboardStatus, composeFromWeb, sendStickerFromWeb, state } from '../src/index.js';
+import { collectDashboardStatus, composeFromWeb, deleteForEveryoneFromWeb, deliverWebhookMessage, sendStickerFromWeb, state } from '../src/index.js';
 import { ImportantVault } from '../src/importantStore.js';
 import { StickerLibrary } from '../src/stickerLibrary.js';
 import { StimpaSessions } from '../src/stimpa.js';
@@ -262,12 +262,16 @@ test('delete-for-me mode removes each web-sent message from this account right a
     await withFakeAccount({ events: [], media: {} }, async (sent) => {
       const modified = [];
       state.sock.chatModify = async (mod, jid) => { modified.push({ mod, jid }); };
+      const marked = [];
+      Object.assign(state.important.store, { isPaused: async () => false, append: async (workerId, event) => { marked.push([workerId, event.t, event.id, event.chat]); } });
       const on = await composeFromWeb('me', '62811@s.whatsapp.net', { text: 'rahasia' });
       assert.equal(on.deletedForMe, true);
       assert.equal(modified.length, 1);
       assert.equal(modified[0].jid, '62811@s.whatsapp.net');
       assert.equal(modified[0].mod.deleteForMe.key.id, sent[0].options.messageId || 'S1');
       assert.equal(modified[0].mod.deleteForMe.key.fromMe, true);
+
+      assert.deepEqual(marked, [['me', 'dfm', modified[0].mod.deleteForMe.key.id, '62811@s.whatsapp.net']], 'the archive marks it');
 
       mode = false;
       const off = await composeFromWeb('me', '62811@s.whatsapp.net', { text: 'biasa' });
@@ -277,4 +281,47 @@ test('delete-for-me mode removes each web-sent message from this account right a
   } finally {
     ownerState.botState = originalBotState;
   }
+});
+
+test('delete for everyone revokes only an own, recent message and marks the archive', async () => {
+  const jid = '62811@s.whatsapp.net';
+  const now = Date.now();
+  const own = { chat: jid, fromMe: true, sender: 'me', kind: 'text', text: 'x' };
+  const events = [
+    { ...own, id: 'OK', ts: now - 1000, deletedForMe: now },
+    { ...own, id: 'OLD', ts: now - 70 * 3_600_000 },
+    { ...own, id: 'GONE', ts: now, deleted: now },
+    { ...own, id: 'THEIRS', ts: now, fromMe: false, sender: jid }
+  ];
+  await withFakeAccount({ events, media: {} }, async (sent) => {
+    const marked = [];
+    state.important.store.append = async (workerId, event) => { marked.push([workerId, event.t, event.id]); };
+    const result = await deleteForEveryoneFromWeb('me', jid, 'OK');
+    assert.equal(result.ok, true);
+    assert.deepEqual(sent.map((item) => item.content), [{ delete: { remoteJid: jid, id: 'OK', fromMe: true } }]);
+    assert.deepEqual(marked, [['me', 'del', 'OK']]);
+    for (const [id, error] of [['OLD', /2 hari/], ['GONE', /sudah dihapus/], ['THEIRS', /Hanya pesan/], ['NOPE', /tidak ditemukan/]]) {
+      await assert.rejects(deleteForEveryoneFromWeb('me', jid, id), error);
+    }
+    assert.equal(sent.length, 1);
+  });
+});
+
+test('a webhook goes from the second worker to the main account by default, and never falls back', async () => {
+  const jid = '62811@s.whatsapp.net';
+  await withFakeAccount({ events: [], media: {} }, async (sent) => {
+    const hook = { id: 'a', name: 'CI', sender: 'second', target: 'me' };
+    const originalStore = state.workerStore;
+    state.workerStore = { list: () => [], get: () => null };
+    try {
+      await assert.rejects(deliverWebhookMessage(hook, { content: 'hai', username: '' }), (error) => error.status === 503 && /second/.test(error.message));
+      assert.equal(sent.length, 0, 'the main account does not send in its place');
+      await deliverWebhookMessage({ ...hook, sender: 'me', target: jid }, { content: ',restartbot', username: '' });
+      assert.equal(sent[0].content.text, '\u200b,restartbot', 'never readable as a command');
+      await deliverWebhookMessage({ ...hook, sender: 'me', target: jid }, { content: 'hai', username: 'CI' });
+      assert.equal(sent[1].content.text, '*CI*\nhai');
+    } finally {
+      state.workerStore = originalStore;
+    }
+  });
 });

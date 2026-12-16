@@ -42,6 +42,16 @@ function ffmpegFitScale(max = 512) {
   return `scale=w='if(gt(iw,ih),${max},-2)':h='if(gt(iw,ih),-2,${max})'`;
 }
 
+// -crop: the largest centred square of the source, scaled to max x max (ffmpeg's crop is centred
+// by default). Same result as sharp's fit 'cover', which the still and animated WebP paths use.
+function ffmpegStickerScale(max, square) {
+  return square ? `crop='min(iw,ih)':'min(iw,ih)',scale=${max}:${max}` : ffmpegFitScale(max);
+}
+
+function stickerTarget(width, height, canvas, square) {
+  return square ? { width: canvas, height: canvas } : fitStickerDimensions(width, height, canvas);
+}
+
 export const SMEME_STYLE = {
   baseSize: 512,
   minCanvasSize: 64,
@@ -97,7 +107,7 @@ export async function applyStickerMetadata(input, {
   return image.save(null);
 }
 
-export async function makeSticker(media, { author, title, tools, quality = 100, px, blur, animated, speed = 1, startSec = 0, endSec }) {
+export async function makeSticker(media, { author, title, tools, quality = 100, px, blur, crop = false, animated, speed = 1, startSec = 0, endSec }) {
   animated ??= await isAnimatedMedia(media);
   // A still webp that only carries the isAnimated flag (e.g. a static sound sticker) must render as
   // a still: the animated/ffmpeg path can't build frames from one static image, so -q/-px/-blur
@@ -113,14 +123,15 @@ export async function makeSticker(media, { author, title, tools, quality = 100, 
     // durasi dalam batas, ukuran aman. Tak perlu di-reencode.
     const fits = image.width > 0 && image.height > 0
       && Math.max(image.width, image.height) <= 512
-      && image.width % 2 === 0 && image.height % 2 === 0;
+      && image.width % 2 === 0 && image.height % 2 === 0
+      && (!crop || image.width === image.height);
     if (fits && duration <= STICKER_DURATION_SECONDS * 1000
         && (await fs.stat(media.path)).size <= STICKER_MAX_BYTES) {
       const sticker = await applyStickerMetadata(media.path, metadata);
       if (sticker.length <= STICKER_MAX_BYTES) return sticker;
     }
   }
-  const presets = stickerPresets(animated, quality).map((preset) => ({ ...preset, px, blur }));
+  const presets = stickerPresets(animated, quality).map((preset) => ({ ...preset, px, blur, square: crop }));
   let smallestOversize = Infinity;
   let lastError = null;
 
@@ -154,9 +165,9 @@ export async function makeSticker(media, { author, title, tools, quality = 100, 
 
 async function renderStaticStickerWebp(media, outPath, preset) {
   const meta = await sharp(media.path, { animated: false }).metadata();
-  const { width, height } = fitStickerDimensions(meta.width, meta.height, preset.canvas);
+  const { width, height } = stickerTarget(meta.width, meta.height, preset.canvas, preset.square);
   let image = sharp(media.path, { animated: false })
-    .resize(width, height, { fit: 'fill' });
+    .resize(width, height, { fit: preset.square ? 'cover' : 'fill' });
   image = await pixelateAndBlur(image, preset);
   if (preset.jpegQuality) image = await crushBitrateRelative(image, preset.stickerQuality);
   await image
@@ -406,6 +417,7 @@ async function renderAnimatedStickerWebp(media, outPath, tools, preset) {
       stickerQuality: preset.stickerQuality,
       px: preset.px,
       blur: preset.blur,
+      square: preset.square,
       maxDurationMs: preset.durationSeconds * 1000,
       speed: preset.speed,
       startMs: Math.round((preset.startSec ?? 0) * 1000),
@@ -470,7 +482,7 @@ async function encodeLowBitrateVideo(tools, media, outPath, preset) {
     media.crop ? `crop=${media.crop}` : null,
     preset.speed !== 1 ? `settb=AVTB,setpts=(PTS-STARTPTS)/${preset.speed}` : null,
     `fps=${preset.fps}`,
-    ffmpegFitScale(preset.canvas),
+    ffmpegStickerScale(preset.canvas, preset.square),
     'format=yuv420p'
   ].filter(Boolean);
   const base = ['-y', ...(preset.startSec ? ['-ss', String(preset.startSec)] : []),
@@ -489,7 +501,7 @@ async function encodeAnimatedStickerWebp(tools, input, outPath, { crop, size, en
     crop ? `crop=${crop}` : null,
     speed !== 1 ? `settb=AVTB,setpts=(PTS-STARTPTS)/${speed}` : null,
     `fps=${preset.fps}`,
-    ffmpegFitScale(size),
+    ffmpegStickerScale(size, preset.square),
     'format=rgba'
   ].filter(Boolean);
   await runTool(tools.ffmpeg, [
@@ -1253,6 +1265,7 @@ async function animatedWebpToStickerWebp(inputPath, outPath, {
   stickerQuality,
   px,
   blur,
+  square = false,
   speed = 1,
   fps,
   startMs = 0,
@@ -1261,7 +1274,7 @@ async function animatedWebpToStickerWebp(inputPath, outPath, {
   const decoded = await decodeAnimatedWebpFrames(inputPath, {
     maxDurationMs, speed, fps, startMs
   });
-  const target = fitStickerDimensions(decoded.width, decoded.height, canvas);
+  const target = stickerTarget(decoded.width, decoded.height, canvas, square);
   const frames = [];
   for (const frame of decoded.frames) {
     let image = sharp(frame.data, {
@@ -1270,7 +1283,7 @@ async function animatedWebpToStickerWebp(inputPath, outPath, {
         height: decoded.height,
         channels: 4
       }
-    }).resize(target.width, target.height, { fit: 'fill' });
+    }).resize(target.width, target.height, { fit: square ? 'cover' : 'fill' });
     image = await pixelateAndBlur(image, { px, blur });
     if (jpegQuality) image = await crushBitrate(image, jpegQuality, stickerQuality);
     const buffer = await image.webp(lossless
@@ -1554,7 +1567,7 @@ export function parseStickerCommand(input, defaults) {
   const raw = quotePhraseFlags(input).replace(/(^|\s)--?waifu(?=\s+-|\s*$)/i, '$1-waifu acak');
   const { flags, positional } = readCommandFlags(raw, {
     values: ['author', 'title', 'q', 'px', 'blur', 'fx', 'speed', 'slow', 'start', 'end', 'sb', 'm', 'waifu'],
-    switches: ['audio', 'nsfw'], aliases: { '-a': 'audio' }, legacyEquals: ['q', 'px', 'blur', 'fx', 'speed', 'slow'],
+    switches: ['audio', 'nsfw', 'crop'], aliases: { '-a': 'audio' }, legacyEquals: ['q', 'px', 'blur', 'fx', 'speed', 'slow'],
     strict: true
   });
   const urlToken = positional.find(({ value }) => /^https?:\/\//i.test(value));
@@ -1582,6 +1595,7 @@ export function parseStickerCommand(input, defaults) {
       quality: flags.q === undefined ? 100 : parseQualityValue(flags.q),
       ...(flags.px !== undefined && { px: parsePixelValue(flags.px) }),
       ...(flags.blur !== undefined && { blur: parseBlurValue(flags.blur) }),
+      ...(flags.crop && { crop: true }),
       effect: settings.effect === 'off' ? undefined : settings.effect
     }
   };

@@ -242,6 +242,209 @@ $('toggle-bot').addEventListener('click', (event) => {
 });
 $('refresh').addEventListener('click', () => load());
 $('backup-auth').addEventListener('click', (event) => action('backup-auth', event.currentTarget));
+$('backup-data').addEventListener('click', (event) => action('backup-data', event.currentTarget));
+
+function showError(id, message = '') {
+  $(id).textContent = message;
+  $(id).hidden = !message;
+}
+
+// ---------- backup folders ----------
+// Loaded once, not with the 10-second refresh, so typing is never overwritten.
+function renderBackup(data) {
+  const group = $('backup-mode').querySelector('[value="group"]');
+  group.textContent = data.group ? `Grup WhatsApp (${data.group})` : 'Grup WhatsApp (belum dipilih, atur dengan ,setup backup)';
+  group.disabled = !data.group;
+  $('backup-mode').value = data.mode;
+  $('backup-path').value = data.path || data.defaultPath;
+  $('backup-path').placeholder = data.defaultPath || '/home/…/backup';
+  $('backup-auth-dir').value = data.authDir;
+  $('backup-auth-dir').placeholder = data.defaultAuthDir || '/home/…/auth-backup';
+  $('backup-path-row').hidden = data.mode !== 'local';
+}
+$('backup-mode').addEventListener('change', () => { $('backup-path-row').hidden = $('backup-mode').value !== 'local'; });
+$('backup-form').addEventListener('submit', async (event) => {
+  event.preventDefault();
+  $('backup-save').disabled = true;
+  showError('backup-error');
+  try {
+    renderBackup(await api('/api/backup', 'PUT', { mode: $('backup-mode').value, path: $('backup-path').value.trim(), authDir: $('backup-auth-dir').value.trim() }));
+    toast('Folder backup disimpan.');
+    load();
+  } catch (error) {
+    if (error.message !== 'unauth') showError('backup-error', error.message);
+  } finally {
+    $('backup-save').disabled = false;
+  }
+});
+
+// ---------- webhooks ----------
+const VPN_NAMES = { tailscale: 'Tailscale', netbird: 'NetBird' };
+let senders = [];
+let editing = null; // the webhook being edited, or null for a new one
+
+// navigator.clipboard needs HTTPS; the Web UI is often opened over plain http on the VPN.
+async function copyText(text) {
+  try {
+    await navigator.clipboard.writeText(text);
+  } catch {
+    const box = el('textarea', 'sr-only');
+    box.value = text;
+    document.body.append(box);
+    box.select();
+    const copied = document.execCommand('copy');
+    box.remove();
+    if (!copied) { toast('Tidak bisa menyalin otomatis. Pilih link lalu salin manual.'); return; }
+  }
+  toast('Link disalin.');
+}
+
+function hookButton(label, className, onClick) {
+  const button = el('button', `btn ${className} sm`, label);
+  button.type = 'button';
+  button.addEventListener('click', async () => {
+    button.disabled = true;
+    try { await onClick(); }
+    catch (error) { if (error.message !== 'unauth') toast(`Gagal: ${error.message}`); }
+    finally { button.disabled = false; }
+  });
+  return button;
+}
+
+function renderWebhooks(data) {
+  senders = data.senders;
+  $('hook-count').textContent = data.hooks.length ? String(data.hooks.length) : '';
+  if (!data.hooks.length) {
+    $('hook-list').replaceChildren(el('p', 'empty-note', 'Belum ada webhook.'));
+    return;
+  }
+  $('hook-list').replaceChildren(...data.hooks.map((hook) => {
+    const path = `/api/webhooks/${hook.id}`;
+    const box = el('article', 'hook');
+    const head = el('div', 'hook-head');
+    const text = el('div', 'row-text');
+    const sender = senders.find((item) => item.id === hook.sender);
+    const target = hook.target === 'me' ? 'Saya (akun utama)' : hook.targetName || hook.target;
+    text.append(el('strong', '', hook.name), el('small', '', `${sender?.name || 'Akun pengirim sudah dihapus'} → ${target}`));
+    const toggle = el('input', 'toggle');
+    toggle.type = 'checkbox';
+    toggle.checked = hook.enabled;
+    toggle.setAttribute('aria-label', `Aktifkan webhook ${hook.name}`);
+    toggle.addEventListener('change', async () => {
+      toggle.disabled = true;
+      try { renderWebhooks(await api(path, 'PUT', { enabled: toggle.checked })); }
+      catch (error) { toggle.checked = hook.enabled; toggle.disabled = false; if (error.message !== 'unauth') toast(`Gagal: ${error.message}`); }
+    });
+    head.append(text);
+    if (hook.enabled && !sender?.online) head.append(el('span', 'pill bad', 'Pengirim offline'));
+    head.append(toggle);
+    box.append(head);
+    for (const { kind, url } of hook.urls) {
+      const row = el('div', 'hook-link');
+      const code = el('code', '', url);
+      code.title = url;
+      row.append(el('small', '', VPN_NAMES[kind] || kind), code, hookButton('Salin', 'ghost', () => copyText(url)));
+      box.append(row);
+    }
+    if (hook.enabled && !hook.urls.length) box.append(el('p', 'empty-note', 'Link muncul setelah Tailscale atau NetBird di server tersambung.'));
+    const actions = el('div', 'hook-actions');
+    if (hook.enabled) actions.append(hookButton('Kirim tes', 'ghost', async () => { await api(`${path}/test`, 'POST', {}); toast('Pesan tes terkirim.'); }));
+    actions.append(
+      hookButton('Ubah', 'ghost', () => openHookForm(hook)),
+      hookButton('Buat ulang link', 'ghost', async () => {
+        if (!window.confirm(`Buat ulang link "${hook.name}"? Link lama langsung berhenti berfungsi.`)) return;
+        renderWebhooks(await api(`${path}/regenerate`, 'POST', {}));
+        toast('Link baru dibuat.');
+      }),
+      hookButton('Hapus', 'danger-ghost', async () => {
+        if (!window.confirm(`Hapus webhook "${hook.name}"? Link-nya langsung berhenti berfungsi.`)) return;
+        renderWebhooks(await api(path, 'DELETE'));
+        if (editing?.id === hook.id) closeHookForm();
+        toast('Webhook dihapus.');
+      })
+    );
+    box.append(actions);
+    return box;
+  }));
+}
+
+let groupRequest = 0;
+async function loadHookGroups() {
+  const kind = $('hook-target-kind').value;
+  $('hook-phone-row').hidden = kind !== 'phone';
+  $('hook-group-row').hidden = kind !== 'group';
+  const request = ++groupRequest;
+  if (kind !== 'group') return;
+  const select = $('hook-group');
+  select.replaceChildren(new Option('Memuat grup…', ''));
+  showError('hook-error');
+  try {
+    const { groups } = await api(`/api/webhooks/groups?sender=${encodeURIComponent($('hook-sender').value)}`);
+    if (request !== groupRequest) return;
+    select.replaceChildren(new Option(groups.length ? 'Pilih grup' : 'Akun ini tidak punya grup', ''), ...groups.map((group) => new Option(group.name, group.id)));
+    if (groups.some((group) => group.id === editing?.target)) select.value = editing.target;
+  } catch (error) {
+    if (request !== groupRequest || error.message === 'unauth') return;
+    select.replaceChildren(new Option('Grup tidak bisa dimuat', ''));
+    showError('hook-error', error.message);
+  }
+}
+
+function openHookForm(hook = null) {
+  editing = hook;
+  showError('hook-error');
+  $('hook-name').value = hook?.name || '';
+  $('hook-sender').replaceChildren(...senders.map((item) => new Option(`${item.name}${item.online ? '' : ' · offline'}`, item.id)));
+  $('hook-sender').value = hook?.sender || 'second';
+  const target = hook?.target || 'me';
+  $('hook-target-kind').value = target === 'me' ? 'me' : target.endsWith('@g.us') ? 'group' : 'phone';
+  $('hook-phone').value = $('hook-target-kind').value === 'phone' ? hook.targetName || '' : '';
+  $('hook-form').hidden = false;
+  $('hook-add').hidden = true;
+  loadHookGroups();
+  $('hook-name').focus();
+}
+
+function closeHookForm() {
+  editing = null;
+  $('hook-form').hidden = true;
+  $('hook-add').hidden = false;
+}
+
+$('hook-add').addEventListener('click', () => openHookForm());
+$('hook-cancel').addEventListener('click', closeHookForm);
+$('hook-sender').addEventListener('change', loadHookGroups);
+$('hook-target-kind').addEventListener('change', loadHookGroups);
+$('hook-form').addEventListener('submit', async (event) => {
+  event.preventDefault();
+  const kind = $('hook-target-kind').value;
+  // An untouched number keeps the stored chat as it is.
+  const phone = $('hook-phone').value.trim();
+  const target = kind === 'me' ? 'me' : kind === 'group' ? $('hook-group').value : phone && phone === editing?.targetName ? editing.target : phone;
+  if (!target) { showError('hook-error', kind === 'group' ? 'Pilih grup tujuan.' : 'Isi nomor tujuan.'); return; }
+  $('hook-save').disabled = true;
+  showError('hook-error');
+  try {
+    const body = { name: $('hook-name').value.trim(), sender: $('hook-sender').value, target };
+    renderWebhooks(editing ? await api(`/api/webhooks/${editing.id}`, 'PUT', body) : await api('/api/webhooks', 'POST', body));
+    toast(editing ? 'Webhook disimpan.' : 'Webhook dibuat.');
+    closeHookForm();
+  } catch (error) {
+    if (error.message !== 'unauth') showError('hook-error', error.message);
+  } finally {
+    $('hook-save').disabled = false;
+  }
+});
+
+async function loadForms() {
+  try {
+    const [backup, hooks] = await Promise.all([api('/api/backup'), api('/api/webhooks')]);
+    renderBackup(backup);
+    renderWebhooks(hooks);
+  } catch (error) {
+    if (error.message !== 'unauth') toast(`Pengaturan tidak bisa dimuat: ${error.message}`);
+  }
+}
 $('restart-bot').addEventListener('click', async (event) => {
   const button = event.currentTarget;
   if (!window.confirm('Restart bot sekarang?')) return;
@@ -268,9 +471,11 @@ $('login-form').addEventListener('submit', async (event) => {
       return;
     }
     await load();
+    loadForms();
   } catch {
     $('login-error').textContent = 'Tidak bisa terhubung ke server.';
   }
 });
 
 load();
+loadForms();

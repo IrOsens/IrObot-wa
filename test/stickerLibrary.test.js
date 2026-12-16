@@ -72,6 +72,25 @@ test('favorites are shared, never trimmed, and keep their file after the account
   await assert.rejects(library.setFavorite('0'.repeat(32), true), /tidak ditemukan/);
 });
 
+test('remove takes a sticker off one account only and deletes its file once nothing uses it', async () => {
+  const { library } = await makeLibrary(5);
+  const id = stickerId(sticker(1));
+  for (const account of ['me', 7]) await library.add(account, sticker(1));
+  await library.add('me', sticker(2));
+  assert.equal(await library.remove('me', id), true);
+  assert.equal(await library.remove('me', id), false, 'already gone');
+  let list = await library.list();
+  assert.deepEqual(ids(list.accounts.me), [stickerId(sticker(2))]);
+  assert.deepEqual(ids(list.accounts['7']), [id]);
+  await library.setFavorite(id, true);
+  await library.remove(7, id);
+  list = await library.list();
+  assert.deepEqual(ids(list.favorites), [id]);
+  assert.ok(await library.read(id), 'the favorite keeps the file');
+  await library.setFavorite(id, false);
+  await assert.rejects(fs.access(library.file(id)), { code: 'ENOENT' });
+});
+
 test('sticker files and the index are encrypted on disk; sound stickers keep their audio', async () => {
   const { dir, library } = await makeLibrary(5);
   await library.add('me', sticker(1), { audio: Buffer.from('ogg-audio'), audioSeconds: 3 });

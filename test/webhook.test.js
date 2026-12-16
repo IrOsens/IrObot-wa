@@ -11,7 +11,9 @@ import {
   parseWebhookPayload
 } from '../src/webhook.js';
 
-const LOOPBACK_ONLY = async () => [];
+// The real server only gets VPN addresses; tests hand it loopback as if it were one.
+const TEST_HOST = async () => [{ ip: '127.0.0.1', kind: 'tailscale', name: 'minipc.test' }];
+const HOOK = { id: 'a1', name: 'CI', token: 'good', enabled: true, sender: 'second', target: '1@g.us', targetName: 'grup tes' };
 
 async function tempFile() {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'webhook-'));
@@ -19,15 +21,14 @@ async function tempFile() {
 }
 
 // Start a server bound to loopback on an OS-assigned port, and return its base URL.
-async function startServer({ token = 'secret-token', deliver } = {}) {
+async function startServer({ hooks = [HOOK], deliver } = {}) {
   const calls = [];
   const server = new WebhookServer({
     port: 0,
-    resolveHost: LOOPBACK_ONLY,
-    deliver: deliver || (async (payload) => { calls.push(payload); }),
-    targetName: () => 'grup tes'
+    resolveHost: TEST_HOST,
+    findHook: (token) => hooks.find((hook) => tokensMatch(token, hook.token)) || null,
+    deliver: deliver || (async (hook, payload) => { calls.push([hook.id, payload]); })
   });
-  server.setToken(token);
   await server.start();
   const port = server.servers.get('127.0.0.1').address().port;
   return { server, calls, base: `http://127.0.0.1:${port}` };
@@ -67,47 +68,59 @@ test('generateWebhookToken returns a long URL-safe random string each time', () 
   assert.match(a, /^[A-Za-z0-9_-]{24,}$/);
 });
 
-test('WebhookConfigStore enables, resets, disables and persists across loads', async () => {
+test('parseWebhookPayload reads Discord embeds', () => {
+  const body = { username: 'Grafana', embeds: [{ title: 'Alert', description: 'disk penuh', fields: [{ name: 'host', value: 'minipc' }] }] };
+  assert.equal(parseWebhookPayload('application/json', Buffer.from(JSON.stringify(body))).content, '*Alert*\ndisk penuh\nhost: minipc');
+});
+
+test('WebhookConfigStore keeps several webhooks: add, edit, new link, switch off, delete', async () => {
   const file = await tempFile();
   const store = new WebhookConfigStore(file);
   await store.load();
-  assert.equal(store.enabled, false);
+  assert.equal(store.anyEnabled, false);
 
-  await store.enable({ targetJid: '123@g.us', targetName: 'grup tes' });
-  assert.equal(store.enabled, true);
-  const first = store.snapshot().token;
-  assert.ok(first);
+  const first = await store.create({ name: 'CI' });
+  const second = await store.create({ name: 'Grafana', sender: '628111', target: '1@g.us', targetName: 'ops' });
+  assert.deepEqual([first.sender, first.target, first.enabled], ['second', 'me', true], 'default: the second worker to the main account');
+  assert.equal(store.findByToken(second.token).id, second.id);
 
-  // enable() keeps the existing token but can move the target.
-  await store.enable({ targetJid: '999@g.us', targetName: 'pindah' });
-  assert.equal(store.snapshot().token, first);
-  assert.equal(store.snapshot().targetJid, '999@g.us');
+  const renewed = await store.regenerate(first.id);
+  assert.equal(store.findByToken(first.token), null, 'the old link is dead');
+  assert.equal(store.findByToken(renewed.token).id, first.id);
 
-  await store.reset();
-  assert.notEqual(store.snapshot().token, first);
+  await store.update(second.id, { enabled: false, name: 'Monitor' });
+  assert.equal(store.findByToken(second.token), null, 'switched off');
 
   const reloaded = new WebhookConfigStore(file);
   await reloaded.load();
-  assert.equal(reloaded.enabled, true);
-  assert.equal(reloaded.snapshot().token, store.snapshot().token);
-  assert.equal(reloaded.snapshot().targetName, 'pindah');
-
-  await store.disable();
-  assert.equal(store.enabled, false);
-  assert.equal(store.snapshot().token, null);
+  assert.deepEqual(reloaded.list(), store.list());
+  await reloaded.remove(first.id);
+  assert.deepEqual(reloaded.list().map((hook) => hook.name), ['Monitor']);
+  assert.equal(reloaded.anyEnabled, false);
+  assert.throws(() => reloaded.get(first.id), /tidak ditemukan/);
 });
 
-test('WebhookConfigStore migrates the older groupJid/groupName fields', async () => {
+test('WebhookConfigStore: ,webhook on keeps one webhook of its own and moves it between chats', async () => {
+  const store = new WebhookConfigStore(await tempFile());
+  await store.load();
+  const bound = await store.bindCommandHook({ target: '1@g.us', targetName: 'a' });
+  const moved = await store.bindCommandHook({ target: '2@g.us', targetName: 'b' });
+  assert.equal(moved.token, bound.token);
+  assert.equal(store.list().length, 1);
+  assert.deepEqual([store.commandHook.target, store.commandHook.sender], ['2@g.us', 'me']);
+});
+
+test('WebhookConfigStore migrates the older single-webhook file', async () => {
   const file = await tempFile();
   await fs.writeFile(file, JSON.stringify({ enabled: true, token: 't', groupJid: 'g@g.us', groupName: 'lama' }));
   const store = new WebhookConfigStore(file);
   await store.load();
-  assert.equal(store.snapshot().targetJid, 'g@g.us');
-  assert.equal(store.snapshot().targetName, 'lama');
+  const hook = store.findByToken('t');
+  assert.deepEqual([hook.target, hook.targetName, hook.sender, hook.command], ['g@g.us', 'lama', 'me', true]);
 });
 
 test('WebhookServer delivers a POST with the right token and rejects a wrong one', async () => {
-  const { server, calls, base } = await startServer({ token: 'good' });
+  const { server, calls, base } = await startServer();
   try {
     const ok = await fetch(`${base}/hook/good`, {
       method: 'POST',
@@ -115,7 +128,7 @@ test('WebhookServer delivers a POST with the right token and rejects a wrong one
       body: JSON.stringify({ content: 'halo', username: 'svc' })
     });
     assert.equal(ok.status, 200);
-    assert.deepEqual(calls, [{ content: 'halo', username: 'svc' }]);
+    assert.deepEqual(calls, [['a1', { content: 'halo', username: 'svc' }]]);
 
     const bad = await fetch(`${base}/hook/wrong`, { method: 'POST', body: 'x' });
     assert.equal(bad.status, 401);
@@ -124,7 +137,7 @@ test('WebhookServer delivers a POST with the right token and rejects a wrong one
     // GET returns the webhook identity without sending anything.
     const info = await fetch(`${base}/hook/good`);
     assert.equal(info.status, 200);
-    assert.deepEqual(await info.json(), { ok: true, name: 'webhook', target: 'grup tes' });
+    assert.deepEqual(await info.json(), { ok: true, name: 'CI', target: 'grup tes' });
     assert.equal(calls.length, 1);
   } finally {
     await server.stop();
@@ -133,7 +146,6 @@ test('WebhookServer delivers a POST with the right token and rejects a wrong one
 
 test('WebhookServer surfaces a delivery failure as the thrown status', async () => {
   const { server, base } = await startServer({
-    token: 'good',
     deliver: async () => { throw Object.assign(new Error('WhatsApp disconnected'), { status: 503 }); }
   });
   try {
@@ -145,8 +157,8 @@ test('WebhookServer surfaces a delivery failure as the thrown status', async () 
   }
 });
 
-test('WebhookServer rate-limits a flood of posts', async () => {
-  const { server, base } = await startServer({ token: 'good' });
+test('WebhookServer rate-limits a flood of posts per webhook', async () => {
+  const { server, base } = await startServer({ hooks: [HOOK, { ...HOOK, id: 'b2', token: 'other' }] });
   try {
     let limited = false;
     for (let i = 0; i < 25; i += 1) {
@@ -154,22 +166,25 @@ test('WebhookServer rate-limits a flood of posts', async () => {
       if (res.status === 429) { limited = true; break; }
     }
     assert.equal(limited, true);
+    assert.equal((await fetch(`${base}/hook/other`, { method: 'POST', body: 'x' })).status, 200, 'another webhook is unaffected');
   } finally {
     await server.stop();
   }
 });
 
-test('WebhookServer returns no URLs until a token is set', async () => {
-  const server = new WebhookServer({ port: 8791, resolveHost: LOOPBACK_ONLY, deliver: async () => {} });
+test('WebhookServer listens on the VPN addresses only and not at all without one', async () => {
+  const server = new WebhookServer({ port: 0, resolveHost: async () => [], findHook: () => HOOK, deliver: async () => {} });
   await server.start();
+  assert.equal(server.running, false);
+  assert.deepEqual(server.urls('tok'), []);
+  await server.stop();
+
+  const { server: live } = await startServer();
   try {
-    assert.deepEqual(server.urls(), []);
-    server.setToken('tok');
-    const urls = server.urls();
-    assert.equal(urls.length, 1);
-    assert.equal(urls[0].kind, 'local');
-    assert.match(urls[0].url, /^http:\/\/127\.0\.0\.1:8791\/hook\/tok$/);
+    live.port = 8791;
+    assert.deepEqual([...live.servers.keys()], ['127.0.0.1'], 'nothing besides the address it was given');
+    assert.deepEqual(live.urls('tok'), [{ kind: 'tailscale', url: 'http://minipc.test:8791/hook/tok' }]);
   } finally {
-    await server.stop();
+    await live.stop();
   }
 });

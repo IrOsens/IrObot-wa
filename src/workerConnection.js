@@ -1,3 +1,4 @@
+import { makeSignalRepository } from './deviceSentSecret.js';
 import pino from 'pino';
 import makeWASocket, { DisconnectReason, fetchLatestBaileysVersion, fetchLatestWaWebVersion, useMultiFileAuthState } from 'baileys';
 
@@ -82,6 +83,7 @@ export class WorkerConnection {
     const { state: authState, saveCreds } = await useMultiFileAuthState(this.authDir);
     const sock = makeWASocket({
       auth: authState,
+      makeSignalRepository,
       version: await baileysVersion(),
       markOnlineOnConnect: false,
       syncFullHistory: false,

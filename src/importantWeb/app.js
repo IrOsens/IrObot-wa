@@ -672,16 +672,16 @@ function renderMessages(scroll) {
   const chat = state.chats.find((item) => item.jid === state.chatJid);
   let lastDay = '';
   let lastSender = '';
-  for (const message of state.messages) {
-    const day = dayKey(message.ts);
+  for (const { message, edit, ts } of withEdits(state.messages)) {
+    const day = dayKey(ts);
     if (day !== lastDay) {
-      pane.append(el('div', 'day', dayLabel(message.ts)));
+      pane.append(el('div', 'day', dayLabel(ts)));
       lastDay = day;
       lastSender = '';
     }
     const first = message.sender !== lastSender;
     lastSender = message.sender;
-    pane.append(renderMessage(message, { first, group: chat?.isGroup }));
+    pane.append(renderMessage(message, { first, group: chat?.isGroup, edit }));
   }
   if (state.history && state.hasNewer) {
     const newer = el('button', 'loader btn-plain', state.loadingNewer === state.chatLoad ? 'Memuat pesan lebih baru…' : 'Muat pesan lebih baru');
@@ -847,15 +847,97 @@ function kindLabel(kind) {
   return { image: 'Foto', video: 'Video', gif: 'GIF', audio: 'Audio', voice: 'Pesan suara', sticker: 'Stiker', document: 'Dokumen' }[kind] || 'Media';
 }
 
-function renderMessage(message, { first, group }) {
+// The original keeps its first text; every edit follows as its own bubble at the time it was made,
+// so an edited message shows up below like a new one.
+function withEdits(messages) {
+  const rows = [];
+  for (const message of messages) {
+    const history = message.history || [];
+    rows.push({ ts: message.ts, message: history.length ? { ...message, text: history[0].text } : message });
+    history.forEach((before, index) => {
+      const next = history[index + 1];
+      const ts = next ? next.ts : message.edited;
+      rows.push({ ts, message, edit: { ts, before: before.text, text: next ? next.text : message.text } });
+    });
+  }
+  return rows.sort((a, b) => a.ts - b.ts);
+}
+
+function renderEdit(message, { before, text, ts }, { first, group }) {
+  const row = el('div', `msg ${message.fromMe ? 'out' : 'in'} edit-copy${first ? ' first' : ''}${message.deletedForMe ? ' dfm' : ''}${message.deleted ? ' changed deleted' : ''}`);
+  const bubble = el('div', 'bubble');
+  const badges = el('div', 'badges');
+  badges.append(badge('edited', '✏️ hasil edit', 'Isi baru dari pesan yang diedit'));
+  bubble.append(badges);
+  if (group && !message.fromMe && first) {
+    const sender = el('div', 'sender', nameFor(message.sender, message.pushName));
+    sender.style.color = colorFor(message.sender);
+    bubble.append(sender);
+  }
+  const quote = el('button', 'quoted');
+  quote.append(el('strong', '', 'Sebelum diedit'), el('span', '', before || kindLabel(message.kind)));
+  quote.addEventListener('click', () => jumpTo(message.id));
+  const body = el('div', 'text');
+  body.innerHTML = formatText(text || '');
+  body.append(el('span', 'meta', fmtTime.format(new Date(ts))));
+  bubble.append(quote, body);
+  addMessageActions(row, bubble, message);
+  row.append(bubble);
+  return row;
+}
+
+// WhatsApp's limit for deleting for everyone (the server checks it too).
+const REVOKE_MAX_AGE_MS = 60 * 60 * 60 * 1000;
+
+// Beside the bubble: reply, and on the account's own recent messages "delete for everyone".
+function addMessageActions(row, bubble, message) {
+  const reply = el('button', 'reply-btn');
+  reply.append(icon('<path d="m9 17-5-5 5-5"/><path d="M20 18v-2a4 4 0 0 0-4-4H4"/>'));
+  reply.type = 'button';
+  reply.title = 'Balas';
+  reply.setAttribute('aria-label', 'Balas pesan ini');
+  reply.addEventListener('click', () => setReply(message));
+  row.replyTo = () => setReply(message);
+  bubble.append(reply);
+  if (!message.fromMe || message.deleted || Date.now() - message.ts > REVOKE_MAX_AGE_MS) return;
+  const revoke = el('button', 'reply-btn revoke-btn');
+  revoke.append(icon(TRASH_ICON));
+  revoke.type = 'button';
+  revoke.title = 'Hapus untuk semua orang';
+  revoke.setAttribute('aria-label', 'Hapus pesan ini untuk semua orang');
+  revoke.addEventListener('click', () => deleteForEveryone(message, revoke));
+  bubble.append(revoke);
+}
+
+async function deleteForEveryone(message, button) {
+  const preview = (message.text || kindLabel(message.kind)).slice(0, 80);
+  if (!window.confirm(`Hapus pesan ini untuk semua orang?\n\n"${preview}"\n\nDi arsip web tetap terlihat dengan label deleted.`)) return;
+  const request = state.chatLoad;
+  button.disabled = true;
+  try {
+    const { deleted } = await api(`${chatPath()}/delete-message`, { method: 'POST', body: JSON.stringify({ id: message.id }) });
+    if (request !== state.chatLoad) return;
+    const stored = state.messages.find((item) => item.id === message.id);
+    if (stored) stored.deleted = deleted;
+    renderMessages('keep');
+    composeStatus('Pesan dihapus untuk semua orang.');
+  } catch (error) {
+    button.disabled = false;
+    composeStatus(`❌ ${error.message}`, { error: true });
+  }
+}
+
+function renderMessage(message, { first, group, edit }) {
+  if (edit) return renderEdit(message, edit, { first, group });
   const flags = [
     message.deleted ? 'deleted' : '',
     message.edited ? 'edited' : '',
     message.viewOnce ? 'viewonce' : ''
   ].filter(Boolean);
-  const row = el('div', `msg ${message.fromMe ? 'out' : 'in'}${first ? ' first' : ''}${flags.length ? ` changed ${flags.join(' ')}` : ''}`);
+  const row = el('div', `msg ${message.fromMe ? 'out' : 'in'}${first ? ' first' : ''}${message.deletedForMe ? ' dfm' : ''}${flags.length ? ` changed ${flags.join(' ')}` : ''}`);
   row.dataset.id = message.id;
   const bubble = el('div', 'bubble');
+  if (message.deletedForMe) bubble.title = 'Sudah dihapus dari HP akun ini; lawan chat masih menerimanya';
   if (flags.length) {
     const badges = el('div', 'badges');
     if (message.deleted) badges.append(badge('deleted', '🚫 deleted', `Dihapus ${message.fromMe ? 'oleh kamu' : 'oleh pengirim'} · ${fmtTime.format(new Date(message.deleted))}`));
@@ -904,30 +986,14 @@ function renderMessage(message, { first, group }) {
     }
     bubble.append(text);
   }
-  if (message.history?.length) {
-    const old = el('div', 'history');
-    for (const item of message.history) {
-      const row = el('div', 'history-item');
-      row.append(el('small', '', `Sebelum diedit · ${fmtTime.format(new Date(item.ts))}`));
-      const text = el('div', 'text');
-      text.innerHTML = formatText(item.text || '');
-      row.append(text);
-      old.append(row);
-    }
-    bubble.append(old);
+  if (message.edited && !message.history?.length) {
+    bubble.append(el('div', 'tag', 'Pesan ini diedit, tapi isi barunya tidak bisa dibaca.'));
   }
   const meta = el('span', 'meta');
   meta.append(document.createTextNode(fmtTime.format(new Date(message.ts))));
   if (showText) bubble.querySelector('.text').append(meta);
   else bubble.append(meta);
-  const replyButton = el('button', 'reply-btn');
-  replyButton.append(icon('<path d="m9 17-5-5 5-5"/><path d="M20 18v-2a4 4 0 0 0-4-4H4"/>'));
-  replyButton.type = 'button';
-  replyButton.title = 'Balas';
-  replyButton.setAttribute('aria-label', 'Balas pesan ini');
-  replyButton.addEventListener('click', () => setReply(message));
-  row.replyTo = () => setReply(message);
-  bubble.append(replyButton);
+  addMessageActions(row, bubble, message);
   row.append(bubble);
   const reactions = Object.entries(message.reactions || {});
   if (reactions.length) {
@@ -1407,7 +1473,7 @@ function renderServices({ services = [], workers = [] }) {
     remove.type = 'button';
     remove.title = `Hapus worker #${worker.id}`;
     remove.setAttribute('aria-label', `Hapus worker ${worker.name || prettyNumber(worker.phone)}`);
-    remove.append(icon('<path d="M3 6h18"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6M14 11v6"/>'));
+    remove.append(icon(TRASH_ICON));
     remove.addEventListener('click', (event) => { event.preventDefault(); openDeleteWorker(worker); });
     row.append(name, defaults, select, remove);
     list.append(row);
@@ -1811,6 +1877,8 @@ $('compose-log-close').addEventListener('click', () => { $('compose-log').hidden
 // them can be sent from the open tab's account; sending one moves it back to the top of its list.
 const STAR = '<path d="M11.5 2.8a.6.6 0 0 1 1 0l2.6 5.3 5.8.8a.6.6 0 0 1 .3 1l-4.2 4.1 1 5.8a.6.6 0 0 1-.8.6L12 17.7l-5.2 2.7a.6.6 0 0 1-.8-.6l1-5.8-4.2-4.1a.6.6 0 0 1 .3-1l5.8-.8Z"/>';
 
+const TRASH_ICON = '<path d="M3 6h18"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6M14 11v6"/>';
+
 async function loadStickers() {
   state.stickers = await api('/api/stickers');
   state.stickersStale = false;
@@ -1856,7 +1924,7 @@ function renderStickers() {
   const account = data.accounts.find((item) => String(item.id) === state.stickerTab);
   $('sticker-hint').textContent = state.stickerTab === 'favorites'
     ? 'Favorit tidak ikut terhapus. Tekan bintang pada stiker untuk menambah atau melepasnya.'
-    : `Stiker yang diterima ${account?.name || 'akun ini'}: ${items.length} dari ${account?.limit || 50}. Yang terlama terhapus saat ada stiker baru, kecuali yang difavoritkan.`;
+    : `Stiker yang diterima ${account?.name || 'akun ini'}: ${items.length} dari ${account?.limit || 50}. Yang terlama terhapus saat ada stiker baru, kecuali yang difavoritkan. Tekan ikon sampah dua kali untuk menghapus dari daftar.`;
   const grid = $('sticker-grid');
   if (!items.length) {
     grid.replaceChildren(el('p', 'sticker-empty', state.stickerTab === 'favorites'
@@ -1885,9 +1953,41 @@ function renderStickers() {
     star.append(icon(STAR));
     star.addEventListener('click', () => toggleFavorite(item));
     cell.append(send, star);
+    if (account) cell.append(stickerDeleteButton(item, account));
     if (item.sound) cell.append(soundPreviewButton(item));
     return cell;
   }));
+}
+
+// Trash on an account's tab: the first press arms it, a second within 3 s removes the sticker from
+// that account's list (it sits next to "send", so one stray tap must not delete).
+function stickerDeleteButton(item, account) {
+  const button = el('button', 'sticker-delete');
+  button.type = 'button';
+  button.append(icon(TRASH_ICON));
+  let timer = null;
+  const arm = (on) => {
+    clearTimeout(timer);
+    timer = on ? setTimeout(() => arm(false), 3000) : null;
+    button.classList.toggle('armed', on);
+    button.title = on ? 'Tekan lagi untuk menghapus' : `Hapus dari daftar ${account.name}`;
+    button.setAttribute('aria-label', button.title);
+  };
+  arm(false);
+  button.addEventListener('click', async () => {
+    if (!timer) { arm(true); return; }
+    arm(false);
+    button.disabled = true;
+    try {
+      await api(`/api/stickers/${item.id}?account=${encodeURIComponent(account.id)}`, { method: 'DELETE' });
+      composeStatus(`Stiker dihapus dari daftar ${account.name}.${item.favorite ? ' Tetap ada di Favorit.' : ''}`);
+      await loadStickers();
+    } catch (error) {
+      button.disabled = false;
+      composeStatus(`❌ ${error.message}`, { error: true });
+    }
+  });
+  return button;
 }
 
 // ♪ on a sound sticker: plays its audio here without sending it. One preview at a time; pressing

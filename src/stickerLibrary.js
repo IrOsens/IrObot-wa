@@ -152,6 +152,20 @@ export class StickerLibrary extends EventEmitter {
     });
   }
 
+  // Takes one sticker off an account's list. Other accounts and favorites keep theirs.
+  remove(account, id) {
+    return this.serial(async (data) => {
+      const key = accountKey(account);
+      const list = data.accounts[key] || [];
+      if (!list.some((item) => item.id === id)) return false;
+      data.accounts[key] = list.filter((item) => item.id !== id);
+      await this.save(data);
+      await this.removeFilesIfUnused(data, [id]);
+      this.emit('change', { account: key });
+      return true;
+    });
+  }
+
   // Moves an account's list to a new key (worker ids are renumbered 1, 2, 3, ...).
   renameAccount(from, to) {
     return this.serial(async (data) => {

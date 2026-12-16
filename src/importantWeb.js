@@ -174,7 +174,7 @@ async function sendBinary(req, res, buffer, { fileName = '', download = false } 
 // The Web UI for workers with the "important" service. Listens only on the private VPN
 // addresses (Tailscale and NetBird), never on the LAN or public interfaces.
 export class ImportantWeb {
-  constructor({ auth, store, workers, ai = null, chat = null, config = null, control = null, saved = null, compose = null, status = null, stickers = null, gifs = null, port = 8790, host = '', logger = null, resolveHost = vpnHosts, exportSticker = null }) {
+  constructor({ auth, store, workers, ai = null, chat = null, config = null, control = null, saved = null, compose = null, status = null, stickers = null, gifs = null, webhooks = null, backup = null, port = 8790, host = '', logger = null, resolveHost = vpnHosts, exportSticker = null }) {
     this.exportSticker = exportSticker;
     this.auth = auth;
     this.store = store;
@@ -198,6 +198,8 @@ export class ImportantWeb {
     this.onStoreEvent = (payload) => this.broadcast('message', payload);
     this.onStorePurge = (payload) => this.broadcast('purge', payload);
     this.gifs = gifs;
+    this.webhooks = webhooks;
+    this.backup = backup;
     this.stickers = stickers;
     // Debounced: a burst of incoming stickers is one refresh in the open sticker panels.
     stickers?.onChange?.(() => {
@@ -334,6 +336,27 @@ export class ImportantWeb {
       items: library.accounts[String(item.id)] || []
     }));
     return { accounts, favorites: library.favorites };
+  }
+
+  // Webhook management: every change answers with the fresh list.
+  async handleWebhooks(req, res, rest, params) {
+    const [, id, action] = rest.match(/^\/([a-f0-9]{12})(?:\/(regenerate|test))?$/) || [];
+    const route = `${req.method} ${id ? `:id${action ? `/${action}` : ''}` : rest}`;
+    const routes = {
+      'GET ': () => this.webhooks.list(),
+      'POST ': async () => this.webhooks.create(await readJson(req)),
+      'GET /groups': async () => ({ groups: await this.webhooks.groups(params.get('sender') || 'second') }),
+      'PUT :id': async () => this.webhooks.update(id, await readJson(req)),
+      'DELETE :id': () => this.webhooks.remove(id),
+      'POST :id/regenerate': () => this.webhooks.regenerate(id),
+      'POST :id/test': async () => { await this.webhooks.test(id); return { ok: true }; }
+    };
+    if (!Object.hasOwn(routes, route)) { json(res, 404, { error: 'Not found' }); return; }
+    try {
+      json(res, 200, await routes[route]());
+    } catch (error) {
+      json(res, error.status || 400, { error: error.message || 'Gagal.' });
+    }
   }
 
   async handle(req, res) {
@@ -483,6 +506,21 @@ export class ImportantWeb {
       }
       return;
     }
+    if (pathname === '/api/backup') {
+      if (!this.backup) { json(res, 404, { error: 'Backup tidak tersedia.' }); return; }
+      if (!['GET', 'PUT'].includes(req.method)) { json(res, 405, { error: 'Method tidak didukung' }); return; }
+      try {
+        json(res, 200, req.method === 'GET' ? await this.backup.get() : await this.backup.update(await readJson(req)));
+      } catch (error) {
+        json(res, error.status || 400, { error: error.message || 'Gagal menyimpan.' });
+      }
+      return;
+    }
+    if (pathname === '/api/webhooks' || pathname.startsWith('/api/webhooks/')) {
+      if (!this.webhooks) { json(res, 404, { error: 'Webhook tidak tersedia.' }); return; }
+      await this.handleWebhooks(req, res, pathname.slice('/api/webhooks'.length), url.searchParams);
+      return;
+    }
     if (pathname === '/api/control/restart' && req.method === 'POST') {
       if (!this.control) { json(res, 404, { error: 'Kontrol tidak tersedia.' }); return; }
       json(res, 200, { ok: true });
@@ -533,6 +571,14 @@ export class ImportantWeb {
         const item = await this.stickers.read(id);
         if (!item?.audio) { json(res, 404, { error: 'Stiker ini tidak bersuara.' }); return; }
         send(res, 200, item.audio, { 'Content-Type': 'audio/ogg', 'Cache-Control': 'private, max-age=31536000, immutable' });
+        return;
+      }
+      // ?account=me|<worker id>: take it off that account's list (favorites keep it).
+      if (!action && req.method === 'DELETE') {
+        const account = url.searchParams.get('account') || '';
+        if (!/^(?:me|\d+)$/.test(account)) { json(res, 400, { error: 'Akun stiker tidak valid.' }); return; }
+        if (!await this.stickers.remove(account, id)) { json(res, 404, { error: 'Stiker tidak ditemukan.' }); return; }
+        json(res, 200, { ok: true });
         return;
       }
       if (action === 'favorite' && req.method === 'PUT') {
@@ -752,6 +798,18 @@ export class ImportantWeb {
       } catch (error) {
         this.log('warn', 'Web sticker send failed', { workerId, error: error.message });
         json(res, 400, { error: error.message || 'Gagal mengirim stiker.' });
+      }
+      return;
+    }
+    const revoke = rest.match(/^chats\/([^/]+)\/delete-message$/);
+    if (revoke && req.method === 'POST') {
+      if (!this.compose?.deleteForEveryone) { json(res, 501, { error: 'Hapus pesan tidak tersedia' }); return; }
+      const body = await readJson(req);
+      try {
+        json(res, 200, await this.compose.deleteForEveryone(workerId, decodeURIComponent(revoke[1]), String(body.id || '')));
+      } catch (error) {
+        this.log('warn', 'Web delete for everyone failed', { workerId, error: error.message });
+        json(res, 400, { error: error.message || 'Gagal menghapus pesan.' });
       }
       return;
     }

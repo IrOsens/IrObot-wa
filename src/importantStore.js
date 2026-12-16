@@ -190,7 +190,7 @@ export class ImportantStore extends EventEmitter {
     }
   }
 
-  // event: { t: 'msg'|'edit'|'del'|'react', id, chat, ts, ... }
+  // event: { t: 'msg'|'edit'|'del'|'dfm'|'react' ('dfm' = deleted for me only), id, chat, ts, ... }
   append(workerId, event) {
     return this.serial(workerId, async () => {
       const value = await this.state(workerId);
@@ -213,9 +213,15 @@ export class ImportantStore extends EventEmitter {
         chat.lastTs = event.ts;
         chat.lastPreview = previewOf(event);
         chat.lastFromMe = Boolean(event.fromMe);
+        chat.lastId = event.id;
+        chat.lastKind = event.kind === 'text' ? undefined : event.kind;
       }
       chat.count = (chat.count || 0) + 1;
       if (!chat.isGroup && !event.fromMe && event.pushName && !chat.name) chat.pushName = event.pushName;
+    }
+    // The chat list shows the edited text of the newest message.
+    if (event.t === 'edit' && event.text && event.id === chat.lastId) {
+      chat.lastPreview = previewOf({ kind: chat.lastKind || 'text', text: event.text });
     }
     if (event.chatName) chat.name = event.chatName;
   }
@@ -312,16 +318,19 @@ export class ImportantStore extends EventEmitter {
     for (const day of days) {
       if (day < firstDay) break;
       const events = await this.readDay(workerId, day);
+      // Changes first: one can be stored before its message, which waits for its media download.
       for (let index = events.length - 1; index >= 0; index -= 1) {
         const event = events[index];
-        if (chatJid && event.chat !== chatJid) continue;
+        if (event.t === 'msg' || (chatJid && event.chat !== chatJid)) continue;
         const key = JSON.stringify([event.chat, event.id]);
-        if (event.t !== 'msg') {
-          const list = mods.get(key) || [];
-          list.push(event);
-          mods.set(key, list);
-          continue;
-        }
+        const list = mods.get(key) || [];
+        list.push(event);
+        mods.set(key, list);
+      }
+      for (let index = events.length - 1; index >= 0; index -= 1) {
+        const event = events[index];
+        if (event.t !== 'msg' || (chatJid && event.chat !== chatJid)) continue;
+        const key = JSON.stringify([event.chat, event.id]);
         if (event.ts > before || event.ts < since) continue;
         if (event.ts === before && (!beforeId || event.id > beforeId
           || (event.id === beforeId && (!beforeChat || event.chat >= beforeChat)))) continue;
@@ -524,6 +533,7 @@ function applyMods(event, mods = []) {
       result.edited = mod.ts;
     }
     if (mod.t === 'del') result.deleted = mod.ts;
+    if (mod.t === 'dfm') result.deletedForMe = mod.ts;
     if (mod.t === 'react') {
       if (mod.emoji) result.reactions[mod.sender || 'unknown'] = mod.emoji;
       else delete result.reactions[mod.sender || 'unknown'];
