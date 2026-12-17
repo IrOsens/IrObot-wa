@@ -113,7 +113,6 @@ function findIssues(data) {
   const auth = data.backups.auth;
   if (!auth?.last) issues.push(['warn', 'Belum ada backup sesi WhatsApp. Tekan Backup sesi sekarang.']);
   else if (data.now - auth.last.at > 36 * HOUR) issues.push(['warn', `Backup sesi terakhir ${fmtWhen(auth.last.at)}, lebih dari sehari lalu.`]);
-  if (data.ai.ollamaHost && !data.ai.ollamaUp) issues.push(['warn', 'Ollama di PC utama tidak terjangkau, jadi ,ai tidak bisa menjawab.']);
   const errors = data.errors.recent.filter((item) => item.level === 'error' && data.now - Date.parse(item.time) < HOUR).length;
   if (errors) issues.push(['warn', `${errors} error di log dalam satu jam terakhir. Lihat daftar di bawah.`]);
   const rank = { bad: 0, warn: 1 };
@@ -172,13 +171,6 @@ function render(data) {
     ['Backup sesi', auth?.last ? `${fmtWhen(auth.last.at)}, ${bytes(auth.last.size)}` : 'belum ada', auth?.last ? '' : 'warn'],
     ['Salinan sesi', auth ? `${auth.count} arsip` : '-'],
     ['Folder', auth?.dir || 'belum diset']
-  ]);
-
-  kv('ai', [
-    ['Balas otomatis', data.ai.afk === null ? 'tidak tersedia' : data.ai.afk ? 'Aktif' : 'Mati', data.ai.afk ? 'ok' : ''],
-    ['Ollama', data.ai.ollamaUp ? 'Terhubung' : 'Tidak terjangkau', data.ai.ollamaUp ? 'ok' : 'warn'],
-    ['Model', data.ai.ollamaModel || '-'],
-    ['Host', data.ai.ollamaHost || '-']
   ]);
 
   $('tools').replaceChildren(...Object.entries(data.tools).map(([name, ok]) => {
@@ -277,6 +269,50 @@ $('backup-form').addEventListener('submit', async (event) => {
     $('backup-save').disabled = false;
   }
 });
+
+// ---------- bot config ----------
+function renderConfig({ items }) {
+  const box = $('config-list');
+  box.textContent = '';
+  items.forEach((item) => {
+    const row = el(item.type === 'boolean' && item.editable ? 'label' : 'div', 'set-row');
+    const text = el('span', 'row-text');
+    text.append(el('strong', '', item.label || item.key));
+    row.append(text);
+    if (!item.editable) {
+      text.append(el('small', '', 'Diubah lewat ,setup di WhatsApp.'));
+      row.append(el('span', 'row-value', item.value));
+      box.append(row);
+      return;
+    }
+    const persist = async (value) => {
+      try { await api('/api/config', 'PUT', { key: item.key, value }); toast(`${item.label || item.key} disimpan.`); }
+      catch (error) { if (error.message !== 'unauth') toast(error.message); }
+    };
+    // A switch saves on change like the other switches on this page; values need an explicit save.
+    if (item.type === 'boolean') {
+      const input = el('input', 'toggle');
+      input.type = 'checkbox';
+      input.checked = item.value === 'true';
+      input.addEventListener('change', () => persist(input.checked ? 'true' : 'false'));
+      row.append(input);
+      box.append(row);
+      return;
+    }
+    const wrap = el('span', 'row-control');
+    const input = el('input', item.type === 'time' ? 'field' : 'field num');
+    input.type = item.type === 'time' ? 'time' : 'number';
+    if (input.type === 'number') { input.step = 'any'; input.min = '0'; }
+    input.value = item.value;
+    input.setAttribute('aria-label', item.label || item.key);
+    const save = el('button', 'btn ghost sm', 'Simpan');
+    save.type = 'button';
+    save.addEventListener('click', () => persist(input.value));
+    wrap.append(input, save);
+    row.append(wrap);
+    box.append(row);
+  });
+}
 
 // ---------- webhooks ----------
 const VPN_NAMES = { tailscale: 'Tailscale', netbird: 'NetBird' };
@@ -438,9 +474,10 @@ $('hook-form').addEventListener('submit', async (event) => {
 
 async function loadForms() {
   try {
-    const [backup, hooks] = await Promise.all([api('/api/backup'), api('/api/webhooks')]);
+    const [backup, hooks, config] = await Promise.all([api('/api/backup'), api('/api/webhooks'), api('/api/config')]);
     renderBackup(backup);
     renderWebhooks(hooks);
+    renderConfig(config);
   } catch (error) {
     if (error.message !== 'unauth') toast(`Pengaturan tidak bisa dimuat: ${error.message}`);
   }

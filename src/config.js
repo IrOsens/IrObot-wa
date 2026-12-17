@@ -1,8 +1,21 @@
 import fs from 'node:fs/promises';
 import syncFs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
-export const ROOT_DIR = process.cwd();
+// Test files run straight from the project folder (node --test test/x.test.js) would read and write
+// the running bot's data/, so they get a throwaway folder. npm test already runs in one.
+function runtimeRoot() {
+  const cwd = process.cwd();
+  const testing = process.env.NODE_TEST_CONTEXT || process.argv[1]?.endsWith('.test.js');
+  if (!testing || cwd !== path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')) return cwd;
+  const dir = syncFs.mkdtempSync(path.join(os.tmpdir(), 'iro-test-'));
+  process.on('exit', () => syncFs.rmSync(dir, { recursive: true, force: true }));
+  return dir;
+}
+
+export const ROOT_DIR = runtimeRoot();
 export const AUTH_DIR = path.join(ROOT_DIR, 'auth');
 export const DATA_DIR = path.join(ROOT_DIR, 'data');
 export const TASK_MEDIA_DIR = path.join(DATA_DIR, 'task-media');
@@ -152,7 +165,7 @@ export async function ensureRuntimeDirs() {
     ensureJsonFile(CHANGED_MESSAGES_FILE, { allowedChats: [], nextAllowedId: 1, index: [], updatedAt: null }),
     ensureJsonFile(STATUS_SAVE_FILE, { nextId: 1, items: [], updatedAt: null }),
     ensureJsonFile(ANTICALL_FILE, { enabled: false, entries: [], updatedAt: null }),
-    ensureJsonFile(TASKS_FILE, { nextId: 1, tasks: [] }),
+    ensureJsonFile(TASKS_FILE, { numbered: true, tasks: [] }),
     ensureJsonFile(SAVED_MESSAGES_FILE, { nextId: 1, items: [] }),
     ensureJsonFile(NOTES_FILE, { nextId: 1, items: [] }),
     ensureJsonFile(LINKS_FILE, { nextId: 1, items: [] }),

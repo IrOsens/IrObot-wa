@@ -53,3 +53,8 @@ export function displayPhoneFromJid(jid) {
   const normalized = tryNormalizeJid(jid) || String(jid || '');
   return normalized.split('@')[0] || normalized;
 }
+
+// A direct chat (phone number or LID): not a group, broadcast, newsletter, or status.
+export function isDirectChatJid(jid) {
+  return Boolean(jid) && !/@(g\.us|broadcast|newsletter)$/.test(jid);
+}

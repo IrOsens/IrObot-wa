@@ -73,7 +73,7 @@ export class ImportantVault {
   decryptJson(buffer) { return JSON.parse(this.decrypt(buffer).toString('utf8')); }
 }
 
-// Reserved non-numeric worker ids. 'me' is the bot's own main account (AI auto-reply + monitoring).
+// Reserved non-numeric worker ids. 'me' is the bot's own main account (monitoring).
 const RESERVED_WORKER_IDS = new Set(['me']);
 const workerKey = (workerId) => {
   if (RESERVED_WORKER_IDS.has(workerId)) return String(workerId);

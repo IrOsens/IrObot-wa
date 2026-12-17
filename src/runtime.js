@@ -1,29 +1,23 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import path from 'node:path';
 import { jidNormalizedUser } from 'baileys';
-import { AiChat } from './aiChat.js';
 import { ChatDirectory, ViewOnceCache } from './chatDirectory.js';
 import { LINKS_FILE, NOTES_FILE, ROOT_DIR } from './config.js';
 import { PendingConfirmStore } from './confirm.js';
 import { logger } from './logger.js';
-import { OllamaChat } from './ollamaChat.js';
 import { sameJid } from './phone.js';
 import { ReactionActionStore } from './reactionActions.js';
 import { SoundStickerAudioCache } from './soundSticker.js';
 import { LocalArchive } from './storage.js';
 
 // Process-wide runtime shared by every command handler: the owner account's state, the worker
-// scope that swaps in a worker's own state while its message is handled, the Web UI command
-// context, and the AI engines.
+// scope that swaps in a worker's own state while its message is handled, and the Web UI command
+// context.
 
 export const workerScope = new AsyncLocalStorage();
 
 // Set while a command typed in the Web UI composer runs: see src/webCompose.js.
 export const webContext = new AsyncLocalStorage();
-
-export const aiChat = new AiChat();
-
-export const ollamaChat = new OllamaChat();
 
 export function createSoundStickerCache(dataDir) {
   return new SoundStickerAudioCache({
@@ -105,7 +99,7 @@ export function isBotEnabled() {
 }
 
 // Grup sistem/terkonfigurasi (tujuan logs/errors/changedmsg/saved/backup) — jangan masukkan ke
-// tab 'me' dan jangan dibalas AI.
+// tab 'me'.
 export function isSystemGroupJid(jid) {
   if (!jid || !jid.endsWith('@g.us')) return false;
   for (const key of ['dest.errors', 'dest.logs', 'dest.changedmsg', 'dest.saved', 'dest.backup']) {

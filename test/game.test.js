@@ -261,6 +261,38 @@ test('an important worker with default commands off plays alone in a DM and gets
   assert.equal(sent.length, 0, 'the main account stays silent in that DM');
 }));
 
+test('a worker hosting a DM never gives the other player its own name', () => withBot(async () => {
+  const worker = await state.workerStore.create({ phoneJid: operator, name: 'imp' });
+  await state.workerStore.update(worker.id, { service: 'important' });
+  const out = [];
+  const connection = {
+    connected: true,
+    sock: { user: { id: operator, name: 'Opi' }, sendPresenceUpdate: async () => {}, sendMessage: async (jid, content) => { out.push({ jid, ...content }); return { key: { remoteJid: jid, id: `n-${out.length}`, fromMe: true } }; } }
+  };
+  const runtime = { workerId: worker.id, connection, scope: createWorkerScope(worker, connection), limiter: new ReplyLimiter() };
+  workerRuntimes.set(worker.id, runtime);
+  const receive = async (message) => {
+    await workerScope.run(runtime.scope, () => onWorkerMessageUpsert(runtime, { type: 'notify', messages: [message] }));
+    await settle();
+  };
+  // WhatsApp puts the account's own name on the messages it sends itself.
+  const own = (text) => ({ ...dm(ani, text, true), pushName: 'Opi' });
+  const list = () => out.findLast((content) => /Pemain \(/.test(content.text || '')).text;
+  await receive(own('halo'));
+  await receive(own(',game kata -easy'));
+  await workerScope.run(runtime.scope, () => onWorkerReactions(runtime, [{ key: { remoteJid: ani, id: `n-${out.length}`, fromMe: true }, reaction: { text: '👍', key: { remoteJid: ani, id: 'r2', fromMe: false } } }]));
+  await settle();
+  assert.match(list(), /1\. \*Opi\*\n2\. \*\+628110000002\*/, 'known by number until they write');
+  await receive(own(',game ready'));
+  const prefix = out.at(-1).text.match(/Awalan: \*([A-Z]+)_\*/)[1].toLowerCase();
+  await receive(own(words.find((word) => word.startsWith(prefix) && word.length > 3)));
+  assert.match(out.at(-1).text, /👉 \*\+628110000002\*/);
+  await receive(dm(ani, 'zzzz'));
+  await receive(own(',game'));
+  assert.match(out.at(-1).text, /1\. \*Opi\*[\s\S]*2\. \*Ani\*[\s\S]*Giliran \*Ani\*/, 'their first message brings the name');
+  await receive(own(',game stop'));
+}));
+
 // The bot's ❌ on a wrong answer comes back as a reaction event from its own account, on its own
 // message. Outside a game an own ❌ means "delete this message".
 test('a wrong answer from the hosting account is never deleted', () => withBot(async ({ sent, send, last, prefix }) => {

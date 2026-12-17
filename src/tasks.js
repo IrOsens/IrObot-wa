@@ -26,13 +26,38 @@ const TASK_FORMAT = [
   ',task loop <teks> -at <HH:MM>',
   ',task repeat <jumlah> <teks> -at <HH:MM>',
   ',task record <target> -at <HH:MM> [-date DD/MM/YYYY] [-count <jumlah> | -forever]',
+  ',task test [id]',
   ',task pause|stop <id>',
   ',task resume <id>',
   ',task del <id>'
 ].join('\n');
 
 function emptyStore() {
-  return { nextId: 1, tasks: [] };
+  return { numbered: true, tasks: [] };
+}
+
+// The lowest free number, so the list reads 1, 2, 3 however many tasks came before.
+function freeTaskId(tasks) {
+  const used = new Set(tasks.map((task) => task.id));
+  let id = 1;
+  while (used.has(id)) id++;
+  return id;
+}
+
+// Numbers are reused, so a task's files go in a folder no other task ever had.
+const taskFileName = (id) => `task-${id}-${Date.now().toString(36)}`;
+
+// Stores from before numbers were reused kept counting up (#42, #47, ...): number them from 1 once.
+export function renumberTasks() {
+  return withStoreLock(async () => {
+    const store = await readStore();
+    if (store.numbered) return false;
+    store.tasks.forEach((task, index) => { task.id = index + 1; });
+    delete store.nextId;
+    store.numbered = true;
+    await writeStore(store);
+    return true;
+  });
 }
 
 async function readStore() {
@@ -301,12 +326,13 @@ export function createTask(sock, message, args) { return withStoreLock(() => cre
 async function createTaskUnlocked(sock, message, args) {
   const parsed = parseTaskArgs(args);
   const store = await readStore();
-  const id = store.nextId++;
+  const id = freeTaskId(store.tasks);
+  const name = taskFileName(id);
   let media = null;
   const downloaded = await downloadQuotedOrOwnMedia(sock, message, `task-${id}`).catch(() => null);
   if (downloaded) {
     const ext = path.extname(downloaded.path) || '.bin';
-    const dest = path.join(TASK_MEDIA_DIR, `task-${id}${ext}`);
+    const dest = path.join(TASK_MEDIA_DIR, `${name}${ext}`);
     await fs.copyFile(downloaded.path, dest);
     await cleanupFiles([downloaded.path]);
     media = {
@@ -377,6 +403,14 @@ export class TaskRecorder {
     return { type: recorded.type, count: visibleRecordedEntries(session.entries).length };
   }
 
+  async preview(sock, jid) {
+    const session = this.sessions.get(jid);
+    const entries = visibleRecordedEntries(session?.entries);
+    if (!entries.length) throw new UserInputError('Belum ada pesan yang direkam.');
+    await sock.sendMessage(jid, { text: `👁️ Preview rekaman untuk ${session.schedule.targetName} (${entries.length} pesan). Sesi rekam masih berjalan.` });
+    await sendRecordedEntries(sock, jid, entries);
+  }
+
   finish(jid, actorJid = null) { return withStoreLock(() => this.finishUnlocked(jid, actorJid)); }
 
   async finishUnlocked(jid, actorJid = null) {
@@ -384,8 +418,8 @@ export class TaskRecorder {
     if (!session || (actorJid && session.actorJid !== actorJid)) return null;
     if (!visibleRecordedEntries(session.entries).length) throw new UserInputError('Belum ada pesan yang direkam.');
     const store = await readStore();
-    const id = store.nextId++;
-    const dir = path.join(TASK_MEDIA_DIR, `task-${id}`);
+    const id = freeTaskId(store.tasks);
+    const dir = path.join(TASK_MEDIA_DIR, taskFileName(id));
     const entries = await persistRecordedEntries(session.entries, dir);
     const task = {
       id,
@@ -428,10 +462,11 @@ export async function listTasks() {
   return store.tasks;
 }
 
-export function updateTaskState(action, id) { return withStoreLock(() => updateTaskStateUnlocked(action, id)); }
-async function updateTaskStateUnlocked(action, id) {
+// createdAt (optional) names the exact task: its number may belong to a newer one by now.
+export function updateTaskState(action, id, createdAt = null) { return withStoreLock(() => updateTaskStateUnlocked(action, id, createdAt)); }
+async function updateTaskStateUnlocked(action, id, createdAt) {
   const store = await readStore();
-  const task = store.tasks.find((item) => item.id === id);
+  const task = store.tasks.find((item) => item.id === id && (!createdAt || item.createdAt === createdAt));
   if (!task) throw new UserInputError(`Task ID ${id} tidak ditemukan.`);
   if (action === 'del') {
     store.tasks = store.tasks.filter((item) => item.id !== id);
@@ -462,7 +497,7 @@ function taskMessage(task) {
   const next = formatWib(task.nextRunAt);
   const target = task.targetJid ? `\nTarget: ${task.targetName || task.targetJid.split('@')[0]}` : '';
   const interval = task.intervalMs ? `\nInterval: ${task.intervalMs / 1000} detik` : '';
-  const failure = task.failure ? '\nPengiriman perlu diperiksa; resume melanjutkan item yang belum terkonfirmasi.' : '';
+  const failure = task.failure ? `\nGagal: ${task.failure}\nPengiriman perlu diperiksa; resume melanjutkan item yang belum terkonfirmasi.` : '';
   const count = task.entries ? ` (${visibleRecordedEntries(task.entries).length} pesan)` : '';
   return `#${task.id} [${state}] ${task.text}${count}${target}\n${left}, berikutnya: ${next}${interval}${failure}`;
 }
@@ -470,6 +505,18 @@ function taskMessage(task) {
 export function formatTaskList(tasks) {
   if (!tasks.length) return 'Belum ada task.';
   return tasks.map(taskMessage).join('\n\n');
+}
+
+// Sends the task's content to jid the way its target will get it. The schedule is not touched.
+export async function previewTask(sock, jid, id = null) {
+  const { tasks } = await readStore();
+  if (!tasks.length) throw new UserInputError('Belum ada task.');
+  if (id == null && tasks.length > 1) throw new UserInputError('Ada beberapa task. Pilih satu: ,task test <id>. Lihat nomornya di ,task list.');
+  const task = id == null ? tasks[0] : tasks.find((item) => item.id === id);
+  if (!task) throw new UserInputError(`Task ID ${id} tidak ditemukan.`);
+  const target = task.targetJid ? task.targetName || `+${task.targetJid.split('@')[0]}` : TASK_TARGET_NAMES.join(', ');
+  await sock.sendMessage(jid, { text: `👁️ Preview task #${task.id} untuk ${target}\nJadwal: ${formatWib(task.nextRunAt)}${task.paused ? ' (paused)' : ''}\nDi bawah ini persis yang akan diterima:` });
+  await sendTask(sock, jid, task);
 }
 
 async function sendTask(sock, jid, task) {

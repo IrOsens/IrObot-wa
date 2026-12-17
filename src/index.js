@@ -8,7 +8,6 @@ import { StatusInbox } from './statusInbox.js';
 import { ErrorReporter } from './errorReporter.js';
 import { reviveValue, sendRecordedEntries, visibleRecordedEntries } from './recordedMessages.js';
 import { makeTextSticker, parseTextSticker } from './textSticker.js';
-import { aiChatEnabled } from './aiChat.js';
 import os from 'node:os';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -85,7 +84,7 @@ import {
   audioFromMedia, downloadStickerAudio, isAudioSourceMedia, prepareStickerAudio, stickerAudioOf
 } from './soundSticker.js';
 import { QrSessions, downloadQrIcon, makeQrCode, parseQrArgs } from './qr.js';
-import { TaskRecorder, TaskScheduler, createTask, formatTaskList, formatWib, listTasks, parseTaskRecordingArgs, taskCommandArgs, updateTaskState } from './tasks.js';
+import { TaskRecorder, TaskScheduler, createTask, formatTaskList, formatWib, listTasks, parseTaskRecordingArgs, previewTask, renumberTasks, taskCommandArgs, updateTaskState } from './tasks.js';
 import { PdfSessions, parsePdfOrderText, parsePdfStartArgs } from './pdf.js';
 import { ToVideoSessions, parseToVideoOptions, videoMediaKind } from './toVideo.js';
 import { StimpaSessions } from './stimpa.js';
@@ -122,13 +121,12 @@ import { AUTH_BACKUP_KEEP } from './authBackup.js';
 import { SECOND_STICKER_LIMIT, StickerLibrary } from './stickerLibrary.js';
 import { ChatDirectory, ViewOnceCache, normalizeLookupText, sameActor } from './chatDirectory.js';
 import {
-  aiChat, createSoundStickerCache, isBotEnabled, isSystemGroupJid, ollamaChat, ownUserJid, ownerState, runAsOwner, state,
+  createSoundStickerCache, isBotEnabled, isSystemGroupJid, ownUserJid, ownerState, runAsOwner, state,
   webContext, workerRuntimes, workerScope
 } from './runtime.js';
 import {
   botSender, editText, isIgnoredOwnOutput, rememberOwnOutput, rememberSoundSticker, sendBotMessage, sendStickerResult, sendText
 } from './messaging.js';
-import { handleAi } from './commands/ai.js';
 import { GifSearch } from './gifSearch.js';
 import { downloadAnime, handleJokes, handleWaifu } from './commands/fun.js';
 import { claimGameMessage, claimGameReaction, handleGame, handleKbbi, hasGame, stopHostedGames } from './commands/game.js';
@@ -144,7 +142,6 @@ import { BotStateStore } from './botState.js';
 import { ReactionActionStore, reactionIntent } from './reactionActions.js';
 import { currentProgress, runWithProgress } from './commandProgress.js';
 import { RuntimeConfigStore, configKeyList, formatConfigValue } from './runtimeConfig.js';
-import { AI_DM_QUOTE_CHANCE, isDirectChatJid, isBotMentioned, groupShouldReply } from './aiReply.js';
 import {
   ChangedMessageStore,
   messageIndexKey,
@@ -155,6 +152,7 @@ import {
 } from './changedMessages.js';
 import { StatusSaveStore } from './statusSave.js';
 import {
+  isDirectChatJid,
   displayPhoneFromJid,
   normalizePhoneNumber,
   normalizePhoneToJid as normalizePhoneToWhatsAppJid,
@@ -198,7 +196,7 @@ import {
 } from './workerServices.js';
 
 // Tipe config yang aman diubah dari web UI (scalar). Tujuan/path diatur lewat ,setup.
-const AI_WEB_EDITABLE_CONFIG = new Set(['boolean', 'time', 'positiveInteger', 'positiveNumber']);
+const WEB_EDITABLE_CONFIG = new Set(['boolean', 'time', 'positiveInteger', 'positiveNumber']);
 
 function shouldReconnect(lastDisconnect) {
   const statusCode = lastDisconnect?.error?.output?.statusCode;
@@ -289,12 +287,6 @@ const HELP_SECTIONS = [
     ]
   },
   {
-    title: 'AI',
-    items: [
-      { name: 'ai', text: ',ai      Tanya AI (bisa baca gambar/stiker) + atur AFK. Alias ,chat' }
-    ]
-  },
-  {
     title: 'Game',
     items: [
       { name: 'game', text: ',game     Main sambung kata, sendiri atau ramai (,game kata)' },
@@ -380,12 +372,6 @@ const HELP_ALIASES = {
 };
 
 const HELP_DETAILS = {
-  ai: [
-    'Format: ,ai <teks> (alias ,chat). Reply gambar/stiker untuk vision. -think/-nothink untuk pertanyaan itu saja.',
-    'AFK (owner/admin, akun utama): ,ai -afk on|off, -dm on|off, -sticker on|off, -groupmode off|mention|active, -group on|off (di grup), -persona "<teks>"|clear.',
-    'Model (owner/admin): -on/-off (izin tanya publik), -model, -ip, -role, -num, -temp, -think/-nothink, -opt "k=v;k=v", -reset. ,ai -status untuk lihat semua.',
-    'Sintaks lama tetap jalan: ,ai on, ,ai off, ,ai group on, ,ai persona <teks>. Jadwal AFK diatur di web UI.'
-  ],
   game: [
     'Format: ,game kata [-easy|-normal|-hard] (di grup atau DM, default normal, 1–6 pemain)',
     'Ikut: react ✅/👍/❤️ di pesan lobi atau ,game join. Keluar: react ❌/👎/❎ atau ,game keluar.',
@@ -462,7 +448,7 @@ const HELP_DETAILS = {
   save: ['Format: ,save <judul> [teks awal]', 'Format: ,save update <id|"judul lama"> ["judul baru"]', 'Saat update, bot menampilkan 2 isi terakhir dari save lama (jika tersedia). Kirim konten tambahan lalu ,end; isi lama tetap ada dan ID tidak berubah.'],
   load: ['Format: ,load', 'Format: ,load <id|judul>', 'Format: ,load del <id|judul>', 'Format: ,load rename <id|"judul lama"> <judul-baru>', 'Legacy: ,load change tetap didukung.'],
   remindme: [',remindme -duration <durasi> membuka listening teks/media/VN/lokasi.', 'Format: ,remindme <teks> -duration <durasi>', 'Unit: s = detik, m = menit, h = jam, d = hari.', 'Contoh: ,remindme cek server -duration 1h30m'],
-  task: [',task record <target> -every <durasi> -count <jumlah>', ',task record <target> -every <durasi> -forever', 'Tambahkan -at <HH:MM> [-date DD/MM/YYYY] untuk waktu mulai WIB.', 'Pengiriman pertama setelah interval dari ,end; count adalah total kiriman.', 'Task gagal/hasil ambigu dipause; periksa sebelum ,task resume <id>. Resume melanjutkan item belum terkonfirmasi, yang mungkin sudah terkirim.', 'Format: ,task list', 'Format: ,task add <teks> -at <HH:MM>', 'Format: ,task add <teks> -at <HH:MM> -date DD/MM/YYYY', 'Format: ,task loop <teks> -at <HH:MM>', 'Format: ,task repeat <jumlah> <teks> -at <HH:MM>', 'Format: ,task record <target> -at <HH:MM> [-date DD/MM/YYYY] [-count <jumlah> | -forever]', 'Setelah record, kirim pesan bebas/media lalu ,end. ,cancel atau reaction ❌/👎/❎ membatalkan rekaman.', 'Format: ,task pause|stop <id>', 'Format: ,task resume <id>', 'Format: ,task del <id>', 'Legacy: ,ltask true|false|del <id> tetap didukung.'],
+  task: [',task record <target> -every <durasi> -count <jumlah>', ',task record <target> -every <durasi> -forever', 'Tambahkan -at <HH:MM> [-date DD/MM/YYYY] untuk waktu mulai WIB.', 'Pengiriman pertama setelah interval dari ,end; count adalah total kiriman.', 'Task gagal/hasil ambigu dipause; periksa sebelum ,task resume <id>. Resume melanjutkan item belum terkonfirmasi, yang mungkin sudah terkirim.', 'Format: ,task list', 'Format: ,task add <teks> -at <HH:MM>', 'Format: ,task add <teks> -at <HH:MM> -date DD/MM/YYYY', 'Format: ,task loop <teks> -at <HH:MM>', 'Format: ,task repeat <jumlah> <teks> -at <HH:MM>', 'Format: ,task record <target> -at <HH:MM> [-date DD/MM/YYYY] [-count <jumlah> | -forever]', 'Setelah record, kirim pesan bebas/media lalu ,end. ,cancel atau reaction ❌/👎/❎ membatalkan rekaman.', 'Format: ,task test [id] · kirim isi task ke chat ini persis seperti yang diterima nanti; jadwal tidak berubah. Saat merekam: lihat isi rekaman.', 'Format: ,task pause|stop <id>', 'Format: ,task resume <id>', 'Format: ,task del <id>', 'Legacy: ,ltask true|false|del <id> tetap didukung.'],
   wol: ['Format: ,wol list', 'Format: ,wol add <mac>', 'Format: ,wol wake <id|mac>', 'Format: ,wol del <id|mac>', 'Legacy: ,won, ,won save <mac>, ,won <id|mac>, dan ,won del <id|mac> tetap didukung.'],
   log: ['Format: ,log [-lines <baris>]', 'Default 30 baris, maksimal 80 baris.'],
   net: ['Format: ,net', 'Cek IP publik, DNS, HTTP latency, IP lokal, dan estimasi download kecil.'],
@@ -528,7 +514,6 @@ const HELP_DETAILS = {
 
 const HELP_ICONS = {
   Game: '🎮',
-  AI: '💬',
   Media: '🎨',
   Catatan: '📝',
   Reminder: '⏰',
@@ -2117,6 +2102,12 @@ async function handleTask(message, command, actorJid = messageActorJid(message))
     await sendTaskList(jid, actorJid);
     return;
   }
+  if (action === 'test') {
+    const id = args[1] == null ? null : Number(String(args[1]).replace(/^#/, ''));
+    if (id !== null && !Number.isInteger(id)) throw new UserInputError('Format: ,task test <id>');
+    await previewTask(botSender(), jid, id);
+    return;
+  }
   if (isTaskStateAction(action)) {
     await handleTaskStateChange(jid, actorJid, action, args[1], ',task pause|resume|del <id>');
     return;
@@ -2160,11 +2151,13 @@ async function handleTaskStateChange(jid, actorJid, actionRaw, idRaw, formatHint
   const id = Number(idRaw);
   if (!action || !Number.isInteger(id)) throw new UserInputError(`Format: ${formatHint}`);
   if (action === 'del') {
+    const task = (await listTasks()).find((item) => item.id === id);
+    if (!task) throw new UserInputError(`Task ID ${id} tidak ditemukan.`);
     await requestConfirmation(jid, actorJid, {
       title: `Hapus task #${id}`,
       description: `Task #${id} akan dihapus permanen.`,
       execute: async () => {
-        const result = await updateTaskState('del', id);
+        const result = await updateTaskState('del', id, task.createdAt);
         invalidateListKind('tasks');
         await sendText(jid, botText(`Task #${id} dihapus.`));
         return result;
@@ -2184,7 +2177,7 @@ async function sendTaskList(jid, actorJid) {
     deleteTitle: (task) => `Hapus task #${task.id}`,
     deleteDescription: 'Task ini akan dihapus permanen.',
     deleteItem: async (task) => {
-      await updateTaskState('del', task.id);
+      await updateTaskState('del', task.id, task.createdAt);
       return `Task #${task.id} dihapus.`;
     }
   });
@@ -3692,150 +3685,6 @@ function isNamedMutation(command) {
   return command.args.length > 1;
 }
 
-// --- AI auto-reply ("balas menggantikan saya saat AFK"). Fase 1: DM teks saja. ---
-const aiPeerComposing = new Map(); // jid -> timestamp lawan terakhir terlihat mengetik
-const aiReplyTimers = new Map();   // jid -> { timer, message }
-const AI_COOLDOWN_MS = 5000;
-const AI_COMPOSING_TTL_MS = 12000;
-
-function aiPeerIsComposing(jid) {
-  const at = aiPeerComposing.get(jid);
-  return Boolean(at) && (Date.now() - at) < AI_COMPOSING_TTL_MS;
-}
-
-function noteAiPresence(id, presences) {
-  if (!isDirectChatJid(id)) return;
-  const composing = Object.values(presences || {})
-    .some((p) => p?.lastKnownPresence === 'composing' || p?.lastKnownPresence === 'recording');
-  if (composing) aiPeerComposing.set(id, Date.now());
-  else aiPeerComposing.delete(id);
-}
-
-// Contoh gaya menulis owner di chat ini: pesan yang dikirim sendiri (fromMe), diambil dari
-// rekaman akun utama ('me') di Important store, untuk ditiru nadanya.
-async function aiStyleSamples(jid) {
-  try {
-    const store = state.important?.store;
-    if (!store) return [];
-    const msgs = await store.messages('me', jid, { limit: 80 });
-    return msgs
-      .filter((m) => m.fromMe && m.t === 'msg' && typeof m.text === 'string' && m.text.trim())
-      .map((m) => m.text.trim())
-      .slice(-12);
-  } catch (error) {
-    logger.debug('AI style samples failed', { jid, error: error?.message });
-    return [];
-  }
-}
-
-// Syarat dasar auto-reply (lepas dari jenis chat).
-// Pilih acak satu stiker yang pernah muncul di chat ini (dari rekaman 'me'), siap dikirim.
-async function aiPickChatSticker(jid) {
-  try {
-    const store = state.important?.store;
-    if (!store) return null;
-    const msgs = await store.messages('me', jid, { limit: 200 });
-    const stickers = msgs.filter((m) => m.t === 'msg' && m.kind === 'sticker' && m.media?.id && !m.media.sound);
-    if (!stickers.length) return null;
-    const pick = stickers[Math.floor(Math.random() * stickers.length)];
-    const buffer = await store.readMedia('me', pick.media.id);
-    if (!buffer) return null;
-    return { buffer, isAnimated: Boolean(pick.media.animated) };
-  } catch (error) {
-    logger.debug('AI sticker pick failed', { jid, error: error?.message });
-    return null;
-  }
-}
-
-function aiBasicEligible(context) {
-  if (!aiChatEnabled() || !aiChat.isEnabled()) return false;
-  if (context.isOwner) return false;
-  if (workerScope.getStore()) return false;           // hanya akun utama, bukan worker
-  if (isBotActor(context.actorJid, { skipOwner: true })) return false; // jangan balas akun bot/worker sendiri
-  return true;
-}
-
-const aiGroupCadence = new Map(); // groupJid -> { count, threshold }
-
-async function maybeAutoReplyAi(message, context) {
-  const jid = message.key.remoteJid;
-  if (hasGame(message)) return; // sambung kata sedang jalan di chat ini
-  if (!aiBasicEligible(context)) return;
-  if (!getMessageText(message).trim()) return; // media tanpa teks: AI text-only, abaikan isinya
-  if (jid.endsWith('@g.us')) {
-    if (isSystemGroupJid(jid)) return; // grup sistem/terkonfigurasi tidak dibalas
-    // Hanya grup yang diaktifkan manual (,ai group on) yang dibalas.
-    let chat = null;
-    try { chat = await state.important?.store?.chat?.('me', jid); } catch (error) { logger.debug('AI group chat lookup failed', { jid, error: error?.message }); }
-    if (!chat?.aiReply) return;
-    // Interval per-grup kalau diset, selain itu pakai default global.
-    const lo = chat.aiMin || aiChat.groupMin || 5;
-    const hi = chat.aiMax || aiChat.groupMax || 10;
-    const mentioned = isBotMentioned(message, isOwnerAccountJid, unwrapMessage);
-    if (!groupShouldReply(aiGroupCadence, jid, mentioned, lo, hi, { mentionOnly: aiChat.groupMode === 'mention' })) return;
-    scheduleAiReply(jid, message, { quoted: mentioned ? message : null, cooldownMs: 1500 });
-    return;
-  }
-  if (!isDirectChatJid(jid)) return; // broadcast/newsletter/status diabaikan
-  if (!aiChat.dmEnabled) return;     // balasan DM dimatikan terpisah
-  // DM: chat yang di-pause di web UI tidak dibalas (req #8).
-  try { if (await state.important?.store?.isPaused?.('me', jid)) return; } catch (error) { logger.debug('AI isPaused check failed', { jid, error: error?.message }); }
-  await state.sock.presenceSubscribe(jid).catch(() => {});
-  scheduleAiReply(jid, message, { quoted: null, cooldownMs: AI_COOLDOWN_MS });
-}
-
-function scheduleAiReply(jid, message, { quoted = null, cooldownMs = AI_COOLDOWN_MS } = {}) {
-  const existing = aiReplyTimers.get(jid);
-  if (existing) clearTimeout(existing.timer); // pesan baru dari lawan: reset cooldown, biar dia selesai dulu
-  // Kumpulkan semua pesan beruntun dalam jendela cooldown, lalu balas sekali untuk semuanya.
-  const texts = existing?.texts ? existing.texts.slice() : [];
-  const text = getMessageText(message).trim();
-  if (text) texts.push(text);
-  const entry = { message, quoted, texts };
-  const fire = () => {
-    if (aiPeerIsComposing(jid)) { // jangan potong saat lawan masih mengetik
-      entry.timer = setTimeout(fire, 1500);
-      aiReplyTimers.set(jid, entry);
-      return;
-    }
-    aiReplyTimers.delete(jid);
-    void runAiReply(jid, entry.message, entry.quoted, entry.texts);
-  };
-  entry.timer = setTimeout(fire, cooldownMs);
-  aiReplyTimers.set(jid, entry);
-}
-
-async function runAiReply(jid, message, quoted = null, texts = null) {
-  try {
-    if (!isBotEnabled() || !aiChatEnabled() || !aiChat.isEnabled()) return;
-    // Gabungkan semua pesan beruntun jadi satu konteks (jangan balas per pesan).
-    const text = (texts && texts.length ? texts.join('\n') : getMessageText(message).trim());
-    if (!text) return;
-    const style = await aiStyleSamples(jid);
-    const answer = await aiChat.autoReply({ chat: jid, text, style });
-    if (!answer) return;
-    if (aiPeerIsComposing(jid)) { scheduleAiReply(jid, message, { quoted }); return; }
-    if (!(isBotEnabled() && aiChat.isEnabled())) return;
-    // DM: sesekali nge-quote pesan terakhir (grup sudah nge-quote saat di-tag lewat `quoted`).
-    let quoteTarget = quoted;
-    if (!quoteTarget && isDirectChatJid(jid) && Math.random() < AI_DM_QUOTE_CHANCE) quoteTarget = message;
-    // Sesekali balas pakai stiker lama dari chat ini (DM saja), seperti manusia.
-    if (aiChat.stickerReplies && !quoteTarget && isDirectChatJid(jid) && Math.random() < 0.18) {
-      const sticker = await aiPickChatSticker(jid);
-      if (sticker) {
-        await showWorkerTyping(jid, { min: 500, max: 1200 });
-        await sendStickerResult(jid, sticker.buffer, { isAnimated: sticker.isAnimated });
-        return;
-      }
-    }
-    const min = Math.min(4000, 500 + answer.length * 25);
-    await showWorkerTyping(jid, { min, max: min + 1500 });
-    await sendBotMessage(jid, { text: answer }, { plain: true, ...(quoteTarget ? { quoted: quoteTarget } : {}) });
-  } catch (error) {
-    await logger.error('AI auto-reply failed', { jid, error: error?.message, cause: error?.cause?.message }).catch(() => {});
-  }
-}
-
 // Commands that take a while: their progress shows as reactions on the command message
 // (🤔 → 1️⃣…🔟 → ✅/❌) instead of a progress message that keeps being edited.
 const PROGRESS_COMMANDS = new Set(['s', 'smeme', 'sb', 'm', 'rs', 'resend', 'stext', 'toimg', 'dl', 'yt', 'ig', 'tt', 'waifu', 'jokes']);
@@ -3870,10 +3719,6 @@ async function runCommand(message, command, context) {
     }
     case 'help':
       await handleHelp(jid, command, context);
-      break;
-    case 'ai':
-    case 'chat':
-      await handleAi(message, command, context);
       break;
     case 'game':
       await handleGame(message, command, { activeSession: activeSessionType(jid) });
@@ -4110,7 +3955,7 @@ async function runCommand(message, command, context) {
   }
 }
 
-// Record the main account into the 'me' Important store (for AI style mimicry and the 'me' tab).
+// Record the main account into the 'me' Important store (the 'me' tab of the Web UI).
 // DMs: logging on by default (content stored). Groups: appear in the list but logging OFF by
 // default, so only metadata shows until the user turns the log on per-group in the Web UI.
 function recordMainAccountDm(event) {
@@ -4207,7 +4052,6 @@ async function onMessageUpsert(event) {
       if (!message.message?.protocolMessage && !isWebSynthetic(message)) await maybeMirrorChangedMessage(message);
       const gameWork = takeGameMessage(message, event);
       if (gameWork) { await gameWork; continue; }
-      if (['ai', 'chat'].includes(command?.name) && event.type !== 'notify') continue;
       const archiveDm = command?.name === 's' && canUseArchivedSticker(message, context)
         && importantStickerLink(parseStickerCommand(command.rawArgs).url);
       if (context.isOwner && adminWorkerSession && !archiveDm && await handleAdminSessionMessage(message, text, command)) continue;
@@ -4226,6 +4070,10 @@ async function onMessageUpsert(event) {
 
       if (sessionActorMatches && state.saveRecorder.has(jid) && (!command || !['end', 'cancel'].includes(command.name))) {
         await listeningProgress(jid, await state.saveRecorder.record(state.sock, message));
+        continue;
+      }
+      if (sessionActorMatches && state.taskRecorder.has(jid) && command?.name === 'task' && command.args[0]?.toLowerCase() === 'test') {
+        await state.taskRecorder.preview(botSender(), jid);
         continue;
       }
       if (sessionActorMatches && state.taskRecorder.has(jid) && (!command || !['end', 'cancel'].includes(command.name))) {
@@ -4277,9 +4125,8 @@ async function onMessageUpsert(event) {
         }
       } else {
         // activeSessionActorMatches() defaults to true when there is NO session, so gate the
-        // PDF collector on an actually-active session and auto-reply only when none is active.
+        // PDF collector on an actually-active session.
         if (sessionActive && sessionActorMatches) await maybeCollectPdfItem(message, text);
-        else if (!sessionActive) await maybeAutoReplyAi(message, context);
       }
     } catch (error) {
       await handleFailure(error, { jid, text, messageId: message.key?.id });
@@ -4370,7 +4217,10 @@ function rememberMessageDirectory(message) {
   const remoteJid = message.key?.remoteJid;
   if (!remoteJid) return;
   state.chatDirectory.remember(remoteJid);
-  if (!remoteJid.endsWith('@g.us')) state.chatDirectory.remember(remoteJid, message.pushName);
+  // In a DM the chat is named after the other side. The pushName of an own message is this account's.
+  if (!remoteJid.endsWith('@g.us') && !message.key.fromMe) {
+    for (const jid of [remoteJid, message.key.remoteJidAlt].filter(Boolean)) state.chatDirectory.remember(jid, message.pushName);
+  }
   if (message.key?.participant) state.chatDirectory.remember(message.key.participant, message.pushName);
 }
 
@@ -4553,7 +4403,6 @@ async function connect() {
     try { onGameMessagesArrived(event); } catch (error) { logger.error('Word game failed', { error: error.message }).catch(() => {}); }
     enqueue(() => onMessageUpsert(event), `messages.upsert ${event.type} x${event.messages?.length || 0} ${commands.join(', ')}`.trim());
   });
-  sock.ev.on('presence.update', ({ id, presences }) => noteAiPresence(id, presences));
   sock.ev.on('messages.update', onMessagesUpdate);
   sock.ev.on('messages.delete', onMessagesDelete);
   sock.ev.on('messages.reaction', (updates) => enqueue(() => onMessagesReaction(updates), 'messages.reaction'));
@@ -5068,7 +4917,14 @@ async function startWorker(worker) {
       onMessages: (event) => workerScope.run(runtime.scope, () => onWorkerMessageUpsert(runtime, event)),
       onMessagesArrived: (event) => workerScope.run(runtime.scope, () => onGameMessagesArrived(event)),
       onReactions: (updates) => workerScope.run(runtime.scope, () => onWorkerReactions(runtime, updates)),
-      onContacts: (contacts) => rememberImportantContacts(runtime, contacts)
+      onContacts: (contacts) => {
+        // Public profile names only: the bot may say them in the chat.
+        for (const contact of contacts || []) {
+          if (!contact?.id || !contact.notify) continue;
+          for (const jid of [contact.id, contact.lid, contact.phoneNumber].filter(Boolean)) runtime.scope.state.chatDirectory.remember(jid, contact.notify);
+        }
+        rememberImportantContacts(runtime, contacts);
+      }
     }
   });
   runtime.scope = createWorkerScope(worker, runtime.connection);
@@ -5576,7 +5432,7 @@ async function handleWorkerAdminCommand(message, command, context) {
       title: `Worker #${removed.id} dihapus dari daftar`,
       lines: [
         `${removed.name || `+${removed.phone}`} (${waLink(removed)})`,
-        'Sesi & folder dihapus. Nomor ini tidak lagi dianggap akun bot, jadi AI bisa membalasnya.'
+        'Sesi & folder dihapus. Nomor ini tidak lagi dianggap akun bot.'
       ]
     }));
   } else {
@@ -5747,76 +5603,18 @@ async function setupImportant() {
     logger,
     host: IMPORTANT_HOST,
     port: IMPORTANT_PORT,
-    ai: {
-      get: () => ({
-        available: aiChatEnabled(),
-        enabled: aiChat.isEnabled(),
-        manual: aiChat.enabled,
-        dmEnabled: aiChat.dmEnabled,
-        stickerReplies: aiChat.stickerReplies,
-        persona: aiChat.persona || '',
-        groupMode: aiChat.groupMode || 'off',
-        groupMin: aiChat.groupMin || 5,
-        groupMax: aiChat.groupMax || 10,
-        sleep: aiChat.sleep || null,
-        sleeping: aiChat.isSleeping?.() || false,
-        schedules: aiChat.schedules || [],
-        scheduleActive: aiChat.scheduleActive,
-        hasSchedule: (aiChat.schedules || []).length > 0
-      }),
-      update: async ({ enabled, dmEnabled, stickerReplies, persona, groupMode, groupMin, groupMax, sleep, schedules } = {}) => {
-        if (typeof persona === 'string') await aiChat.setPersona(persona);
-        if (typeof groupMode === 'string') await aiChat.setGroupMode(groupMode);
-        if (groupMin !== undefined || groupMax !== undefined) {
-          await aiChat.setGroupRange(groupMin ?? aiChat.groupMin, groupMax ?? aiChat.groupMax);
-        }
-        if (sleep !== undefined && sleep && typeof sleep === 'object') await aiChat.setSleep(sleep);
-        if (typeof dmEnabled === 'boolean') await aiChat.setDmEnabled(dmEnabled);
-        if (typeof stickerReplies === 'boolean') await aiChat.setStickerReplies(stickerReplies);
-        if (Array.isArray(schedules)) await aiChat.setSchedules(schedules);
-        if (typeof enabled === 'boolean') await aiChat.setEnabled(enabled);
-      }
-    },
-    chat: {
-      get: () => {
-        const c = ollamaChat.config;
-        return {
-          enabled: c.enabled !== false,
-          host: c.host,
-          model: c.model,
-          instruction: c.instruction || '',
-          think: Boolean(c.think),
-          num_predict: c.options?.num_predict ?? '',
-          temperature: c.options?.temperature ?? '',
-          options: Object.entries(c.options || {}).map(([k, v]) => `${k}=${v}`).join(';')
-        };
-      },
-      update: async (body = {}) => {
-        const flags = {};
-        if (body.reset) flags.reset = true;
-        if (typeof body.enabled === 'boolean') { if (body.enabled) flags.on = true; else flags.off = true; }
-        if (typeof body.model === 'string' && body.model.trim()) flags.model = body.model.trim();
-        if (typeof body.host === 'string' && body.host.trim()) flags.ip = body.host.trim();
-        if (typeof body.instruction === 'string') flags.instruction = body.instruction.trim() ? body.instruction : 'default';
-        if (body.num_predict !== undefined && body.num_predict !== '' && body.num_predict !== null) flags.num = body.num_predict;
-        if (body.temperature !== undefined && body.temperature !== '' && body.temperature !== null) flags.temp = body.temperature;
-        if (typeof body.think === 'boolean') flags.think = body.think ? 'on' : 'off';
-        if (typeof body.options === 'string' && body.options.trim()) flags.opt = body.options;
-        await ollamaChat.setConfig(flags);
-      }
-    },
     config: {
       list: () => configKeyList().map((def) => ({
         key: def.key,
         label: def.label,
         type: def.type,
         value: formatConfigValue(state.runtimeConfig.get(def.key)),
-        editable: AI_WEB_EDITABLE_CONFIG.has(def.type)
+        editable: WEB_EDITABLE_CONFIG.has(def.type)
       })),
       set: async (key, value) => {
         const def = configKeyList().find((item) => item.key === key);
         if (!def) throw new UserInputError('Config tidak dikenal.');
-        if (!AI_WEB_EDITABLE_CONFIG.has(def.type)) throw new UserInputError('Config tujuan/penyimpanan diatur lewat ,setup di WhatsApp.');
+        if (!WEB_EDITABLE_CONFIG.has(def.type)) throw new UserInputError('Config tujuan/penyimpanan diatur lewat ,setup di WhatsApp.');
         const saved = await state.runtimeConfig.set(key, value);
         applyBotRuntimeState();
         return formatConfigValue(saved);
@@ -6250,8 +6048,7 @@ async function setWorkerServiceFromWeb(id, name) {
 async function syncImportantWeb() {
   const web = state.important?.web;
   if (!web) return;
-  // Jalankan web jika ada worker important/second ATAU fitur AI aktif (halaman /ai butuh server hidup).
-  if (importantWorkers().length || stickerWorkers().length || aiChatEnabled()) await web.start().catch(() => {});
+  if (importantWorkers().length || stickerWorkers().length) await web.start().catch(() => {});
   else if (web.running) await web.stop();
 }
 
@@ -6920,10 +6717,6 @@ async function main() {
   await maybeLogSystemdTip();
   state.commandAccess = new CommandAccessStore();
   await state.commandAccess.load();
-  await aiChat.load();
-  await ollamaChat.load();
-  // Jadwal jam aktif otomatis: cek tiap menit, flip mode AI sesuai rentang.
-  setInterval(() => aiChat.applySchedule(), 60_000).unref();
   state.botState = new BotStateStore();
   await state.botState.load();
   state.runtimeConfig = new RuntimeConfigStore();
@@ -6969,6 +6762,7 @@ async function main() {
   state.restoreSessions = new RestoreSessions();
   state.saveRecorder = new SaveRecorder();
   state.taskRecorder = new TaskRecorder();
+  await renumberTasks().catch((error) => logger.error('Task numbering failed', { error: error.message }));
   state.anticall = new AnticallStore();
   await state.anticall.load();
   state.typing = new TypingController({ logger });

@@ -129,7 +129,7 @@ systemctl --user disable --now irobot-wa
 System service berjalan sebagai **user pemilik folder project** (bukan root), supaya semua file yang ditulis bot tetap bisa diedit user itu. Installer juga membuat `/etc/sudoers.d/irobot-wa` yang hanya mengizinkan user itu me-restart service ini tanpa password, jadi `,update`/`,restartbot` tidak lagi butuh `LINUX_SUDO_PASSWORD`. Pindah dari service lama yang jalan sebagai root:
 
 ```bash
-sudo chown -R $USER:$USER /home/iro/projects/IrObot-wa /home/iro/hdd35/services/Irobot-wa /home/iro/hdd25/services/Irobot-wa
+sudo chown -R $USER:$USER /home/iro/projects/IrObot-wa /home/iro/hdd35/services/Irobot-wa
 sudo "$(command -v node)" scripts/install-systemd.mjs install
 ```
 
@@ -145,10 +145,9 @@ Pakai `npm run service:install -- --as-root` kalau memang ingin tetap root. Saat
 - Progres command yang butuh waktu (`,s`, `,smeme`, `,sb`, `,m`, `,rs`, `,stext`, `,toimg`, `,dl`/`,yt`/`,ig`/`,tt`, `,end` sesi stiker/video/PDF) tampil sebagai reaction di pesan command: 🤔 menunggu → 1️⃣…🔟 berjalan → ✅ selesai (❌ gagal, pesan error tetap dikirim). Tidak ada lagi pesan "⏳ …" yang diedit.
 - `,m <judul> | <lirik>` memotong lagu mulai dari baris lirik itu sampai selesai (lirik bertimestamp dari lrclib.net); `,m <judul> -start 1:05 -end 2:10` memotong berdasarkan waktu. `,dl <link> | <lirik>` juga bisa untuk video/audio lagu.
 - `,s -m <judul lagu>` (reply gambar/video/stiker) memakai lagu dari `,m` sebagai audio stiker; `-start`/`-end` memilih bagian lagunya. Judul untuk `-m`/`-sb` tidak perlu dikutip.
-- Reminder/task: `,task list|add|loop|repeat|record|pause|stop|resume|del`, `,remindme <teks> -duration <durasi>`
+- Reminder/task: `,task list|add|loop|repeat|record|test|pause|stop|resume|del`, `,remindme <teks> -duration <durasi>`
 - Save: `,save`, `,save update`, `,load`, `,load <id|judul>`, `,load del <id|judul>`, `,load rename <id|judul> <judul-baru>`
 - Note/link: `,note list|add|get|del|rename`, `,link list|add|get|del|rename`
-- AI: `,ai <teks>` (alias `,chat`) untuk bertanya; AFK lewat flag `,ai -afk on|off`, `-dm`, `-sticker`, `-groupmode`, `-group on|off`, `-persona`; `,ai -status`
 - Game: `,game kata [-easy|-normal|-hard]`, `,game join|keluar|ready|stop`, `,kbbi <kata>`
 - Hiburan: `,waifu [genre]` dan pintasan per genre (`,hug`, `,pat`, `,slap`, ...), `,waifu -list`, `,waifu nsfw on|off`, `,jokes`, `,jokes today`
 - Utility: `,info`, `,typing`, `,status`, `,status bot`, `,health`, `,serverinfo`, `,services`, `,wol`, `,backup`, `,backup auth`, `,restore`, `,clear`, `,update`, `,pull`, `,restartbot`, `,allow`, `,admin`, `,pause`, `,resume`, `,anticall`, `,changedmsg`, `,statussave`, `,config`, `,webhook`, `,log`, `,net`, `,button`
@@ -216,7 +215,7 @@ Operasional:
 - `,allow here on|off` membuka/menutup akses publik di chat/grup tempat command dikirim.
 - `,allow all on|off` membuka/menutup akses publik di semua chat/grup.
 - Legacy `true|false` tetap didukung untuk `,allow`.
-- Akses publik berlaku untuk `,help`, `,s`, `,stext`, `,smeme`, `,sb`, `,m`, `,resend`/`,rs`, `,qr`, `,tovideo`, `,stimpa`, `,dl`/`,yt`/`,ig`/`,tt`, `,ai`/`,chat`, `,game`, `,kbbi`, `,waifu` (beserta pintasannya), `,jokes`, dan `,jadibot` (balasan `,allow` menampilkan daftar ini).
+- Akses publik berlaku untuk `,help`, `,s`, `,stext`, `,smeme`, `,sb`, `,m`, `,resend`/`,rs`, `,qr`, `,tovideo`, `,stimpa`, `,dl`/`,yt`/`,ig`/`,tt`, `,game`, `,kbbi`, `,waifu` (beserta pintasannya), `,jokes`, dan `,jadibot` (balasan `,allow` menampilkan daftar ini).
 - `,help` dinamis: publik hanya melihat command publik, admin tambahan melihat command yang boleh dia pakai, owner melihat semuanya. `,help <command|prefix>` menampilkan detail atau kandidat command.
 - `,admin list|add|del <nomor|id>` mengelola admin tambahan. Hanya owner/session WhatsApp yang bisa menjalankannya.
 - Admin tambahan hanya aktif saat akses publik chat/all terbuka, dan tetap tidak bisa memakai command server/security seperti `,admin`, `,pause`, `,worker`, `,backup`, `,restore`, `,update`, dan `,restartbot`.
@@ -300,8 +299,9 @@ Reminder:
 - `,remindme minum -duration 10m`
 - Durasi mendukung `10s`, `5m`, `2h`, `1d`, dan `1h30m`.
 - Reminder dikirim ke grup target `IrOBot`. `,remindme -duration <durasi>` membuka listening untuk merekam isi reminder.
-- Task: `,task add "backup server" -at 23:00`, `,task loop "cek koneksi" -at 08:00`, `,task repeat 3 "ingatkan minum" -at 21:00`, `,task record 08123431212 -at 21:00`, `,task record Tim Produksi -at 21:00`, `,task record Grup TA -at 21:00`, `,task record 08123431212 -forever -at 08:00`, `,task pause 2`/`,task stop 2`, `,task resume 2`, `,task del 2`.
+- Task: `,task add "backup server" -at 23:00`, `,task loop "cek koneksi" -at 08:00`, `,task repeat 3 "ingatkan minum" -at 21:00`, `,task record 08123431212 -at 21:00`, `,task record Tim Produksi -at 21:00`, `,task record Grup TA -at 21:00`, `,task record 08123431212 -forever -at 08:00`, `,task test 2`, `,task pause 2`/`,task stop 2`, `,task resume 2`, `,task del 2`.
 - `,task record` membuka sesi rekam untuk nomor, nama kontak, atau nama grup tujuan (tanpa tanda petik; nama yang sama/ambigu akan ditolak): kirim teks, gambar, video, dokumen, audio, sticker, lokasi, kontak, poll, atau event; ketik `,end` untuk menjadwalkan. Batalkan dengan `,cancel` atau reaction ❌/👎/❎ pada prompt sesi.
+- `,task test <id>` mengirim isi task ke chat ini persis seperti yang nanti diterima, tanpa mengirim ke tujuan dan tanpa mengubah jadwal atau sisa kiriman. Tanpa id: dipakai kalau task cuma satu, atau saat sesi `,task record` untuk melihat isi rekaman sejauh ini.
 - Legacy `,ltask`, `,ltask true|false|del <id>` tetap didukung.
 
 Backup/restore:
@@ -378,7 +378,7 @@ Command worker (diketik dari akun worker sendiri, misalnya di chat "Pesan ke dir
 - `,help` di worker dikirim sebagai GIF dengan daftar command sebagai caption (GIF di-cache di `data/worker-help.mp4`). `,status` worker hanya menampilkan koneksi dan nomor, tanpa info service.
 - Dengan service: hanya `,help`, `,status`, command service, dan kontrol sesi, kecuali owner mengaktifkan `,worker default`.
 - Pesan dari orang lain ke nomor worker tidak menjalankan command; hanya service (misalnya `cinta`) yang membalas.
-- `,allow here on` dari worker membuka chat itu untuk orang lain dengan `,help` + command default yang sama (`,s`, `,sb`, `,m`, `,dl`, `,ai`, …). Worker dengan service hanya membukanya kalau command default-nya aktif.
+- `,allow here on` dari worker membuka chat itu untuk orang lain dengan `,help` + command default yang sama (`,s`, `,sb`, `,m`, `,dl`, …). Worker dengan service hanya membukanya kalau command default-nya aktif.
 - Di grup yang dibuka worker: kalau akun utama juga anggota grup itu (online, bot tidak di-pause), **akun utama yang menjawab** dan worker diam. Kalau akun utama tidak ada di grup, worker yang menjawab. Command yang diketik dari nomor worker/akun utama sendiri tetap dijawab bot itu sendiri.
 
 Service `cinta`:
@@ -402,7 +402,7 @@ Service `audit`:
 Service `important`:
 
 - Pasif: semua pesan masuk dan keluar worker (teks, foto, video, stiker, audio/VN, dokumen, lokasi, kontak, polling, view-once), termasuk pesan yang dikirim dari HP worker sendiri, dicatat beserta waktu, balasan (quote), edit, hapus, reaksi, nama kontak, foto profil, dan nama grup.
-- Data disimpan terenkripsi AES-256-GCM di `important.root` (`data/config.json`, contoh `/home/iro/hdd25/services/IrObot-wa/important/<id worker>/`). Kunci enkripsi ada di `data/important-secret.json` (di luar disk data, mode 600), jadi file di HDD tidak bisa dibaca sendiri. Jangan hapus file kunci itu: tanpa kunci, data lama tidak bisa dibuka.
+- Data disimpan terenkripsi AES-256-GCM di `important.root` (`data/config.json`, contoh `/home/iro/hdd35/services/Irobot-wa/important/<id worker>/`). Kunci enkripsi ada di `data/important-secret.json` (di luar disk data, mode 600), jadi file di HDD tidak bisa dibaca sendiri. Jangan hapus file kunci itu: tanpa kunci, data lama tidak bisa dibuka.
 - Web UI mirip WhatsApp Web di port `important.port` (default `8790`), hanya listen di IP Tailscale (`tailscale ip -4`) dan IP NetBird (`netbird status`), misalnya `http://minipc.nyala-duck.ts.net:8790` atau `http://minipc.netbird.cloud:8790`. Kalau salah satu VPN baru nyala belakangan, bot mengeceknya ulang tiap menit. Server web hanya jalan jika ada worker dengan service ini.
 - Login memakai key dari `,worker key` (hanya hash scrypt yang disimpan). Maksimal 5 percobaan salah per 15 menit per IP. Login bertahan 7 hari atau sampai `,worker key reset`.
 - Tiap worker `important` punya tab sendiri. Di ⚙️ Pengaturan: **Hapus semua data** (pesan, media, foto profil worker itu dihapus dari server) dan **Auto-hapus 7 hari** (dicek tiap jam; pesan dan media lebih dari 7 hari dihapus).
@@ -414,17 +414,17 @@ Service `important`:
 - Tab **Saya** (akun utama) tampil seperti worker lain, apa pun status AFK.
 - **Kirim dari web**: di bawah tiap chat ada kolom ketik, tombol 📎 (lampirkan media) di kiri, dan tombol kirim. Pesan terkirim dari akun tab itu (akun utama atau worker). Untuk membalas: tombol balas di samping bubble, atau geser pesan ke kanan di HP.
 - **Cari GIF** (panel stiker → tab *Cari GIF*): satu pencarian ke KLIPY dan GIPHY. Pilih *Stiker* atau *GIF*, lalu klik hasilnya untuk mengirim ke chat yang terbuka. Butuh API key di `.env` (lihat Konfigurasi). Tenor tidak didukung karena API-nya sudah ditutup.
-- **Command dari web**: teks diawali `,` tidak dikirim ke WhatsApp. Command dijalankan di server seolah diketik di HP, dan yang terkirim ke chat **hanya hasilnya** (stiker, media, jawaban `,ai`). Pesan progres, instruksi, dan error bot hanya muncul di kotak **Log bot** di web. Jika command gagal, tidak ada apa pun yang terkirim. Contoh: balas sebuah stiker di web lalu ketik `,stimpa …` atau `,s -q 50`. Media yang dibalas diambil dari arsip terenkripsi (harus sudah tercatat). Upload maksimal 64 MB.
+- **Command dari web**: teks diawali `,` tidak dikirim ke WhatsApp. Command dijalankan di server seolah diketik di HP, dan yang terkirim ke chat **hanya hasilnya** (stiker, media, jawaban `,kbbi`). Pesan progres, instruksi, dan error bot hanya muncul di kotak **Log bot** di web. Jika command gagal, tidak ada apa pun yang terkirim. Contoh: balas sebuah stiker di web lalu ketik `,stimpa …` atau `,s -q 50`. Media yang dibalas diambil dari arsip terenkripsi (harus sudah tercatat). Upload maksimal 64 MB.
 - **Command bersesi dari web** (`,stimpa`, `,qr`, `,tovideo`, PDF, restore): gambar instruksi seperti kanvas stimpa tidak dikirim ke chat. Gambarnya tampil di Log bot dengan tombol **Unduh gambar**. Selama sesi aktif, pesan atau unggahan 📎 berikutnya dari web masuk ke sesi (tidak terkirim ke chat), lalu `,end` mengirim hasilnya saja.
 - **Koleksi stiker** (tombol stiker di samping 📎): setiap stiker yang **diterima** akun utama, worker `important`, dan worker `second` otomatis dikumpulkan. Ada satu tab per akun, berlabel nama WhatsApp akun itu (mis. `ryo`, `Toko`), dan tiap akun menyimpan **50 stiker terbaru** (worker `second`: **100**). Kalau ada stiker baru melebihi batas itu, yang terlama dihapus. Stiker yang sama hanya disimpan sekali dan naik ke atas. Klik stiker untuk mengirimnya dari akun tab yang sedang dibuka (stiker milik akun lain juga bisa dipakai); stiker yang dipakai naik lagi ke atas daftarnya. Tekan ☆ untuk memasukkannya ke tab **Favorit** (bersama untuk semua akun), yang tidak pernah terhapus otomatis. Di tab akun, tekan ikon sampah dua kali untuk menghapus stiker dari daftar akun itu; daftar akun lain dan Favorit tidak berubah, dan stiker itu muncul lagi kalau diterima lagi. Chat dengan log mati tidak dikumpulkan. File stiker dienkripsi di `<important root>/stickers`. "Hapus semua data" sebuah akun ikut mengosongkan tab stikernya (favorit tetap).
 - **Halaman Tersimpan `/saved`**: daftar semua `,save` dengan pratinjau isinya (foto, stiker, video, audio, dokumen, teks). Tombol: salin `,load <nama>`, kirim ke DM akun utama, hapus.
-- **Navigasi**: Log chat, AI, Tersimpan, dan Dashboard ada di header (desktop) atau bar bawah (HP); halaman AI dan Dashboard punya tombol kembali ke log chat.
-- **Dashboard `/status`**: pita di atas langsung menyimpulkan kondisi bot (normal / perlu dicek, beserta daftar masalahnya: akun offline, disk hampir penuh, backup sesi belum ada atau lebih dari sehari, Ollama tidak terjangkau, error di log satu jam terakhir). Di bawahnya: status bot, memori/load, disk (project, storage root, arsip Important), backup data & auth terakhir, status AI/Ollama, tool sistem, semua akun WhatsApp online/offline, dan error/peringatan terbaru dari log hari ini. Refresh tiap 10 detik. Tombol: backup auth sekarang, pause/resume, restart.
+- **Navigasi**: Log chat, Tersimpan, dan Dashboard ada di header (desktop) atau bar bawah (HP); halaman Tersimpan dan Dashboard punya tombol kembali ke log chat.
+- **Dashboard `/status`**: pita di atas langsung menyimpulkan kondisi bot (normal / perlu dicek, beserta daftar masalahnya: akun offline, disk hampir penuh, backup sesi belum ada atau lebih dari sehari, error di log satu jam terakhir). Di bawahnya: status bot, memori/load, disk (project, storage root, arsip Important), backup data & auth terakhir, konfigurasi bot, tool sistem, semua akun WhatsApp online/offline, dan error/peringatan terbaru dari log hari ini. Refresh tiap 10 detik. Tombol: backup auth sekarang, pause/resume, restart.
 - **Folder backup**: di Dashboard → Backup pilih tujuan backup data (folder di server atau grup WhatsApp) dan folder backup sesi (`backup.authDir`; kosong = bawaan). Folder harus di luar `data/`; arsip lama tidak dipindah.
 - **Pesan diedit**: teks asli tetap di tempatnya, hasil edit muncul sebagai bubble baru di bawah pada jam editnya. Edit yang tidak bisa didekripsi diberi keterangan.
 - **Hapus untuk semua orang**: tombol tempat sampah di samping pesan sendiri (maks. ±2 hari, batas WhatsApp). Arsip web tetap menyimpannya dengan label deleted.
 - **Mode hapus untuk saya**: pesan yang dikirim saat mode ini aktif tetap terlihat di web dengan bubble oranye, dan masih bisa dihapus untuk semua orang.
-- **Aplikasi di homescreen (Android)**: web UI bisa dipasang sebagai aplikasi (ikon sendiri, layar penuh tanpa bar browser, shortcut ke Dashboard dan AI). Chrome hanya mengizinkan ini lewat **HTTPS**, jadi sajikan lewat `tailscale serve`:
+- **Aplikasi di homescreen (Android)**: web UI bisa dipasang sebagai aplikasi (ikon sendiri, layar penuh tanpa bar browser, shortcut ke Dashboard dan Tersimpan). Chrome hanya mengizinkan ini lewat **HTTPS**, jadi sajikan lewat `tailscale serve`:
   ```bash
   sudo tailscale serve --bg --https=443 "http://$(tailscale ip -4):8790"
   ```
@@ -472,29 +472,6 @@ Mirip webhook Discord: service lain melakukan `POST` ke sebuah link rahasia, lal
 - Server hanya listen di IP Tailscale dan NetBird — tidak di LAN, interface publik, maupun `127.0.0.1` (service di mesin yang sama juga memakai link VPN). Server hidup selama ada webhook aktif. Port `webhook.port` (default `8791`). VPN yang baru nyala dicek ulang tiap menit.
 - Format body: JSON `{"content":"pesan"}` (alias `text`/`message`), opsional `{"username":"sumber"}` sebagai label tebal; atau `Content-Type: text/plain` dengan teks mentah; atau form `content=...`. `GET` ke link mengembalikan identitas webhook tanpa mengirim apa pun. Pesan dibatasi 4096 karakter dan maksimal 20 pesan per 10 detik. Kalau `content` kosong, isi `embeds` Discord (judul, deskripsi, field) dipakai. Batas 20 pesan per 10 detik per webhook.
 - Contoh: `curl -X POST http://minipc.netbird.cloud:8791/hook/<token> -H 'Content-Type: application/json' --data '{"content":"deploy sukses","username":"CI"}'`. Token adalah satu-satunya pengaman, jadi rahasiakan link. Config disimpan di `data/webhook.json` (tidak ikut repo).
-
-## AI: tanya jawab dan pengganti-diri saat AFK
-
-`,ai` (alias `,chat`) adalah satu command untuk dua fitur AI.
-
-**Tanya (Ollama di PC utama):** `,ai <teks>`; reply gambar/stiker untuk vision. `-think`/`-nothink` hanya untuk pertanyaan itu. Bisa dipakai siapa saja di chat yang dibuka dengan `,allow here`. Jika Ollama tidak terjangkau dan Codex aktif, jawaban memakai Codex sebagai cadangan.
-
-**AFK (Codex, owner/admin, akun utama saja):** bot membalas pesan **menggantikan kamu** saat pergi, meniru gaya chatmu.
-- `,ai -afk on|off` (lama: `,ai on|off`), `,ai -dm on|off`, `,ai -sticker on|off`, `,ai -groupmode off|mention|active`.
-- `,ai -group on|off` di **dalam grup** (lama: `,ai group on|off`), atau toggle **AI** di tab Saya pada web UI.
-- `,ai -persona "<teks>"` / `,ai -persona clear` (lama: `,ai persona <teks>`).
-- Pengaturan model: `-on/-off` (izin tanya untuk publik), `-model`, `-ip`, `-role`, `-num`, `-temp`, `-think/-nothink`, `-opt "k=v;k=v"`, `-reset`. `,ai -status` menampilkan semuanya.
-
-**Perilaku AFK:**
-- **DM**: pesan beruntun dalam 5 detik dikumpulkan lalu dibalas sekali; AI menunggu lawan selesai mengetik, menampilkan "mengetik", dan sesekali me-reply pesan.
-- **Grup**: hanya grup yang diaktifkan. Selalu membalas saat di-tag; selain itu tiap N pesan (acak, default 5–10). Grup tujuan sistem (logs/errors/changedmsg/saved/backup) dikecualikan.
-- **Teks saja**: AI hanya membaca teks/caption.
-- **Jadwal** jam aktif dan **jam tidur** (default 23:00–05:00, tetap membalas dengan tanda "- pesan otomatis").
-- **Web UI `/ai`**: toggle AFK/DM/stiker, persona, jadwal, mode grup, jam tidur, pengaturan model tanya-jawab, konfigurasi bot, restart, dan daftar `,save`.
-
-**Teknis:** AFK memakai Codex CLI (model `gpt-6-luna`, reasoning rendah) yang login ChatGPT; ganti model lewat `AI_CODEX_MODEL`. Sandbox tanpa network/tool, balasan maks 900 karakter, rate limit per-chat dan global.
-
-Aktifkan AFK: pastikan `codex login status` sudah login di akun Linux yang menjalankan Codex, tambahkan `AI_CODEX_ENABLED=1` ke `.env`, lalu restart. Kalau service jalan sebagai root, set `AI_CODEX_USER` dan `AI_CODEX_BIN` (path absolut, mis. `/home/iro/.local/bin/codex`); bot memanggil Codex lewat `runuser`.
 
 ## Backup sesi WhatsApp (auth)
 
@@ -600,7 +577,7 @@ Save/update, anticall, task record, dan reminder listening mendukung teks, gamba
 
 Kirim isi setelah command, lalu `,end`. Tanpa `-at`, pengiriman pertama dilakukan setelah interval pertama dari `,end`. `-count 3` berarti seluruh rekaman dikirim tiga kali; `-forever` berulang sampai dipause/dihapus. Jam/tanggal memakai WIB. `,remindme -duration <durasi>` membuka rekaman satu kali ke tujuan reminder lama; bentuk `,remindme <teks> -duration <durasi>` tetap didukung.
 
-`,task pause|resume|del <id>` tetap tersedia. Jadwal dan progres pengiriman tersimpan; interval yang terlewat tidak dikirim sekaligus setelah restart. Kegagalan atau hasil pengiriman ambigu mem-pause task tanpa mengurangi jumlah kiriman. Periksa penerima sebelum `resume`: item yang belum terkonfirmasi mungkin sebenarnya sudah sampai; resume akan mencoba item tersebut kembali. ID task stabil setelah penghapusan.
+`,task pause|resume|del <id>` tetap tersedia. Jadwal dan progres pengiriman tersimpan; interval yang terlewat tidak dikirim sekaligus setelah restart. Kegagalan atau hasil pengiriman ambigu mem-pause task tanpa mengurangi jumlah kiriman. Periksa penerima sebelum `resume`: item yang belum terkonfirmasi mungkin sebenarnya sudah sampai; resume akan mencoba item tersebut kembali. Nomor task dimulai dari 1; task baru memakai nomor terkecil yang kosong, dan nomor task lain tidak berubah saat satu task dihapus.
 
 ## Reaksi hapus dan error teknis
 

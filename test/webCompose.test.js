@@ -28,9 +28,9 @@ test('silent mode holds bot chatter and lets results through', () => {
   for (const content of [{ sticker: Buffer.alloc(1) }, { image: Buffer.alloc(1), caption: 'x' }, { audio: Buffer.alloc(1) }, { document: Buffer.alloc(1) }]) {
     assert.equal(webOutputPolicy(content, ctx()), 'send');
   }
-  // ,ai answers are the result; their errors are not.
+  // ,kbbi answers are the result; their errors are not.
   assert.equal(webOutputPolicy({ text: 'langit biru karena…' }, ctx({ textResults: true })), 'send');
-  assert.equal(webOutputPolicy({ text: '⚠️ Gagal menghubungi model.' }, ctx({ textResults: true })), 'hold');
+  assert.equal(webOutputPolicy({ text: '⚠️ Gagal.' }, ctx({ textResults: true })), 'hold');
 });
 
 test('results never quote the synthetic command', () => {
@@ -134,7 +134,7 @@ test('plain web text is sent for real, as a reply when asked', async () => {
 
 test('dashboard status collects every section without a live connection', async () => {
   const status = await collectDashboardStatus();
-  for (const key of ['bot', 'system', 'disks', 'accounts', 'backups', 'errors', 'tools', 'ai']) assert.ok(key in status, key);
+  for (const key of ['bot', 'system', 'disks', 'accounts', 'backups', 'errors', 'tools']) assert.ok(key in status, key);
   assert.equal(status.accounts[0].id, 'me');
   assert.ok(status.disks.length >= 1);
   assert.equal(typeof status.bot.uptime, 'number');

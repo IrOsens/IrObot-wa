@@ -5,6 +5,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
 import { fileURLToPath } from 'node:url';
+import { ROOT_DIR, TASKS_FILE } from '../src/config.js';
 import sharp from 'sharp';
 import { RuntimeConfigStore } from '../src/runtimeConfig.js';
 import { LocalArchive, wibDay } from '../src/storage.js';
@@ -12,7 +13,7 @@ import { StatusInbox, resolveStatusAuthor } from '../src/statusInbox.js';
 import { ErrorReporter } from '../src/errorReporter.js';
 import { UserInputError } from '../src/errors.js';
 import { persistRecordedEntries, recordMessageEntry, sendRecordedEntries } from '../src/recordedMessages.js';
-import { parseTaskRecordingArgs, TaskRecorder, TaskScheduler, listTasks, updateTaskState } from '../src/tasks.js';
+import { parseTaskRecordingArgs, TaskRecorder, TaskScheduler, createTask, formatTaskList, listTasks, previewTask, renumberTasks, updateTaskState } from '../src/tasks.js';
 import { parseTextSticker, makeTextSticker } from '../src/textSticker.js';
 import { state, onMessageUpsert, onMessagesReaction, handleFailure, handleSetup, expireListeningSessions, resolveErrorGroup, onMessagesUpdate, handleStatusBrowse, runConfiguredBackup } from '../src/index.js';
 import { ChangedMessageStore } from '../src/changedMessages.js';
@@ -134,6 +135,51 @@ test('interval recordings preserve counts, pause ambiguous failures and resume a
   fail = false; await updateTaskState('resume', task.id); await scheduler.tick();
   stored = (await listTasks()).find((item) => item.id === task.id);
   assert.equal(stored.remaining, 2); assert.equal(sends, 3);
+  await updateTaskState('del', task.id);
+});
+
+test('tests never use the data folder of the bot itself', () => {
+  assert.notEqual(path.resolve(ROOT_DIR), fileURLToPath(new URL('..', import.meta.url)).replace(/\/$/, ''));
+});
+
+test('task numbers start at 1 and reuse freed ones; old stores are renumbered once', async () => {
+  const add = (text) => createTask({}, { key: { remoteJid: phone }, message: { conversation: text } }, ['add', text, 'at', '10:00']);
+  const ids = async () => (await listTasks()).map((task) => task.id);
+  const first = await add('satu'); await add('dua'); await add('tiga');
+  assert.deepEqual(await ids(), [1, 2, 3]);
+  await updateTaskState('del', 1);
+  assert.deepEqual(await ids(), [2, 3], 'the other numbers stay');
+  assert.equal((await add('baru')).id, 1);
+  await assert.rejects(() => updateTaskState('del', 1, '2020-01-01T00:00:00.000Z'), /tidak ditemukan/, 'an old list never deletes the task that took over its number');
+  assert.ok(first.createdAt);
+  await fs.writeFile(TASKS_FILE, JSON.stringify({ nextId: 54, tasks: [{ id: 42, text: 'a' }, { id: 53, text: 'b' }] }));
+  assert.equal(await renumberTasks(), true);
+  assert.deepEqual((await listTasks()).map((task) => [task.id, task.text]), [[1, 'a'], [2, 'b']]);
+  assert.equal(await renumberTasks(), false);
+  for (const id of await ids()) await updateTaskState('del', id);
+});
+
+test('task test sends the content to this chat only and leaves the schedule alone', async () => {
+  const sent = [];
+  const sock = { sendMessage: async (jid, content) => { sent.push({ jid, ...content }); } };
+  await assert.rejects(() => previewTask(sock, 'here'), /Belum ada task/);
+  const recorder = new TaskRecorder();
+  recorder.start(phone, parseTaskRecordingArgs(['record', 'Budi', 'every', '1h', 'count', '2']), phone, { jid: '1@g.us', currentName: 'Budi' });
+  await assert.rejects(() => recorder.preview(sock, phone), /Belum ada pesan/);
+  await recorder.record({}, { key: { remoteJid: phone }, message: { conversation: 'halo' } });
+  await recorder.preview(sock, phone);
+  assert.deepEqual(sent.splice(0).map((item) => [item.jid, item.text.includes('Budi') || item.text]), [[phone, true], [phone, 'halo']]);
+  await recorder.record({}, { key: { remoteJid: phone }, message: { conversation: 'dunia' } });
+  const task = await recorder.finish(phone, phone);
+  const before = JSON.stringify(await listTasks());
+  await previewTask(sock, 'here', task.id);
+  assert.deepEqual(sent.map((item) => item.jid), ['here', 'here', 'here']);
+  assert.match(sent[0].text, /Preview task #1 untuk Budi/);
+  assert.deepEqual(sent.slice(1).map((item) => item.text), ['halo', 'dunia']);
+  assert.equal(JSON.stringify(await listTasks()), before);
+  await previewTask(sock, 'here');
+  await assert.rejects(() => previewTask(sock, 'here', 9), /Task ID 9 tidak ditemukan/);
+  assert.match(formatTaskList([{ ...task, paused: true, failure: 'bad-request' }]), /Gagal: bad-request/);
   await updateTaskState('del', task.id);
 });
 

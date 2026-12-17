@@ -47,7 +47,7 @@
     "maxMediaMb": 25
   },
   "important": {
-    "root": "/home/iro/hdd25/services/IrObot-wa/important",
+    "root": "/home/iro/hdd35/services/Irobot-wa/important",
     "host": "",
     "port": 8790
   },

@@ -1,7 +1,7 @@
 {
   "name": "IrOBot",
   "short_name": "IrOBot",
-  "description": "Log chat, pengaturan AI, dan dashboard bot WhatsApp IrOBot.",
+  "description": "Log chat dan dashboard bot WhatsApp IrOBot.",
   "id": "/",
   "start_url": "/",
   "scope": "/",
@@ -18,7 +18,6 @@
   ],
   "shortcuts": [
     { "name": "Dashboard", "url": "/status", "icons": [{ "src": "/icon-192.png", "sizes": "192x192" }] },
-    { "name": "Media tersimpan", "url": "/saved", "icons": [{ "src": "/icon-192.png", "sizes": "192x192" }] },
-    { "name": "Pengaturan AI", "url": "/ai", "icons": [{ "src": "/icon-192.png", "sizes": "192x192" }] }
+    { "name": "Media tersimpan", "url": "/saved", "icons": [{ "src": "/icon-192.png", "sizes": "192x192" }] }
   ]
 }

@@ -7,7 +7,7 @@ export const WEB_SYNTHETIC_PREFIX = 'WEBCMD';
 export const WEB_UPLOAD_MAX_BYTES = 64 * 1024 * 1024;
 
 // Commands whose result is the text itself (an answer), so their text replies are let through.
-export const TEXT_RESULT_COMMANDS = new Set(['ai', 'chat', 'kbbi']);
+export const TEXT_RESULT_COMMANDS = new Set(['kbbi']);
 // Sessions (activeSessionType names) whose next message is bot input, not chat content.
 export const WEB_SESSION_INPUT = new Set(['stimpa', 'QR', 'video', 'PDF', 'restore']);
 // Instruction media (e.g. the stimpa canvas) is shown in the Web UI log instead; past this it is dropped.

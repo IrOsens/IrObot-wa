@@ -4,7 +4,7 @@ import { COMMAND_ACCESS_FILE } from './config.js';
 import { displayPhoneFromJid, normalizePhoneToJid, sameJid, tryNormalizeJid } from './phone.js';
 import { atomicJson, quarantineCorrupt } from './storage.js';
 
-export const PUBLIC_COMMANDS = new Set(['help', 'stext', 's', 'sb', 'm', 'smeme', 'rs', 'resend', 'qr', 'tovideo', 'stimpa', 'dl', 'yt', 'ig', 'tt', 'jadibot', 'ai', 'chat', 'game', 'kbbi', 'waifu', 'jokes']);
+export const PUBLIC_COMMANDS = new Set(['help', 'stext', 's', 'sb', 'm', 'smeme', 'rs', 'resend', 'qr', 'tovideo', 'stimpa', 'dl', 'yt', 'ig', 'tt', 'jadibot', 'game', 'kbbi', 'waifu', 'jokes']);
 export const ADMIN_RESTRICTED_COMMANDS = new Set([
   'allow',
   'admin',

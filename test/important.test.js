@@ -778,7 +778,7 @@ test('Web UI is installable: manifest, icons and service worker are served witho
     assert.equal(sw.status, 200);
     assert.match(sw.headers.get('content-type'), /javascript/);
     assert.match(await sw.text(), /startsWith\('\/api\/'\)/, 'the service worker must leave /api/ alone');
-    for (const page of ['/', '/ai', '/status']) {
+    for (const page of ['/', '/saved', '/status']) {
       const html = await (await fetch(base + page)).text();
       assert.match(html, /rel="manifest"/, page);
       assert.doesNotMatch(html, /\sstyle="/, `${page}: inline style attributes are blocked by the CSP`);

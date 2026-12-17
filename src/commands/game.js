@@ -104,7 +104,16 @@ function makePlayer(session, key, pushName = '') {
   if (session.chat.group) return { jids };
   const phone = jids.find((jid) => jid.endsWith('@s.whatsapp.net'));
   const known = key.fromMe ? state.sock?.user?.name : pushName || jids.map((jid) => state.chatDirectory?.nameFor?.(jid)).find(Boolean);
-  return { jids, name: `*${String(known || '').replace(/[*\n]/g, ' ').trim() || (phone ? `+${phone.split('@')[0]}` : 'Pemain')}*` };
+  return { jids, name: dmName(known || (phone ? `+${phone.split('@')[0]}` : 'Pemain')), named: Boolean(known) };
+}
+const dmName = (name) => `*${String(name).replace(/[*\n]/g, ' ').trim() || 'Pemain'}*`;
+
+// A reaction carries no name, so a DM player who joined with one may only be known by number until
+// their first message.
+function learnPlayerName(session, message) {
+  if (session.chat.group || message.key.fromMe || !message.pushName) return;
+  const player = findPlayer(session, keyJids(message.key));
+  if (player && !player.named) Object.assign(player, { name: dmName(message.pushName), named: true });
 }
 const say = (session, text, players = []) => sendBotMessage(session.jid, { text, mentions: mentionsOf(players) });
 const react = (session, key, emoji) => enqueue(session, () => sendBotMessage(session.jid, { react: { text: emoji, key } }));
@@ -377,8 +386,10 @@ export function claimGameMessage(message, { type } = {}) {
   if (session.host.id !== currentHostId()) {
     if (isGameCommand) work = Promise.resolve();
   } else if (isGameCommand) {
+    learnPlayerName(session, message);
     work = runGameCommand(session, message, command) || Promise.resolve();
   } else if (!command && session.game.phase === 'playing') {
+    learnPlayerName(session, message);
     const word = answerWord(text);
     if (word && sharesJid(session.game.turn.player.jids, keyJids(message.key))) work = handleAnswer(session, word, message.key);
   }

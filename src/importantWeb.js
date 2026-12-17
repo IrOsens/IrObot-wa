@@ -13,9 +13,6 @@ const STATIC_FILES = {
   '/index.html': ['index.html', 'text/html; charset=utf-8'],
   '/app.js': ['app.js', 'text/javascript; charset=utf-8'],
   '/style.css': ['style.css', 'text/css; charset=utf-8'],
-  '/ai': ['ai.html', 'text/html; charset=utf-8'],
-  '/ai.html': ['ai.html', 'text/html; charset=utf-8'],
-  '/ai.js': ['ai.js', 'text/javascript; charset=utf-8'],
   '/status': ['status.html', 'text/html; charset=utf-8'],
   '/status.html': ['status.html', 'text/html; charset=utf-8'],
   '/status.js': ['status.js', 'text/javascript; charset=utf-8'],
@@ -174,13 +171,11 @@ async function sendBinary(req, res, buffer, { fileName = '', download = false } 
 // The Web UI for workers with the "important" service. Listens only on the private VPN
 // addresses (Tailscale and NetBird), never on the LAN or public interfaces.
 export class ImportantWeb {
-  constructor({ auth, store, workers, ai = null, chat = null, config = null, control = null, saved = null, compose = null, status = null, stickers = null, gifs = null, webhooks = null, backup = null, port = 8790, host = '', logger = null, resolveHost = vpnHosts, exportSticker = null }) {
+  constructor({ auth, store, workers, config = null, control = null, saved = null, compose = null, status = null, stickers = null, gifs = null, webhooks = null, backup = null, port = 8790, host = '', logger = null, resolveHost = vpnHosts, exportSticker = null }) {
     this.exportSticker = exportSticker;
     this.auth = auth;
     this.store = store;
     this.workers = workers;
-    this.ai = ai;
-    this.chat = chat;
     this.config = config;
     this.control = control;
     this.compose = compose;
@@ -446,34 +441,6 @@ export class ImportantWeb {
         json(res, 400, { error: error.message });
         return;
       }
-    }
-    if (pathname === '/api/ai') {
-      if (!this.ai) { json(res, 404, { error: 'AI tidak tersedia.' }); return; }
-      if (req.method === 'GET') { json(res, 200, this.ai.get()); return; }
-      if (req.method === 'PUT') {
-        const body = await readJson(req);
-        await this.ai.update(body || {});
-        json(res, 200, { ok: true, ...this.ai.get() });
-        return;
-      }
-      json(res, 405, { error: 'Method tidak didukung' });
-      return;
-    }
-    if (pathname === '/api/chatcfg') {
-      if (!this.chat) { json(res, 404, { error: 'Chat config tidak tersedia.' }); return; }
-      if (req.method === 'GET') { json(res, 200, this.chat.get()); return; }
-      if (req.method === 'PUT') {
-        const body = await readJson(req);
-        try {
-          await this.chat.update(body || {});
-          json(res, 200, { ok: true, ...this.chat.get() });
-        } catch (error) {
-          json(res, 400, { error: error.message || 'Gagal menyimpan.' });
-        }
-        return;
-      }
-      json(res, 405, { error: 'Method tidak didukung' });
-      return;
     }
     if (pathname === '/api/config') {
       if (!this.config) { json(res, 404, { error: 'Config tidak tersedia.' }); return; }
@@ -869,28 +836,6 @@ export class ImportantWeb {
       const chat = await this.store.setArchived(workerId, decodeURIComponent(archive[1]), Boolean(body.archived));
       if (!chat) { json(res, 404, { error: 'Chat tidak ditemukan.' }); return; }
       json(res, 200, { ok: true, archived: Boolean(chat.archived) });
-      return;
-    }
-    // Toggle balasan AI per-grup (hanya worker 'me', jid grup). Opsional interval min/max.
-    const aireply = rest.match(/^chats\/([^/]+)\/aireply$/);
-    if (aireply && req.method === 'PUT') {
-      const jid = decodeURIComponent(aireply[1]);
-      if (workerId !== 'me' || !jid.endsWith('@g.us')) { json(res, 400, { error: 'Hanya untuk grup di tab Saya.' }); return; }
-      const body = await readJson(req);
-      const clamp = (v) => { const n = Math.trunc(Number(v)); return Number.isFinite(n) ? Math.min(100, Math.max(1, n)) : null; };
-      const patch = { aiReply: body.enabled ? true : undefined, isGroup: true };
-      if (body.enabled) patch.lastTs = Date.now();
-      let min = clamp(body.min);
-      let max = clamp(body.max);
-      if (min !== null || max !== null) {
-        if (min === null) min = max;
-        if (max === null) max = min;
-        if (max < min) max = min;
-        patch.aiMin = min;
-        patch.aiMax = max;
-      }
-      const chat = await this.store.updateChat(workerId, jid, patch);
-      json(res, 200, { ok: true, aiReply: Boolean(chat.aiReply), aiMin: chat.aiMin || null, aiMax: chat.aiMax || null });
       return;
     }
     const media = rest.match(/^media\/([A-Za-z0-9_-]+)$/);

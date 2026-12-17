@@ -32,7 +32,6 @@
     <div class="appbar-title"><h1>Dashboard</h1><p id="updated" class="appbar-sub" role="status"></p></div>
     <nav class="top-nav" aria-label="Navigasi">
       <a href="/" class="nav-item"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M7.9 20A9 9 0 1 0 4 16.1L2 22Z"/></svg><span>Log chat</span></a>
-      <a href="/ai" class="nav-item"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 8V4H8"/><rect x="4" y="8" width="16" height="12" rx="2"/><path d="M2 14h2M20 14h2M15 13v2M9 13v2"/></svg><span>AI</span></a>
       <a href="/saved" class="nav-item"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="m19 21-7-4-7 4V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v16z"/></svg><span>Tersimpan</span></a><a href="/status" class="nav-item" aria-current="page"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 3v16a2 2 0 0 0 2 2h16"/><path d="M18 17V9M13 17V5M8 17v-3"/></svg><span>Dashboard</span></a>
     </nav>
     <button id="refresh" type="button" class="icon-btn appbar-refresh" title="Muat ulang" aria-label="Muat ulang"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12a9 9 0 0 1 15.7-6L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-15.7 6L3 16"/><path d="M8 16H3v5"/></svg></button>
@@ -100,8 +99,9 @@
       </section>
 
       <section class="group">
-        <h2>AI</h2>
-        <div class="rows"><dl id="ai" class="kv"></dl></div>
+        <h2>Konfigurasi bot</h2>
+        <p class="group-desc">Nilai sederhana bisa diubah di sini. Tujuan grup dan penyimpanan diatur lewat <code>,setup</code> di WhatsApp.</p>
+        <div id="config-list" class="rows"></div>
       </section>
 
       <section class="group">
@@ -135,7 +135,6 @@
   </div>
   <nav class="bottom-nav" aria-label="Navigasi">
     <a href="/" class="nav-item"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M7.9 20A9 9 0 1 0 4 16.1L2 22Z"/></svg><span>Log chat</span></a>
-      <a href="/ai" class="nav-item"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 8V4H8"/><rect x="4" y="8" width="16" height="12" rx="2"/><path d="M2 14h2M20 14h2M15 13v2M9 13v2"/></svg><span>AI</span></a>
       <a href="/saved" class="nav-item"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="m19 21-7-4-7 4V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v16z"/></svg><span>Tersimpan</span></a><a href="/status" class="nav-item" aria-current="page"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 3v16a2 2 0 0 0 2 2h16"/><path d="M18 17V9M13 17V5M8 17v-3"/></svg><span>Dashboard</span></a>
   </nav>
   <p id="saved" class="toast" role="status" hidden></p>

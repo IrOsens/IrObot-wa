@@ -3,13 +3,12 @@
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { aiChatEnabled } from '../aiChat.js';
 import { AUTH_BACKUP_KEEP, createAuthBackup, listAuthBackups } from '../authBackup.js';
 import { APP_CONFIG, IMPORTANT_ROOT, LOG_DIR, ROOT_DIR } from '../config.js';
 import { UserInputError } from '../errors.js';
 import { logger } from '../logger.js';
 import { sendText } from '../messaging.js';
-import { aiChat, isBotEnabled, ollamaChat, ownerState, ownUserJid, state, workerRuntimes } from '../runtime.js';
+import { isBotEnabled, ownerState, ownUserJid, state, workerRuntimes } from '../runtime.js';
 import { formatBytes, formatDuration, getDiskInfo, getLoadAverageText } from '../tools.js';
 
 export async function handleServerInfo(jid) {
@@ -160,10 +159,9 @@ export async function collectDashboardStatus() {
     status: worker.status,
     service: worker.service || null
   }))];
-  const [authBackup, recentErrors, ollama] = await Promise.all([
+  const [authBackup, recentErrors] = await Promise.all([
     authBackupStatus().catch(() => null),
-    recentLogProblems(20).catch(() => []),
-    pingOllama().catch(() => false)
+    recentLogProblems(20).catch(() => [])
   ]);
   return {
     now,
@@ -176,13 +174,7 @@ export async function collectDashboardStatus() {
     accounts,
     backups: { data: ownerState.lastDataBackup || null, auth: authBackup },
     errors: { pending: ownerState.errorReporter?.items?.length || 0, recent: recentErrors },
-    tools: Object.fromEntries(Object.entries(ownerState.tools || {}).map(([key, value]) => [key, Boolean(value)])),
-    ai: {
-      afk: aiChatEnabled() ? aiChat.isEnabled() : null,
-      ollamaHost: ollamaChat.config?.host || '',
-      ollamaModel: ollamaChat.config?.model || '',
-      ollamaUp: ollama
-    }
+    tools: Object.fromEntries(Object.entries(ownerState.tools || {}).map(([key, value]) => [key, Boolean(value)]))
   };
 }
 
@@ -202,11 +194,4 @@ async function recentLogProblems(limit) {
     } catch { /* partial line */ }
   }
   return problems;
-}
-
-async function pingOllama() {
-  const host = String(ollamaChat.config?.host || '').replace(/\/+$/, '');
-  if (!host) return false;
-  const response = await fetch(`${host}/api/tags`, { signal: AbortSignal.timeout(2500) });
-  return response.ok;
 }
