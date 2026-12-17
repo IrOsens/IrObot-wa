@@ -25,7 +25,7 @@ export const WORKER_SERVICES = [
   },
   {
     name: 'second',
-    description: 'Ringan: hanya mengumpulkan stiker yang diterima (100 terbaru) dan mengirim notifikasi ke DM akun utama supaya HP berbunyi. Pesan lain diabaikan: tidak dicatat, tidak ada command.',
+    description: 'Ringan: hanya mengumpulkan stiker yang diterima dan mengirim notifikasi ke DM akun utama supaya HP berbunyi. Pesan lain diabaikan: tidak dicatat, tidak ada command.',
     commands: []
   },
   {

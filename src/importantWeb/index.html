@@ -12,129 +12,104 @@
 <link rel="icon" href="/icon.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="/apple-touch-icon.png">
 <link rel="stylesheet" href="/style.css">
+<link rel="stylesheet" href="/stickers.css">
 </head>
 <body>
 <section id="login" class="login" hidden>
   <form id="login-form" class="login-card" autocomplete="off">
-    <div class="lock" aria-hidden="true">
-      <svg viewBox="0 0 24 24"><path d="M12 2a5 5 0 0 0-5 5v3H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8a2 2 0 0 0-2-2h-1V7a5 5 0 0 0-5-5Zm-3 8V7a3 3 0 1 1 6 0v3H9Zm3 4a2 2 0 0 1 1 3.73V19h-2v-1.27A2 2 0 0 1 12 14Z"/></svg>
-    </div>
-    <h1>Important</h1>
-    <p>Log chat worker terenkripsi. Masukkan key dari <code>,worker key</code> di WhatsApp.</p>
-    <label for="login-key">Key worker</label>
+    <img class="login-logo" src="/icon.svg" alt="" width="64" height="64">
+    <h1>Log chat</h1>
+    <p>Masukkan key dari <code>,worker key</code> di WhatsApp.</p>
+    <label for="login-key">Key</label>
     <input id="login-key" name="key" type="password" placeholder="XXXX-XXXX-XXXX-XXXX-XXXX-XXXX" spellcheck="false" autocapitalize="characters" required>
-    <button type="submit">Buka</button>
+    <button type="submit">Masuk</button>
     <p id="login-error" class="error" role="alert"></p>
   </form>
 </section>
 
 <section id="app" class="app" hidden>
-  <header class="topbar">
-    <nav id="tabs" class="tabs" aria-label="Worker"></nav>
-    <button id="toggle-tabs" type="button" class="icon-btn tabs-toggle" aria-controls="tabs" aria-expanded="true" aria-label="Sembunyikan worker" title="Sembunyikan worker"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="m15 18-6-6 6-6"/></svg></button>
-    <div class="top-actions">
-      <div class="connection"><span id="live" class="live" role="status"></span><small id="last-live"></small></div>
-      <button id="reconnect" class="icon-btn" aria-label="Hubungkan ulang" title="Hubungkan ulang" hidden>
-        <svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12a9 9 0 0 1 15.7-6L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-15.7 6L3 16"/><path d="M8 16H3v5"/></svg>
-      </button>
-      <a href="/saved" class="icon-btn top-link" title="Media tersimpan" aria-label="Media tersimpan">
-        <svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="m19 21-7-4-7 4V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v16z"/></svg>
-      </a>
-      <a href="/status" class="icon-btn top-link" title="Dashboard" aria-label="Dashboard">
-        <svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 3v16a2 2 0 0 0 2 2h16"/><path d="M18 17V9M13 17V5M8 17v-3"/></svg>
-      </a>
-      <button id="open-settings" class="icon-btn" title="Pengaturan worker" aria-label="Pengaturan worker">
-        <svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 7h-9M14 17H5"/><circle cx="17" cy="17" r="3"/><circle cx="7" cy="7" r="3"/></svg>
-      </button>
-      <button id="logout" class="icon-btn" title="Keluar" aria-label="Keluar">
-        <svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><path d="m16 17 5-5-5-5M21 12H9"/></svg>
-      </button>
-    </div>
+  <header class="appbar">
+    <div class="appbar-title"><h1>Log chat</h1><p class="appbar-sub"><span id="live" role="status"></span><span id="last-live"></span></p></div>
+    <nav class="top-nav" aria-label="Navigasi">
+      <a href="/" class="nav-item" aria-current="page"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M7.9 20A9 9 0 1 0 4 16.1L2 22Z"/></svg><span>Log chat</span></a>
+      <a href="/saved" class="nav-item"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="m19 21-7-4-7 4V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v16z"/></svg><span>Tersimpan</span></a>
+      <a href="/stickers" class="nav-item"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M15.5 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V8.5L15.5 3Z"/><path d="M15 3v4a2 2 0 0 0 2 2h4"/><path d="M8 13h.01M16 13h.01"/><path d="M10 16.5s.8 1 2 1 2-1 2-1"/></svg><span>Stiker</span></a>
+      <a href="/status" class="nav-item"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 3v16a2 2 0 0 0 2 2h16"/><path d="M18 17V9M13 17V5M8 17v-3"/></svg><span>Dashboard</span></a>
+    </nav>
+    <button id="reconnect" type="button" class="icon-btn" title="Hubungkan ulang" aria-label="Hubungkan ulang" hidden><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12a9 9 0 0 1 15.7-6L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-15.7 6L3 16"/><path d="M8 16H3v5"/></svg></button>
+    <button id="open-settings" type="button" class="icon-btn" title="Pengaturan" aria-label="Pengaturan"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 7h-9M14 17H5"/><circle cx="17" cy="17" r="3"/><circle cx="7" cy="7" r="3"/></svg></button>
+    <button id="logout" type="button" class="icon-btn" title="Keluar" aria-label="Keluar"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><path d="m16 17 5-5-5-5M21 12H9"/></svg></button>
   </header>
+  <div class="worker-bar">
+    <nav id="tabs" class="tabs" aria-label="Akun"></nav>
+    <button id="toggle-tabs" type="button" class="icon-btn" aria-controls="tabs" aria-expanded="true" aria-label="Sembunyikan worker" title="Sembunyikan worker"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="m15 18-6-6 6-6"/></svg></button>
+  </div>
 
   <div class="layout">
     <aside class="sidebar">
-      <div class="worker-card" id="worker-card"></div>
       <div class="search">
-        <label for="search">Cari chat</label>
-        <input id="search" type="search" placeholder="Nama, nomor, atau pesan terakhir">
-        <button id="open-search" class="btn-plain">Cari riwayat pesan</button>
+        <input id="search" class="field" type="search" placeholder="Cari chat" aria-label="Cari chat: nama, nomor, atau pesan terakhir" autocomplete="off">
+        <button id="open-search" type="button" class="btn ghost" title="Cari di seluruh riwayat pesan akun ini">Cari pesan</button>
       </div>
       <button id="archive-toggle" type="button" class="archive-toggle" hidden></button>
       <p id="archive-error" class="archive-error" role="alert" hidden></p>
       <ul id="chat-list" class="chat-list"></ul>
       <div id="chat-feedback" class="empty" hidden>
         <p id="chat-empty" role="status"></p>
-        <button id="retry-chats" class="btn-plain" hidden>Coba lagi</button>
+        <button id="retry-chats" type="button" class="btn ghost sm" hidden>Coba lagi</button>
       </div>
     </aside>
 
     <main class="chat" id="chat">
       <div id="chat-placeholder" class="placeholder">
-        <div class="placeholder-art" aria-hidden="true"><svg class="i" viewBox="0 0 24 24"><path d="M7.9 20A9 9 0 1 0 4 16.1L2 22Z"/></svg></div>
+        <svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M7.9 20A9 9 0 1 0 4 16.1L2 22Z"/></svg>
         <h2>Pilih chat</h2>
-        <p>Semua pesan masuk dan keluar worker tercatat di sini, terenkripsi di server.</p>
+        <p>Pesan masuk dan keluar akun ini tercatat di sini, terenkripsi di server.</p>
       </div>
       <div id="chat-view" class="chat-view" hidden>
         <header class="chat-header">
-          <button id="back" class="icon-btn back" aria-label="Kembali">
-            <svg viewBox="0 0 24 24"><path d="M20 11H7.8l5.6-5.6L12 4l-8 8 8 8 1.4-1.4L7.8 13H20v-2Z"/></svg>
-          </button>
+          <button id="back" type="button" class="icon-btn back" title="Kembali ke daftar chat" aria-label="Kembali ke daftar chat"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="m12 19-7-7 7-7"/><path d="M19 12H5"/></svg></button>
           <div id="chat-avatar" class="avatar"></div>
           <div class="chat-title">
             <strong id="chat-name"></strong>
             <span id="chat-sub"></span>
           </div>
-          <div class="chat-actions">
-            <button id="export-chat" class="icon-btn" title="Ekspor chat" aria-label="Ekspor chat">
-              <svg viewBox="0 0 24 24"><path d="M11 3h2v9.2l3.3-3.3 1.4 1.4L12 16 6.3 10.3l1.4-1.4 3.3 3.3V3ZM5 18h14v2H5v-2Z"/></svg>
-            </button>
-            <label class="switch" title="Catat log chat ini">
-              <input id="chat-logging" type="checkbox" checked>
-              <span class="slider" aria-hidden="true"></span>
-              <span class="switch-label" id="chat-logging-label">Log</span>
-            </label>
+          <button id="chat-tools-toggle" type="button" class="icon-btn chat-tools-toggle" aria-controls="chat-tools" aria-expanded="false" title="Menu chat" aria-label="Menu chat"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="5" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="12" cy="19" r="1"/></svg></button>
+          <div id="chat-tools" class="chat-tools">
+            <form id="history-form">
+              <label for="history-date">Ke tanggal</label>
+              <input id="history-date" class="field" type="date" required>
+              <button class="btn ghost sm">Buka</button>
+            </form>
+            <button id="open-gallery" type="button" class="btn ghost sm"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.1-3.1a2 2 0 0 0-2.8 0L6 21"/></svg>Media</button>
+            <button id="export-chat" type="button" class="btn ghost sm" title="Ekspor chat"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12M7 10l5 5 5-5M4 20h16"/></svg>Ekspor</button>
+            <label class="switch" title="Catat log chat ini"><input id="chat-logging" type="checkbox" class="toggle" checked><span id="chat-logging-label">Log</span></label>
           </div>
         </header>
-        <div class="history-tools">
-          <button id="open-gallery" class="btn-plain">Media</button>
-          <form id="history-form">
-            <label for="history-date">Ke tanggal</label>
-            <input id="history-date" type="date" required>
-            <button class="btn-plain">Buka</button>
-          </form>
-          <button id="latest" class="btn-plain">Terbaru</button>
+        <p id="history-context" class="history-context" role="status" hidden></p>
+        <div class="messages-wrap">
+          <div id="messages" class="messages" tabindex="0" role="log" aria-live="off" aria-label="Riwayat pesan"></div>
+          <button id="latest" type="button" class="icon-btn latest" title="Ke pesan terbaru" aria-label="Ke pesan terbaru" hidden><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button>
         </div>
-        <p id="history-context" role="status" hidden></p>
-        <div id="messages" class="messages" tabindex="0" aria-label="Riwayat pesan"></div>
         <footer class="composer" id="composer">
           <div id="compose-log" class="compose-log" hidden>
-            <div class="compose-log-head"><strong>Log bot</strong><span>tidak dikirim ke WhatsApp</span><button type="button" id="compose-log-close" class="icon-btn" aria-label="Tutup log">✕</button></div>
+            <div class="compose-log-head"><strong>Log bot</strong><span>tidak dikirim ke WhatsApp</span><button type="button" id="compose-log-close" class="icon-btn" aria-label="Tutup log"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button></div>
             <pre id="compose-log-body"></pre>
             <div id="compose-log-media" class="compose-log-media"></div>
           </div>
           <div id="compose-reply" class="compose-reply" hidden>
             <div><strong id="compose-reply-name"></strong><span id="compose-reply-text"></span></div>
-            <button type="button" id="compose-reply-cancel" class="icon-btn" aria-label="Batal balas">✕</button>
+            <button type="button" id="compose-reply-cancel" class="icon-btn" aria-label="Batal balas"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
           </div>
           <div id="compose-file" class="compose-file" hidden>
             <span id="compose-file-name"></span>
-            <button type="button" id="compose-file-cancel" class="icon-btn" aria-label="Hapus lampiran">✕</button>
+            <button type="button" id="compose-file-cancel" class="icon-btn" aria-label="Hapus lampiran"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
           </div>
-          <div id="sticker-panel" class="sticker-panel" hidden>
-            <div id="sticker-tabs" class="sticker-tabs" role="tablist" aria-label="Koleksi stiker"></div>
-            <p id="sticker-hint" class="sticker-hint"></p>
-            <form id="gif-form" class="gif-form" role="search" hidden>
-              <input id="gif-query" type="search" maxlength="100" placeholder="Cari GIF di KLIPY dan GIPHY" aria-label="Cari GIF" enterkeyhint="search">
-              <select id="gif-as" aria-label="Kirim sebagai"><option value="sticker">Stiker</option><option value="gif">GIF</option></select>
-              <button class="btn">Cari</button>
-            </form>
-            <div id="sticker-grid" class="sticker-grid" role="tabpanel" aria-labelledby="sticker-tabs"></div>
-          </div>
+          <section id="sticker-panel" class="sticker-panel" aria-label="Stiker" hidden></section>
           <form id="compose-form" class="compose-form" autocomplete="off">
-            <label class="icon-btn compose-attach" title="Tambah media" aria-label="Tambah media">
-              <svg viewBox="0 0 24 24"><path d="M16.5 6.5v10a4.5 4.5 0 0 1-9 0V5a3 3 0 0 1 6 0v10.5a1.5 1.5 0 0 1-3 0V6.5H9v9a3 3 0 0 0 6 0V5a4.5 4.5 0 0 0-9 0v11.5a6 6 0 0 0 12 0v-10h-1.5Z"/></svg>
-              <input id="compose-input-file" type="file" hidden>
+            <label class="icon-btn compose-attach" title="Tambah media">
+              <svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="m21.4 11.1-9.2 9.2a6 6 0 0 1-8.5-8.5l9.2-9.2a4 4 0 0 1 5.7 5.7l-9.2 9.2a2 2 0 0 1-2.8-2.8l8.5-8.5"/></svg>
+              <input id="compose-input-file" class="sr-only" type="file" aria-label="Tambah media">
             </label>
             <button type="button" id="compose-sticker" class="icon-btn compose-attach" title="Stiker" aria-label="Stiker" aria-expanded="false" aria-controls="sticker-panel">
               <svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M15.5 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V8.5L15.5 3Z"/><path d="M15 3v4a2 2 0 0 0 2 2h4"/><path d="M8 13h.01M16 13h.01"/><path d="M10 16.5s.8 1 2 1 2-1 2-1"/></svg>
@@ -142,9 +117,9 @@
             <button type="button" id="compose-dfm" class="icon-btn compose-attach compose-dfm" aria-pressed="false" title="Mode biasa: pesan tetap ada di HP. Klik untuk mode hapus untuk saya." aria-label="Mode hapus untuk saya">
               <svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M7.9 20A9 9 0 1 0 4 16.1L2 22Z"/></svg>
             </button>
-            <textarea id="compose-text" rows="1" placeholder="Ketik pesan atau ,command" aria-label="Pesan"></textarea>
+            <textarea id="compose-text" rows="1" placeholder="Pesan atau ,command" aria-label="Pesan"></textarea>
             <button id="compose-send" class="icon-btn compose-send" title="Kirim" aria-label="Kirim">
-              <svg viewBox="0 0 24 24"><path d="M3 20.5V14l9-2-9-2V3.5L22 12 3 20.5Z"/></svg>
+              <svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/></svg>
             </button>
           </form>
           <p id="compose-status" class="compose-status" role="status" hidden></p>
@@ -154,46 +129,73 @@
   </div>
   <nav class="bottom-nav" aria-label="Navigasi">
     <a href="/" class="nav-item" aria-current="page"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M7.9 20A9 9 0 1 0 4 16.1L2 22Z"/></svg><span>Log chat</span></a>
-    <a href="/saved" class="nav-item"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="m19 21-7-4-7 4V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v16z"/></svg><span>Tersimpan</span></a><a href="/status" class="nav-item"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 3v16a2 2 0 0 0 2 2h16"/><path d="M18 17V9M13 17V5M8 17v-3"/></svg><span>Dashboard</span></a>
+    <a href="/saved" class="nav-item"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="m19 21-7-4-7 4V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v16z"/></svg><span>Tersimpan</span></a>
+    <a href="/stickers" class="nav-item"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M15.5 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V8.5L15.5 3Z"/><path d="M15 3v4a2 2 0 0 0 2 2h4"/><path d="M8 13h.01M16 13h.01"/><path d="M10 16.5s.8 1 2 1 2-1 2-1"/></svg><span>Stiker</span></a>
+    <a href="/status" class="nav-item"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 3v16a2 2 0 0 0 2 2h16"/><path d="M18 17V9M13 17V5M8 17v-3"/></svg><span>Dashboard</span></a>
   </nav>
 </section>
 
-<dialog id="settings" class="settings" aria-labelledby="settings-title">
+<dialog id="settings" class="settings wide" aria-labelledby="settings-title">
   <div class="settings-body">
     <div class="dialog-heading"><h2 id="settings-title">Pengaturan</h2><button type="button" class="icon-btn" data-close="settings" title="Tutup" aria-label="Tutup"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button></div>
-    <p id="settings-usage" class="muted" role="status"></p>
-    <div class="fields">
-      <label>Tema <select id="theme"><option value="system">Ikuti perangkat</option><option value="light">Terang</option><option value="dark">Gelap</option></select></label>
-      <label>Teks chat <select id="text-size"><option value="normal">Normal</option><option value="large">Besar</option><option value="extra">Sangat besar</option></select></label>
-      <label>Kepadatan <select id="density"><option value="normal">Normal</option><option value="compact">Rapat</option></select></label>
+    <div id="settings-tabs" class="filter-tabs" role="group" aria-label="Bagian pengaturan">
+      <button type="button" data-section="account" aria-pressed="true">Akun ini</button>
+      <button type="button" data-section="service" aria-pressed="false">Service</button>
+      <button type="button" data-section="notify" aria-pressed="false">Notifikasi</button>
+      <button type="button" data-section="display" aria-pressed="false">Tampilan</button>
     </div>
     <p id="settings-error" class="error" role="alert" hidden></p>
-    <label class="toggle">
-      <input id="retention" type="checkbox">
-      <span>
-        <strong>Auto-hapus 7 hari</strong>
-        <small>Pesan dan media yang lebih lama dari 7 hari dihapus otomatis.</small>
-      </span>
-    </label>
-    <section class="service-panel" aria-labelledby="service-title">
-      <strong id="service-title">Service worker</strong>
-      <small>Hanya worker dengan service <b>important</b> atau <b>second</b> yang chatnya dicatat. <b>second</b> juga mengirim notifikasi (trigger word, reminder, notifikasi bot) ke WhatsApp akun utama supaya HP berbunyi. Ganti ke service lain atau "Tanpa service" untuk berhenti mencatat; log lama tetap ada dan pencatatan lanjut lagi saat dikembalikan.</small>
-      <p id="service-status" class="muted" role="status"></p>
-      <div id="service-list" class="service-list"></div>
-    </section>
-    <section class="service-panel notify-panel" aria-labelledby="notify-title">
-      <strong id="notify-title">Notifikasi</strong>
-      <small>Notifikasi browser untuk pesan masuk, selama Web UI terbuka (juga di latar belakang). Pilih per akun: semua pesan, atau hanya pesan yang mengandung trigger word.</small>
-      <div class="notify-permission">
-        <span id="notify-permission-text" class="muted"></span>
-        <button id="notify-permission" type="button" class="btn-plain">Izinkan notifikasi browser</button>
+
+    <section data-section="account" class="group" aria-labelledby="account-title">
+      <h2 id="account-title"><span id="settings-account"></span><span class="pill ok scope">hanya akun ini</span></h2>
+      <p class="group-desc">Untuk mengatur akun lain, buka dulu tab akunnya di bagian atas Log chat.</p>
+      <div class="rows">
+        <label class="set-row">
+          <span class="row-text"><strong>Auto-hapus 7 hari</strong><small id="retention-help"></small></span>
+          <input id="retention" type="checkbox" class="toggle">
+        </label>
       </div>
-      <p id="notify-status" class="muted" role="status"></p>
-      <div id="notify-list" class="service-list"></div>
-      <label class="notify-triggers">Trigger word <small>Satu per baris, cocok per kata utuh (huruf besar/kecil sama). Juga dikirim ke WhatsApp akun utama lewat worker second.</small>
-        <textarea id="notify-triggers" rows="3" placeholder="paket"></textarea>
-      </label>
-      <button id="notify-triggers-save" type="button" class="btn-plain">Simpan trigger</button>
+      <div class="rows">
+        <dl id="usage-list" class="kv"></dl>
+        <p id="settings-usage" class="empty-note" role="status"></p>
+      </div>
+    </section>
+
+    <section data-section="service" class="group" aria-labelledby="service-title" hidden>
+      <h2 id="service-title">Service worker<span class="pill ok scope">semua worker</span></h2>
+      <p class="group-desc"><b>important</b>: chat dicatat di Web UI. <b>second</b>: hanya mengumpulkan stiker dan mengirim notifikasi ke WhatsApp akun utama, chatnya tidak dicatat. Dengan service lain atau tanpa service chat juga tidak dicatat. Log lama tetap tersimpan.</p>
+      <p id="service-status" class="group-desc" role="status"></p>
+      <div id="service-list" class="rows"></div>
+      <p class="group-desc settings-note"><b>Command default</b>: worker dan chat yang dibuka dengan <code>,allow here on</code> boleh memakai command bawaan (<code>,s</code>, <code>,sb</code>, <code>,m</code>, <code>,dl</code> …). Worker tanpa service selalu bisa, second tidak punya command.</p>
+    </section>
+
+    <section data-section="notify" class="group" aria-labelledby="notify-title" hidden>
+      <h2 id="notify-title">Notifikasi<span class="pill ok scope">semua akun</span></h2>
+      <p class="group-desc">Muncul di browser untuk pesan masuk selama Web UI terbuka, juga di latar belakang.</p>
+      <div class="rows">
+        <div class="set-row">
+          <span class="row-text"><strong>Notifikasi browser</strong><small id="notify-permission-text"></small></span>
+          <button id="notify-permission" type="button" class="btn ghost sm">Izinkan</button>
+        </div>
+      </div>
+      <div id="notify-list" class="rows"></div>
+      <div class="rows pad">
+        <label class="notify-triggers">Trigger word <small>Satu per baris, cocok per kata utuh, huruf besar/kecil sama.</small>
+          <textarea id="notify-triggers" class="field" rows="3" placeholder="paket"></textarea>
+        </label>
+        <div class="group-actions"><button id="notify-triggers-save" type="button" class="btn">Simpan trigger</button></div>
+      </div>
+      <p id="notify-status" class="group-desc settings-note" role="status"></p>
+    </section>
+
+    <section data-section="display" class="group" aria-labelledby="display-title" hidden>
+      <h2 id="display-title">Tampilan<span class="pill ok scope">browser ini</span></h2>
+      <p class="group-desc">Tersimpan di browser ini. Tema berlaku di semua halaman.</p>
+      <div class="rows">
+        <label class="set-row"><span class="row-text"><strong>Tema</strong></span><select id="theme"><option value="system">Ikuti perangkat</option><option value="light">Terang</option><option value="dark">Gelap</option></select></label>
+        <label class="set-row"><span class="row-text"><strong>Ukuran teks chat</strong></span><select id="text-size"><option value="normal">Normal</option><option value="large">Besar</option><option value="extra">Sangat besar</option></select></label>
+        <label class="set-row"><span class="row-text"><strong>Kepadatan daftar</strong></span><select id="density"><option value="normal">Normal</option><option value="compact">Rapat</option></select></label>
+      </div>
     </section>
   </div>
 </dialog>
@@ -210,10 +212,10 @@
       <label class="full">Orang tertentu <input type="search" name="sender" maxlength="80" list="sender-options" placeholder="Nama atau nomor pengirim, mis. Budi atau 0812…"></label>
       <datalist id="sender-options"></datalist>
       <label>Status <select name="status"><option value="">Semua</option><option value="edited">Diedit</option><option value="deleted">Dihapus</option></select></label>
-      <button class="action-button">Cari</button>
+      <button class="btn">Cari</button>
     </form>
     <div id="search-results" class="result-list"></div>
-    <div id="search-feedback" class="feedback"><p role="status"></p><button type="button" class="btn-plain" hidden></button></div>
+    <div id="search-feedback" class="feedback"><p role="status"></p><button type="button" class="btn ghost sm" hidden></button></div>
   </div>
 </dialog>
 
@@ -226,7 +228,7 @@
       <button type="button" data-kind="sticker">Stiker</button>
     </div>
     <div id="gallery-results" class="media-grid"></div>
-    <div id="gallery-feedback" class="feedback"><p role="status"></p><button type="button" class="btn-plain" hidden></button></div>
+    <div id="gallery-feedback" class="feedback"><p role="status"></p><button type="button" class="btn ghost sm" hidden></button></div>
   </div>
 </dialog>
 
@@ -240,7 +242,7 @@
       <label>Format <select name="format"><option value="txt">TXT</option><option value="json">JSON</option></select></label>
     </div>
     <p id="export-error" class="error" role="alert" hidden></p>
-    <div class="settings-actions"><button type="button" class="btn-plain" data-close="export-dialog">Batal</button><button class="action-button">Unduh</button></div>
+    <div class="settings-actions"><button type="button" class="btn ghost" data-close="export-dialog">Batal</button><button id="export-submit" class="btn">Unduh</button></div>
   </form>
 </dialog>
 
@@ -248,18 +250,16 @@
   <form id="purge-form" class="settings-body">
     <div class="dialog-heading"><h2 id="purge-title">Hapus worker</h2><button type="button" class="icon-btn" data-close="purge-dialog" title="Tutup" aria-label="Tutup"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button></div>
     <p id="purge-description"></p>
-    <label for="purge-confirm">Ketik <strong id="purge-name"></strong> untuk mengonfirmasi</label>
-    <input id="purge-confirm" required autocomplete="off">
+    <div class="fields"><label class="full"><span>Ketik <strong id="purge-name"></strong> untuk mengonfirmasi</span> <input id="purge-confirm" required autocomplete="off"></label></div>
     <p id="purge-error" class="error" role="alert" hidden></p>
-    <div class="settings-actions"><button type="button" class="btn-plain" data-close="purge-dialog">Batal</button><button id="purge-submit" class="btn-danger" disabled>Hapus permanen</button></div>
+    <div class="settings-actions"><button type="button" class="btn ghost" data-close="purge-dialog">Batal</button><button id="purge-submit" class="btn danger" disabled>Hapus permanen</button></div>
   </form>
 </dialog>
 
 <dialog id="viewer" class="viewer" aria-label="Penampil foto">
-  <form method="dialog"><button class="viewer-close">Tutup foto</button></form>
+  <button type="button" class="icon-btn" data-close="viewer" title="Tutup foto" aria-label="Tutup foto"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
   <img id="viewer-image" alt="Foto dari percakapan">
 </dialog>
-<div id="toasts" class="toasts" aria-live="polite"></div>
 <script src="/pwa.js"></script>
 <script src="/app.js" type="module"></script>
 </body>

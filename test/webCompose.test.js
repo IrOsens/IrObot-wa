@@ -249,6 +249,11 @@ test('a library sticker is sent from the tab account, quoting when asked, and mo
     assert.equal(Buffer.compare(sent[0].content.sticker, webp), 0);
     assert.equal(sent[0].options.quoted.key.id, 'T1');
     assert.equal((await library.list()).accounts.me[0].id, entry.id, 'used sticker is back on top');
+    // From the All, Favorites or a pack tab (no account): it moves up wherever it is.
+    await library.add(5, webp);
+    await library.add(5, Buffer.from('newer'));
+    await sendStickerFromWeb('me', jid, { sticker: entry.id, from: null });
+    assert.equal((await library.view()).all[0], entry.id);
     await assert.rejects(sendStickerFromWeb('me', jid, { sticker: 'f'.repeat(32) }), /tidak ditemukan/);
   });
 });

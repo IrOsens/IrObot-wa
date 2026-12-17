@@ -1,69 +1,24 @@
-'use strict';
-const HEADERS = { 'x-requested-with': 'iw', 'content-type': 'application/json' };
+import { $, ICONS, accountInitials, api, bindLogin, button, confirmDialog, el, formatBytes, icon, onUnauthorized, showPanel, toast } from './ui.js';
+
 const REFRESH_MS = 10_000;
-const $ = (id) => document.getElementById(id);
 const fmtTime = new Intl.DateTimeFormat('id-ID', { dateStyle: 'medium', timeStyle: 'short', timeZone: 'Asia/Jakarta' });
 const fmtClock = new Intl.DateTimeFormat('id-ID', { timeStyle: 'medium', timeZone: 'Asia/Jakarta' });
 let current = null;
 let timer = null;
 
-async function api(path, method = 'GET', body) {
-  const res = await fetch(path, { method, headers: HEADERS, credentials: 'same-origin', body: body ? JSON.stringify(body) : undefined });
-  if (res.status === 401) { showLogin(); throw new Error('unauth'); }
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(data.error || `Error ${res.status}`);
-  return data;
-}
-
-function showLogin() { clearTimeout(timer); $('login').hidden = false; $('panel').hidden = true; }
-function showPanel() { $('login').hidden = true; $('panel').hidden = false; }
-
-function toast(message) {
-  const box = $('saved');
-  box.textContent = message;
-  box.hidden = false;
-  setTimeout(() => { box.hidden = true; }, 3000);
-}
-
-function bytes(value) {
-  if (!Number.isFinite(value)) return '-';
-  const units = ['B', 'KB', 'MB', 'GB', 'TB'];
-  let size = value;
-  let unit = 0;
-  while (size >= 1024 && unit < units.length - 1) { size /= 1024; unit += 1; }
-  return `${size.toFixed(size >= 10 || unit === 0 ? 0 : 1)} ${units[unit]}`;
-}
+onUnauthorized(() => { clearTimeout(timer); showPanel(false); });
+const fail = (error) => { if (!error.unauth) toast(`Gagal: ${error.message}`, { error: true }); };
 
 function duration(seconds) {
   const s = Math.floor(seconds);
   const d = Math.floor(s / 86400);
   const h = Math.floor((s % 86400) / 3600);
   const m = Math.floor((s % 3600) / 60);
-  return [d && `${d}h`, h && `${h}j`, `${m}m`].filter(Boolean).join(' ');
+  return [d && `${d} hari`, h && `${h} jam`, `${m} mnt`].filter(Boolean).join(' ');
 }
 
 function fmtWhen(ts) {
   return ts ? fmtTime.format(new Date(ts)) : 'belum ada';
-}
-
-const el = (tag, className, text) => {
-  const node = document.createElement(tag);
-  if (className) node.className = className;
-  if (text != null) node.textContent = text;
-  return node;
-};
-const ICONS = {
-  ok: '<path d="M20 6 9 17l-5-5"/>',
-  warn: '<path d="M12 9v4M12 17h.01"/><path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0Z"/>',
-  bad: '<circle cx="12" cy="12" r="10"/><path d="m15 9-6 6M9 9l6 6"/>'
-};
-function icon(paths) {
-  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-  svg.setAttribute('viewBox', '0 0 24 24');
-  svg.setAttribute('class', 'i');
-  svg.setAttribute('aria-hidden', 'true');
-  svg.innerHTML = paths;
-  return svg;
 }
 
 function kv(id, rows) {
@@ -107,7 +62,7 @@ function findIssues(data) {
   for (const disk of data.disks) {
     if (disk.missing) { issues.push(['warn', `Disk ${disk.label} tidak terbaca.`]); continue; }
     const percent = Math.round((disk.used / disk.size) * 100);
-    if (percent >= 90) issues.push(['bad', `Disk ${disk.label} ${percent}% penuh, sisa ${bytes(disk.free)}.`]);
+    if (percent >= 90) issues.push(['bad', `Disk ${disk.label} ${percent}% penuh, sisa ${formatBytes(disk.free)}.`]);
     else if (percent >= 80) issues.push(['warn', `Disk ${disk.label} ${percent}% penuh.`]);
   }
   const auth = data.backups.auth;
@@ -122,8 +77,8 @@ function findIssues(data) {
 function renderVerdict(data) {
   const issues = findIssues(data);
   const tone = issues.some(([level]) => level === 'bad') ? 'bad' : issues.length ? 'warn' : 'ok';
-  $('verdict').className = `verdict tone-${tone}`;
-  $('verdict-icon').replaceChildren(icon(ICONS[tone]));
+  $('verdict').className = `verdict ${tone}`;
+  $('verdict-icon').replaceChildren(icon({ ok: ICONS.check, warn: ICONS.warn, bad: ICONS.close }[tone]));
   $('verdict-title').textContent = issues.length ? `${issues.length} hal perlu dicek` : 'Semua berjalan normal';
   const online = data.accounts.filter((account) => account.connected).length;
   $('verdict-sub').textContent = `${data.bot.enabled ? 'Bot aktif' : 'Bot di-pause'} ${duration(data.bot.uptime)}, ${online} dari ${data.accounts.length} akun terhubung.`;
@@ -135,12 +90,12 @@ function render(data) {
   $('updated').textContent = `Diperbarui ${fmtClock.format(new Date(data.now))}`;
   renderVerdict(data);
 
-  $('accounts').replaceChildren(...data.accounts.map((account) => {
+  const initials = accountInitials(data.accounts.map((account) => account.name));
+  $('accounts').replaceChildren(...data.accounts.map((account, index) => {
     const li = el('li', `account ${account.connected ? 'online' : 'offline'}`);
-    const initials = (account.name || '?').split(/\s+/).map((word) => word[0]).join('').slice(0, 2).toUpperCase();
     const text = el('span', 'row-text');
     text.append(el('strong', '', account.name), el('small', '', [account.phone ? `+${account.phone}` : '', account.id === 'me' ? 'akun utama' : `worker ${account.id}, ${account.service || 'tanpa layanan'}`].filter(Boolean).join(', ')));
-    li.append(el('span', 'avatar-sm', initials), text, el('span', `pill ${account.connected ? 'ok' : 'bad'}`, account.connected ? 'Online' : 'Offline'));
+    li.append(el('span', 'avatar-sm', initials[index]), text, el('span', `pill ${account.connected ? 'ok' : 'bad'}`, account.connected ? 'Online' : 'Offline'));
     return li;
   }));
 
@@ -155,27 +110,27 @@ function render(data) {
   const usedMem = data.system.totalMem - data.system.freeMem;
   const load = data.system.load[0] / Math.max(1, data.system.cpus);
   $('system').replaceChildren(
-    meter('RAM server', `${bytes(usedMem)} dari ${bytes(data.system.totalMem)}`, Math.round((usedMem / data.system.totalMem) * 100), `Bot memakai ${bytes(data.system.rss)}`),
+    meter('RAM server', `${formatBytes(usedMem)} dari ${formatBytes(data.system.totalMem)}`, Math.round((usedMem / data.system.totalMem) * 100), `Bot memakai ${formatBytes(data.system.rss)}`),
     meter('Beban CPU', `${Math.round(load * 100)}%`, Math.min(100, Math.round(load * 100)), `Rata-rata 1, 5, 15 menit: ${data.system.load.map((n) => n.toFixed(2)).join(', ')} di ${data.system.cpus} CPU`),
     (() => { const row = el('dl', 'kv'); const inner = el('div', 'kv-row'); inner.append(el('dt', '', 'Server menyala'), el('dd', '', duration(data.system.hostUptime))); row.append(inner); return row; })()
   );
 
   $('disks').replaceChildren(...data.disks.map((disk) => {
     if (disk.missing) return meter(disk.label, 'tidak terbaca', 0, disk.path);
-    return meter(disk.label, `sisa ${bytes(disk.free)} dari ${bytes(disk.size)}`, Math.round((disk.used / disk.size) * 100), disk.path);
+    return meter(disk.label, `sisa ${formatBytes(disk.free)} dari ${formatBytes(disk.size)}`, Math.round((disk.used / disk.size) * 100), disk.path);
   }));
 
   const auth = data.backups.auth;
   kv('backups', [
     ['Backup data', data.backups.data ? `${fmtWhen(data.backups.data.at)}, ${data.backups.data.files.length} file` : 'belum sejak bot menyala'],
-    ['Backup sesi', auth?.last ? `${fmtWhen(auth.last.at)}, ${bytes(auth.last.size)}` : 'belum ada', auth?.last ? '' : 'warn'],
+    ['Backup sesi', auth?.last ? `${fmtWhen(auth.last.at)}, ${formatBytes(auth.last.size)}` : 'belum ada', auth?.last ? '' : 'warn'],
     ['Salinan sesi', auth ? `${auth.count} arsip` : '-'],
     ['Folder', auth?.dir || 'belum diset']
   ]);
 
   $('tools').replaceChildren(...Object.entries(data.tools).map(([name, ok]) => {
     const chip = el('li', `chip ${ok ? 'ok' : 'off'}`);
-    chip.append(icon(ok ? ICONS.ok : '<path d="M18 6 6 18M6 6l12 12"/>'), document.createTextNode(name));
+    chip.append(icon(ok ? ICONS.check : ICONS.close), document.createTextNode(name));
     chip.title = ok ? `${name} terpasang` : `${name} tidak ditemukan`;
     return chip;
   }));
@@ -200,37 +155,37 @@ async function load() {
   clearTimeout(timer);
   try {
     render(await api('/api/status'));
-    showPanel();
+    showPanel(true);
   } catch (error) {
-    if (error.message === 'unauth') return;
+    if (error.unauth) return;
     $('updated').textContent = `Gagal memuat: ${error.message}`;
     if (!current) {
-      $('verdict').className = 'verdict tone-bad';
+      $('verdict').className = 'verdict bad';
       $('verdict-title').textContent = 'Server bot tidak menjawab';
       $('verdict-sub').textContent = 'Coba lagi beberapa detik lagi. Kalau tetap gagal, cek service irobot-wa di server.';
     }
-    showPanel();
+    showPanel(true);
   }
   timer = setTimeout(load, REFRESH_MS);
 }
 
-async function action(name, button) {
-  button.disabled = true;
+async function action(name, control) {
+  control.disabled = true;
   try {
-    const result = await api('/api/status/action', 'POST', { action: name });
+    const result = await api('/api/status/action', { method: 'POST', body: { action: name } });
     toast(result.message || 'Selesai.');
     await load();
   } catch (error) {
-    if (error.message !== 'unauth') toast(`Gagal: ${error.message}`);
+    fail(error);
   } finally {
-    button.disabled = false;
+    control.disabled = false;
   }
 }
 
-$('toggle-bot').addEventListener('click', (event) => {
+$('toggle-bot').addEventListener('click', async () => {
   const pausing = current?.bot.enabled;
-  if (pausing && !window.confirm('Pause bot? Command dan otomatisasi berhenti sampai dilanjutkan.')) return;
-  action(pausing ? 'pause' : 'resume', event.currentTarget);
+  if (pausing && !await confirmDialog({ title: 'Pause bot?', text: 'Command dan otomatisasi berhenti sampai dilanjutkan.', action: 'Pause bot' })) return;
+  action(pausing ? 'pause' : 'resume', $('toggle-bot'));
 });
 $('refresh').addEventListener('click', () => load());
 $('backup-auth').addEventListener('click', (event) => action('backup-auth', event.currentTarget));
@@ -260,11 +215,14 @@ $('backup-form').addEventListener('submit', async (event) => {
   $('backup-save').disabled = true;
   showError('backup-error');
   try {
-    renderBackup(await api('/api/backup', 'PUT', { mode: $('backup-mode').value, path: $('backup-path').value.trim(), authDir: $('backup-auth-dir').value.trim() }));
+    renderBackup(await api('/api/backup', {
+      method: 'PUT',
+      body: { mode: $('backup-mode').value, path: $('backup-path').value.trim(), authDir: $('backup-auth-dir').value.trim() }
+    }));
     toast('Folder backup disimpan.');
     load();
   } catch (error) {
-    if (error.message !== 'unauth') showError('backup-error', error.message);
+    if (!error.unauth) showError('backup-error', error.message);
   } finally {
     $('backup-save').disabled = false;
   }
@@ -279,6 +237,15 @@ function renderConfig({ items }) {
     const text = el('span', 'row-text');
     text.append(el('strong', '', item.label || item.key));
     row.append(text);
+    // Lowering this one can delete stickers, so it is only changed where that is confirmed.
+    if (item.key === 'stickers.maxPerAccount') {
+      const link = el('a', 'set-row link-row');
+      link.href = '/stickers';
+      text.append(el('small', '', 'Diubah di halaman Stiker.'));
+      link.append(text, el('span', 'row-value', item.value === '-' ? 'Unlimited' : item.value), el('span', 'chevron', '›'));
+      box.append(link);
+      return;
+    }
     if (!item.editable) {
       text.append(el('small', '', 'Diubah lewat ,setup di WhatsApp.'));
       row.append(el('span', 'row-value', item.value));
@@ -286,8 +253,8 @@ function renderConfig({ items }) {
       return;
     }
     const persist = async (value) => {
-      try { await api('/api/config', 'PUT', { key: item.key, value }); toast(`${item.label || item.key} disimpan.`); }
-      catch (error) { if (error.message !== 'unauth') toast(error.message); }
+      try { await api('/api/config', { method: 'PUT', body: { key: item.key, value } }); toast(`${item.label || item.key} disimpan.`); }
+      catch (error) { fail(error); }
     };
     // A switch saves on change like the other switches on this page; values need an explicit save.
     if (item.type === 'boolean') {
@@ -305,9 +272,7 @@ function renderConfig({ items }) {
     if (input.type === 'number') { input.step = 'any'; input.min = '0'; }
     input.value = item.value;
     input.setAttribute('aria-label', item.label || item.key);
-    const save = el('button', 'btn ghost sm', 'Simpan');
-    save.type = 'button';
-    save.addEventListener('click', () => persist(input.value));
+    const save = button('Simpan', 'btn ghost sm', () => persist(input.value));
     wrap.append(input, save);
     row.append(wrap);
     box.append(row);
@@ -330,21 +295,19 @@ async function copyText(text) {
     box.select();
     const copied = document.execCommand('copy');
     box.remove();
-    if (!copied) { toast('Tidak bisa menyalin otomatis. Pilih link lalu salin manual.'); return; }
+    if (!copied) { toast('Tidak bisa menyalin otomatis. Pilih link lalu salin manual.', { error: true }); return; }
   }
   toast('Link disalin.');
 }
 
 function hookButton(label, className, onClick) {
-  const button = el('button', `btn ${className} sm`, label);
-  button.type = 'button';
-  button.addEventListener('click', async () => {
-    button.disabled = true;
+  const node = button(label, `btn ${className} sm`, async () => {
+    node.disabled = true;
     try { await onClick(); }
-    catch (error) { if (error.message !== 'unauth') toast(`Gagal: ${error.message}`); }
-    finally { button.disabled = false; }
+    catch (error) { fail(error); }
+    finally { node.disabled = false; }
   });
-  return button;
+  return node;
 }
 
 function renderWebhooks(data) {
@@ -368,8 +331,8 @@ function renderWebhooks(data) {
     toggle.setAttribute('aria-label', `Aktifkan webhook ${hook.name}`);
     toggle.addEventListener('change', async () => {
       toggle.disabled = true;
-      try { renderWebhooks(await api(path, 'PUT', { enabled: toggle.checked })); }
-      catch (error) { toggle.checked = hook.enabled; toggle.disabled = false; if (error.message !== 'unauth') toast(`Gagal: ${error.message}`); }
+      try { renderWebhooks(await api(path, { method: 'PUT', body: { enabled: toggle.checked } })); }
+      catch (error) { toggle.checked = hook.enabled; toggle.disabled = false; fail(error); }
     });
     head.append(text);
     if (hook.enabled && !sender?.online) head.append(el('span', 'pill bad', 'Pengirim offline'));
@@ -384,17 +347,17 @@ function renderWebhooks(data) {
     }
     if (hook.enabled && !hook.urls.length) box.append(el('p', 'empty-note', 'Link muncul setelah Tailscale atau NetBird di server tersambung.'));
     const actions = el('div', 'hook-actions');
-    if (hook.enabled) actions.append(hookButton('Kirim tes', 'ghost', async () => { await api(`${path}/test`, 'POST', {}); toast('Pesan tes terkirim.'); }));
+    if (hook.enabled) actions.append(hookButton('Kirim tes', 'ghost', async () => { await api(`${path}/test`, { method: 'POST', body: {} }); toast('Pesan tes terkirim.'); }));
     actions.append(
       hookButton('Ubah', 'ghost', () => openHookForm(hook)),
       hookButton('Buat ulang link', 'ghost', async () => {
-        if (!window.confirm(`Buat ulang link "${hook.name}"? Link lama langsung berhenti berfungsi.`)) return;
-        renderWebhooks(await api(`${path}/regenerate`, 'POST', {}));
+        if (!await confirmDialog({ title: `Buat ulang link "${hook.name}"?`, text: 'Link lama langsung berhenti berfungsi.', action: 'Buat ulang', danger: true })) return;
+        renderWebhooks(await api(`${path}/regenerate`, { method: 'POST', body: {} }));
         toast('Link baru dibuat.');
       }),
       hookButton('Hapus', 'danger-ghost', async () => {
-        if (!window.confirm(`Hapus webhook "${hook.name}"? Link-nya langsung berhenti berfungsi.`)) return;
-        renderWebhooks(await api(path, 'DELETE'));
+        if (!await confirmDialog({ title: `Hapus webhook "${hook.name}"?`, text: 'Link-nya langsung berhenti berfungsi.', action: 'Hapus', danger: true })) return;
+        renderWebhooks(await api(path, { method: 'DELETE' }));
         if (editing?.id === hook.id) closeHookForm();
         toast('Webhook dihapus.');
       })
@@ -420,7 +383,7 @@ async function loadHookGroups() {
     select.replaceChildren(new Option(groups.length ? 'Pilih grup' : 'Akun ini tidak punya grup', ''), ...groups.map((group) => new Option(group.name, group.id)));
     if (groups.some((group) => group.id === editing?.target)) select.value = editing.target;
   } catch (error) {
-    if (request !== groupRequest || error.message === 'unauth') return;
+    if (request !== groupRequest || error.unauth) return;
     select.replaceChildren(new Option('Grup tidak bisa dimuat', ''));
     showError('hook-error', error.message);
   }
@@ -432,6 +395,7 @@ function openHookForm(hook = null) {
   $('hook-name').value = hook?.name || '';
   $('hook-sender').replaceChildren(...senders.map((item) => new Option(`${item.name}${item.online ? '' : ' · offline'}`, item.id)));
   $('hook-sender').value = hook?.sender || 'second';
+  if (!hook && !$('hook-sender').value) $('hook-sender').selectedIndex = 0;
   const target = hook?.target || 'me';
   $('hook-target-kind').value = target === 'me' ? 'me' : target.endsWith('@g.us') ? 'group' : 'phone';
   $('hook-phone').value = $('hook-target-kind').value === 'phone' ? hook.targetName || '' : '';
@@ -462,11 +426,11 @@ $('hook-form').addEventListener('submit', async (event) => {
   showError('hook-error');
   try {
     const body = { name: $('hook-name').value.trim(), sender: $('hook-sender').value, target };
-    renderWebhooks(editing ? await api(`/api/webhooks/${editing.id}`, 'PUT', body) : await api('/api/webhooks', 'POST', body));
+    renderWebhooks(editing ? await api(`/api/webhooks/${editing.id}`, { method: 'PUT', body }) : await api('/api/webhooks', { method: 'POST', body }));
     toast(editing ? 'Webhook disimpan.' : 'Webhook dibuat.');
     closeHookForm();
   } catch (error) {
-    if (error.message !== 'unauth') showError('hook-error', error.message);
+    if (!error.unauth) showError('hook-error', error.message);
   } finally {
     $('hook-save').disabled = false;
   }
@@ -479,40 +443,24 @@ async function loadForms() {
     renderWebhooks(hooks);
     renderConfig(config);
   } catch (error) {
-    if (error.message !== 'unauth') toast(`Pengaturan tidak bisa dimuat: ${error.message}`);
+    if (!error.unauth) toast(`Pengaturan tidak bisa dimuat: ${error.message}`, { error: true });
   }
 }
-$('restart-bot').addEventListener('click', async (event) => {
-  const button = event.currentTarget;
-  if (!window.confirm('Restart bot sekarang?')) return;
-  button.disabled = true;
+$('restart-bot').addEventListener('click', async () => {
+  const control = $('restart-bot');
+  if (!await confirmDialog({ title: 'Restart bot sekarang?', text: 'Bot berhenti beberapa detik, lalu menyala lagi sendiri.', action: 'Restart bot', danger: true })) return;
+  control.disabled = true;
   try {
-    await api('/api/control/restart', 'POST', {});
+    await api('/api/control/restart', { method: 'POST', body: {} });
     toast('Bot sedang restart…');
     setTimeout(load, 8000);
   } catch (error) {
-    if (error.message !== 'unauth') toast(`Gagal: ${error.message}`);
+    fail(error);
   } finally {
-    button.disabled = false;
+    control.disabled = false;
   }
 });
 
-$('login-form').addEventListener('submit', async (event) => {
-  event.preventDefault();
-  $('login-error').textContent = '';
-  try {
-    const res = await fetch('/api/login', { method: 'POST', headers: HEADERS, credentials: 'same-origin', body: JSON.stringify({ key: $('login-key').value }) });
-    if (!res.ok) {
-      const data = await res.json().catch(() => ({}));
-      $('login-error').textContent = data.error || 'Gagal masuk.';
-      return;
-    }
-    await load();
-    loadForms();
-  } catch {
-    $('login-error').textContent = 'Tidak bisa terhubung ke server.';
-  }
-});
-
+bindLogin(async () => { await load(); loadForms(); });
 load();
 loadForms();

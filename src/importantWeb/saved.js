@@ -1,34 +1,11 @@
-'use strict';
 // /saved: what each ,save holds, previewed (pictures, stickers, video, audio, files, text).
-const HEADERS = { 'x-requested-with': 'iw', 'content-type': 'application/json' };
-const $ = (id) => document.getElementById(id);
-const el = (tag, className, text) => {
-  const node = document.createElement(tag);
-  if (className) node.className = className;
-  if (text != null) node.textContent = text;
-  return node;
-};
+import { $, ICONS, api, bindLogin, button, confirmDialog, el, icon, onUnauthorized, showPanel, toast } from './ui.js';
+
 const fmtDate = new Intl.DateTimeFormat('id-ID', { dateStyle: 'medium', timeStyle: 'short', timeZone: 'Asia/Jakarta' });
 let items = [];
 
-async function api(path, method = 'GET', body) {
-  const res = await fetch(path, { method, headers: HEADERS, credentials: 'same-origin', body: body ? JSON.stringify(body) : undefined });
-  if (res.status === 401) { showLogin(); throw new Error('unauth'); }
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(data.error || `Error ${res.status}`);
-  return data;
-}
-
-function showLogin() { $('login').hidden = false; $('panel').hidden = true; }
-function showPanel() { $('login').hidden = true; $('panel').hidden = false; }
-
-function toast(message) {
-  const box = $('saved');
-  box.textContent = message;
-  box.hidden = false;
-  clearTimeout(toast.timer);
-  toast.timer = setTimeout(() => { box.hidden = true; }, 2600);
-}
+onUnauthorized(() => showPanel(false));
+const fail = (error) => { if (!error.unauth) toast(error.message, { error: true }); };
 
 const KIND_LABEL = {
   imageMessage: 'Foto', videoMessage: 'Video', audioMessage: 'Audio', stickerMessage: 'Stiker', documentMessage: 'Dokumen'
@@ -87,7 +64,7 @@ async function fillPreview(item, box) {
     grid.append(...detail.entries.map((entry) => entryTile(item.id, entry)));
     box.replaceChildren(grid);
   } catch (error) {
-    if (error.message !== 'unauth') box.replaceChildren(el('p', 'empty-note', `Isi tidak bisa dimuat: ${error.message}`));
+    if (!error.unauth) box.replaceChildren(el('p', 'empty-note', `Isi tidak bisa dimuat: ${error.message}`));
   }
 }
 
@@ -97,38 +74,31 @@ function saveCard(item) {
   const text = el('span', 'row-text');
   const updated = item.updatedAt ? `, diperbarui ${fmtDate.format(new Date(item.updatedAt))}` : '';
   text.append(el('strong', '', item.title), el('small', '', `#${item.id}, ${item.count} item${updated}`));
-  summary.append(text, el('span', 'saved-chevron'));
+  summary.append(text, icon(ICONS.chevronDown));
   const body = el('div', 'saved-body');
   const preview = el('div', 'saved-preview');
   const actions = el('div', 'group-actions');
-  const copy = el('button', 'btn ghost sm', 'Salin ,load');
-  copy.type = 'button';
-  copy.addEventListener('click', async () => {
+  const copy = button('Salin ,load', 'btn ghost sm', async () => {
     const command = `,load ${item.title}`;
     try { await navigator.clipboard.writeText(command); toast(`Disalin: ${command}`); }
     catch { toast(`Ketik di chat: ${command}`); }
   });
-  const send = el('button', 'btn ghost sm', 'Kirim ke saya');
-  send.type = 'button';
-  send.addEventListener('click', async () => {
+  const send = button('Kirim ke saya', 'btn ghost sm', async () => {
     send.disabled = true;
-    try { await api(`/api/saved/${encodeURIComponent(item.id)}/send`, 'POST', {}); toast(`"${item.title}" dikirim ke DM akun utama.`); }
-    catch (error) { if (error.message !== 'unauth') toast(error.message); }
+    try { await api(`/api/saved/${encodeURIComponent(item.id)}/send`, { method: 'POST', body: {} }); toast(`"${item.title}" dikirim ke DM akun utama.`); }
+    catch (error) { fail(error); }
     finally { send.disabled = false; }
   });
-  const del = el('button', 'btn danger-ghost sm', 'Hapus');
-  del.type = 'button';
-  del.addEventListener('click', async () => {
-    if (!window.confirm(`Hapus save "${item.title}" beserta medianya? Tidak bisa dikembalikan.`)) return;
-    try { await api(`/api/saved/${encodeURIComponent(item.id)}`, 'DELETE'); toast(`"${item.title}" dihapus.`); await load(); }
-    catch (error) { if (error.message !== 'unauth') toast(error.message); }
+  const del = button('Hapus', 'btn danger-ghost sm', async () => {
+    if (!await confirmDialog({ title: `Hapus save "${item.title}"?`, text: 'Medianya ikut dihapus. Tidak bisa dikembalikan.', action: 'Hapus', danger: true })) return;
+    try { await api(`/api/saved/${encodeURIComponent(item.id)}`, { method: 'DELETE' }); toast(`"${item.title}" dihapus.`); await load(); }
+    catch (error) { fail(error); }
   });
   actions.append(copy, send, del);
   body.append(preview, actions);
   card.append(summary, body);
   // Previews load when a save is opened, so a long list stays light.
   card.addEventListener('toggle', () => { if (card.open && !preview.childElementCount) fillPreview(item, preview); });
-  card.dataset.title = item.title.toLowerCase();
   return card;
 }
 
@@ -152,29 +122,14 @@ async function load() {
   try {
     ({ items } = await api('/api/saved'));
     items.sort((a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')) || b.id - a.id);
-    showPanel();
+    showPanel(true);
     render();
   } catch (error) {
-    if (error.message !== 'unauth') { showPanel(); toast(error.message); }
+    if (!error.unauth) { showPanel(true); fail(error); }
   }
 }
 
 $('saved-filter').addEventListener('input', render);
 
-$('login-form').addEventListener('submit', async (event) => {
-  event.preventDefault();
-  $('login-error').textContent = '';
-  try {
-    const res = await fetch('/api/login', { method: 'POST', headers: HEADERS, credentials: 'same-origin', body: JSON.stringify({ key: $('login-key').value }) });
-    if (!res.ok) {
-      const data = await res.json().catch(() => ({}));
-      $('login-error').textContent = data.error || 'Gagal masuk.';
-      return;
-    }
-    await load();
-  } catch {
-    $('login-error').textContent = 'Tidak bisa terhubung ke server.';
-  }
-});
-
+bindLogin(load);
 load();

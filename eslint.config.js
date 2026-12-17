@@ -20,6 +20,6 @@ export default [
   },
   {
     files: ['src/importantWeb/*.js'],
-    languageOptions: { sourceType: 'script', globals: { ...globals.browser } }
+    languageOptions: { sourceType: 'module', globals: { ...globals.browser } }
   }
 ];

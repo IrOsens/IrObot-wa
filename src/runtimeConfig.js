@@ -19,7 +19,8 @@ export const CONFIG_KEY_DEFS = {
   'changedmsg.indexMaxItems': { type: 'positiveInteger', label: 'Jumlah index changedmsg' },
   'changedmsg.maxMediaMb': { type: 'positiveNumber', label: 'Batas media changedmsg MB' },
   'statussave.enabled': { type: 'boolean', label: 'Auto-save status WhatsApp' },
-  'statussave.maxMediaMb': { type: 'positiveNumber', label: 'Batas media statussave MB' }
+  'statussave.maxMediaMb': { type: 'positiveNumber', label: 'Batas media statussave MB' },
+  'stickers.maxPerAccount': { type: 'optionalInteger', label: 'Maksimal stiker per akun (off = unlimited)' }
 };
 
 const DESTINATION_ALIASES = {
@@ -205,6 +206,7 @@ function normalizeConfigValue(def, rawValue) {
   if (def.type === 'boolean') return parseBoolean(rawValue);
   if (def.type === 'time') return parseTime(rawValue);
   if (def.type === 'positiveInteger') return parsePositiveInteger(rawValue);
+  if (def.type === 'optionalInteger') return parseOptionalInteger(rawValue);
   if (def.type === 'positiveNumber') return parsePositiveNumber(rawValue);
   return rawValue;
 }
@@ -230,6 +232,12 @@ function parsePositiveInteger(value) {
   const number = Number(value);
   if (!Number.isInteger(number) || number <= 0) throw new UserInputError('Nilai harus integer positif.');
   return number;
+}
+
+// Empty (or off / 0 / unlimited) = no limit, stored as null.
+function parseOptionalInteger(value) {
+  const text = String(value ?? '').trim().toLowerCase();
+  return ['', '0', 'off', 'unlimited'].includes(text) ? null : parsePositiveInteger(text);
 }
 
 function parsePositiveNumber(value) {

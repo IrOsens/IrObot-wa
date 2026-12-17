@@ -1,59 +1,98 @@
 // Stickers received by the main account, Important workers and the "second" worker, kept for reuse
-// in the Web UI. Each account keeps its newest STICKER_LIBRARY_LIMIT stickers, the "second" worker
-// SECOND_STICKER_LIMIT (newest first); a sticker sent from
-// the Web UI moves back to the top. Favorites are one shared list that is never trimmed.
-// Files are named by content hash (the same sticker is stored once) and encrypted with the
-// Important vault, like the rest of the archive.
-import { createHash } from 'node:crypto';
+// in the Web UI (newest first). Unlimited by default; stickers.maxPerAccount trims each account to
+// its newest N. Favorites and sticker packs are shared by all accounts and never trimmed.
+//
+// The same picture is stored once, however often and under whatever author/title it arrives: a
+// sticker is recognized by its fingerprint (picture data without the metadata, plus its sound).
+// Receiving it again only moves it back to the top. Files are encrypted with the Important vault,
+// like the rest of the archive.
+import { createHash, randomBytes } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { UserInputError } from './errors.js';
 import { atomicWrite } from './storage.js';
 
-export const STICKER_LIBRARY_LIMIT = 50;
-export const SECOND_STICKER_LIMIT = 100;
+export const PACK_NAME_MAX = 60;
+const PACK_LIMIT = 500;
+const MIN_FREE_BYTES = 1024 ** 3;
 const ID_PATTERN = /^[a-f0-9]{32}$/;
+const METADATA_CHUNKS = new Set(['EXIF', 'XMP ', 'ICCP', 'VP8X']);
+
+const sha = (...parts) => {
+  const hash = createHash('sha256');
+  for (const part of parts) hash.update(part);
+  return hash.digest('hex').slice(0, 32);
+};
 
 export function stickerId(buffer) {
-  return createHash('sha256').update(buffer).digest('hex').slice(0, 32);
+  return sha(buffer);
 }
 
 export function isStickerId(value) {
   return ID_PATTERN.test(String(value || ''));
 }
 
+// What makes two stickers "the same": the WebP picture chunks (not author, title or file size),
+// and the sound if it has one.
+export function stickerFingerprint(buffer, audio = null) {
+  const sound = audio?.length ? `:${sha(audio)}` : '';
+  if (buffer.toString('latin1', 0, 4) !== 'RIFF' || buffer.toString('latin1', 8, 12) !== 'WEBP') return sha(buffer) + sound;
+  const picture = [];
+  for (let offset = 12; offset + 8 <= buffer.length;) {
+    const type = buffer.toString('latin1', offset, offset + 4);
+    const size = buffer.readUInt32LE(offset + 4);
+    if (!METADATA_CHUNKS.has(type)) picture.push(type, buffer.subarray(offset + 8, offset + 8 + size));
+    offset += 8 + size + (size & 1);
+  }
+  return (picture.length ? sha(...picture) : sha(buffer)) + sound;
+}
+
 const accountKey = (account) => String(account);
+const emptyData = () => ({ accounts: {}, favorites: [], packs: [], tags: {}, prints: {} });
+const exists = (file) => fs.access(file).then(() => true, () => false);
 
 export class StickerLibrary extends EventEmitter {
   // retag(buffer) rewrites a sticker's author/title (EXIF) to the bot's current settings and
   // tagStamp() names those settings. Stickers are retagged once when stored, so sending from the
   // Web UI needs no work; one stored under older settings is retagged when it is next sent.
-  // limitFor(account) may return another limit for one account.
-  constructor(root, vault, { limit = STICKER_LIBRARY_LIMIT, limitFor = null, retag = null, tagStamp = () => '' } = {}) {
+  // limit: a number, or a function returning one; null/0 = unlimited. New stickers are skipped
+  // while the disk has less than minFreeBytes left.
+  constructor(root, vault, { limit = null, retag = null, tagStamp = () => '', minFreeBytes = MIN_FREE_BYTES } = {}) {
     super();
     this.root = root;
     this.vault = vault;
     this.limit = limit;
-    this.limitFor = limitFor;
     this.retag = retag;
     this.tagStamp = tagStamp;
+    this.minFreeBytes = minFreeBytes;
     this.data = null;
+    this.byPrint = new Map();
+    this.bytes = null;
     this.chain = Promise.resolve();
   }
 
-  limitOf(account) { return this.limitFor?.(account) || this.limit; }
+  // Stickers kept per account; Infinity when unlimited.
+  currentLimit() {
+    const value = Number(typeof this.limit === 'function' ? this.limit() : this.limit);
+    return Number.isInteger(value) && value > 0 ? value : Infinity;
+  }
 
   get indexFile() { return path.join(this.root, 'index.enc'); }
   file(id, audio = false) { return path.join(this.root, 'files', `${id}${audio ? '.audio' : ''}.enc`); }
 
   async load() {
     if (this.data) return this.data;
+    let data = emptyData();
     try {
       const saved = this.vault.decryptJson(await fs.readFile(this.indexFile));
-      this.data = { accounts: saved.accounts || {}, favorites: saved.favorites || [], tags: saved.tags || {} };
+      data = Object.fromEntries(Object.entries(data).map(([key, empty]) => [key, saved[key] || empty]));
     } catch (error) {
       if (error.code !== 'ENOENT') this.emit('warn', { error: error.message });
-      this.data = { accounts: {}, favorites: [], tags: {} };
+    }
+    if (!this.data) {
+      this.byPrint = new Map(Object.entries(data.prints).map(([id, print]) => [print, id]));
+      this.data = data;
     }
     return this.data;
   }
@@ -69,100 +108,285 @@ export class StickerLibrary extends EventEmitter {
     await atomicWrite(this.indexFile, this.vault.encryptJson(data));
   }
 
-  referenced(data, id) {
-    return data.favorites.some((item) => item.id === id)
-      || Object.values(data.accounts).some((items) => items.some((item) => item.id === id));
+  // Every list a sticker can be in.
+  lists(data) {
+    return [...Object.values(data.accounts), data.favorites, ...data.packs.map((pack) => pack.items)];
+  }
+
+  entryOf(data, id) {
+    for (const items of this.lists(data)) {
+      const found = items.find((item) => item.id === id);
+      if (found) return found;
+    }
+    return null;
   }
 
   async removeFilesIfUnused(data, ids) {
-    for (const id of ids) {
-      if (this.referenced(data, id)) continue;
-      if (data.tags) delete data.tags[id];
+    const used = new Set(this.lists(data).flat().map((item) => item.id));
+    const unused = [...new Set(ids)].filter((id) => !used.has(id));
+    for (const id of unused) {
+      if (this.byPrint.get(data.prints[id]) === id) this.byPrint.delete(data.prints[id]);
+      delete data.tags[id];
+      delete data.prints[id];
       await fs.rm(this.file(id), { force: true });
       await fs.rm(this.file(id, true), { force: true });
     }
+    if (unused.length) this.bytes = null;
+    return unused.length;
   }
 
-  // A received sticker: stored (once) and put at the top of that account's list.
+  async saveAndClean(data, ids, account) {
+    await this.save(data); // the index first: a crash in between leaves a spare file, not a broken sticker
+    const removed = await this.removeFilesIfUnused(data, ids);
+    if (removed) await this.save(data);
+    this.emit('change', { account });
+    return removed;
+  }
+
+  // Once, at startup: stickers stored before fingerprints existed get one, and stored copies of the
+  // same picture are merged into a single sticker. The old index is kept as index.enc.before-dedupe.
+  prepare() {
+    return this.serial(async (data) => {
+      const ids = [...new Set(this.lists(data).flat().map((item) => item.id))];
+      const missing = ids.filter((id) => !data.prints[id]);
+      if (!missing.length) return 0;
+      const sound = new Set(this.lists(data).flat().filter((item) => item.sound).map((item) => item.id));
+      for (const id of missing) {
+        try {
+          const buffer = this.vault.decrypt(await fs.readFile(this.file(id)));
+          const audio = sound.has(id) ? await fs.readFile(this.file(id, true)).then((raw) => this.vault.decrypt(raw), () => null) : null;
+          data.prints[id] = stickerFingerprint(buffer, audio);
+        } catch (error) {
+          this.emit('warn', { error: `fingerprint ${id.slice(0, 8)}: ${error.message}` });
+        }
+      }
+      const backup = `${this.indexFile}.before-dedupe`;
+      if (!await exists(backup)) await fs.copyFile(this.indexFile, backup);
+      // The copy that is already a favorite (or in a pack) stays.
+      const order = [data.favorites, ...data.packs.map((pack) => pack.items), ...Object.values(data.accounts)].flat();
+      const keep = new Map();
+      for (const { id } of order) if (data.prints[id] && !keep.has(data.prints[id])) keep.set(data.prints[id], id);
+      const animated = new Set(order.filter((item) => item.animated).map((item) => data.prints[item.id]));
+      const merge = (items) => {
+        const seen = new Set();
+        return items.flatMap((item) => {
+          const print = data.prints[item.id];
+          const id = keep.get(print) || item.id;
+          if (seen.has(id)) return [];
+          seen.add(id);
+          return [{ ...item, id, animated: Boolean(item.animated || animated.has(print)) }];
+        });
+      };
+      data.favorites = merge(data.favorites);
+      for (const pack of data.packs) pack.items = merge(pack.items);
+      for (const key of Object.keys(data.accounts)) data.accounts[key] = merge(data.accounts[key]);
+      this.byPrint = keep;
+      return this.saveAndClean(data, ids, 'all');
+    });
+  }
+
+  async hasRoom() {
+    if (!this.minFreeBytes) return true;
+    const { bavail, bsize } = await fs.statfs(this.root);
+    return bavail * bsize >= this.minFreeBytes;
+  }
+
+  // A received sticker, put at the top of that account's list. One that is already in the library
+  // (any account, any author/title) is not stored again. Resolves to null when it was not kept.
   add(account, buffer, { animated = false, audio = null, audioSeconds = null, from = '', at = Date.now() } = {}) {
     if (!buffer?.length) return Promise.resolve(null);
-    const id = stickerId(buffer);
     return this.serial(async (data) => {
-      await fs.mkdir(path.join(this.root, 'files'), { recursive: true });
-      if (!await fs.access(this.file(id)).then(() => true, () => false)) {
-        const tagged = await this.applyTag(buffer);
+      const tagged = await this.applyTag(buffer);
+      const print = stickerFingerprint(tagged.buffer, audio);
+      let id = this.byPrint.get(print);
+      if (!id) {
+        id = stickerId(buffer);
+        if (data.prints[id]) id = sha(buffer, print); // same file, other sound
+        await fs.mkdir(path.join(this.root, 'files'), { recursive: true });
+        if (!await this.hasRoom()) {
+          this.emit('warn', { error: 'Stiker baru tidak disimpan: ruang disk hampir habis.' });
+          return null;
+        }
         await atomicWrite(this.file(id), this.vault.encrypt(tagged.buffer));
+        if (audio?.length) await atomicWrite(this.file(id, true), this.vault.encrypt(audio));
         if (tagged.stamp !== null) data.tags[id] = tagged.stamp;
+        data.prints[id] = print;
+        this.byPrint.set(print, id);
+        this.bytes = null;
       }
-      if (audio?.length && !await fs.access(this.file(id, true)).then(() => true, () => false)) await atomicWrite(this.file(id, true), this.vault.encrypt(audio));
       const key = accountKey(account);
       const list = data.accounts[key] || [];
-      const old = list.find((item) => item.id === id);
+      const old = list.find((item) => item.id === id) || this.entryOf(data, id);
       const entry = {
         id,
         animated: Boolean(animated || old?.animated),
-        sound: Boolean(audio?.length || old?.sound),
+        sound: Boolean(audio?.length),
         audioSeconds: audioSeconds || old?.audioSeconds || undefined,
         from: from || old?.from || '',
         at
       };
       const next = [entry, ...list.filter((item) => item.id !== id)];
-      const dropped = next.splice(this.limitOf(account)).map((item) => item.id);
+      const dropped = next.splice(this.currentLimit()).map((item) => item.id);
       data.accounts[key] = next;
-      await this.save(data);
-      await this.removeFilesIfUnused(data, dropped);
-      this.emit('change', { account: key });
+      await this.saveAndClean(data, dropped, key);
       return { entry, dropped };
     });
   }
 
-  // Sent from the Web UI: back to the top of its list (and of favorites, if it is one).
+  // Sent from the Web UI: back to the top of that account's list (or, when it is not there, of every
+  // account that has it) and of favorites. Packs keep their own order.
   use(account, id) {
     return this.serial(async (data) => {
       const at = Date.now();
+      const has = (items) => items?.some((item) => item.id === id);
+      const bump = (items) => [{ ...items.find((item) => item.id === id), at }, ...items.filter((item) => item.id !== id)];
       const key = accountKey(account);
-      const list = data.accounts[key] || [];
-      const found = list.find((item) => item.id === id);
-      if (found) data.accounts[key] = [{ ...found, at }, ...list.filter((item) => item.id !== id)];
-      const favorite = data.favorites.find((item) => item.id === id);
-      if (favorite) data.favorites = [{ ...favorite, at }, ...data.favorites.filter((item) => item.id !== id)];
-      if (!found && !favorite) return false;
+      const keys = has(data.accounts[key]) ? [key] : Object.keys(data.accounts).filter((item) => has(data.accounts[item]));
+      const packs = data.packs.filter((pack) => has(pack.items));
+      if (!keys.length && !packs.length && !has(data.favorites)) return false;
+      for (const item of keys) data.accounts[item] = bump(data.accounts[item]);
+      if (has(data.favorites)) data.favorites = bump(data.favorites);
+      for (const pack of packs) pack.items = pack.items.map((item) => (item.id === id ? { ...item, at } : item));
       await this.save(data);
       this.emit('change', { account: key });
       return true;
     });
   }
 
-  setFavorite(id, on) {
+  // Adds ids to the front of items, keeping their order; ones already there stay where they are.
+  withAdded(data, items, ids) {
+    const present = new Set(items.map((item) => item.id));
+    const at = Date.now();
+    const added = [...new Set(ids)].filter((id) => !present.has(id))
+      .flatMap((id) => { const source = this.entryOf(data, id); return source ? [{ ...source, at }] : []; });
+    return { items: [...added, ...items], count: added.length };
+  }
+
+  // Each bulk change answers with how many stickers it changed.
+  setFavorites(ids, on) {
     return this.serial(async (data) => {
-      const existing = data.favorites.find((item) => item.id === id);
-      if (on && !existing) {
-        const source = Object.values(data.accounts).flat().find((item) => item.id === id);
-        if (!source) throw new Error('Stiker tidak ditemukan.');
-        data.favorites = [{ ...source, at: Date.now() }, ...data.favorites];
-      } else if (!on && existing) {
-        data.favorites = data.favorites.filter((item) => item.id !== id);
-      } else {
-        return on;
+      const wanted = new Set(ids);
+      const before = data.favorites.length;
+      if (on) data.favorites = this.withAdded(data, data.favorites, ids).items;
+      else data.favorites = data.favorites.filter((item) => !wanted.has(item.id));
+      const count = Math.abs(data.favorites.length - before);
+      if (count) await this.saveAndClean(data, on ? [] : ids, 'favorites');
+      return count;
+    });
+  }
+
+  // Off one account's list (favorites and packs keep theirs), or with account null off everything.
+  remove(account, ids) {
+    return this.serial(async (data) => {
+      const wanted = new Set(ids);
+      const gone = new Set();
+      const without = (items = []) => items.filter((item) => {
+        if (!wanted.has(item.id)) return true;
+        gone.add(item.id);
+        return false;
+      });
+      const keys = account === null ? Object.keys(data.accounts) : [accountKey(account)].filter((key) => Object.hasOwn(data.accounts, key));
+      for (const key of keys) data.accounts[key] = without(data.accounts[key]);
+      if (account === null) {
+        data.favorites = without(data.favorites);
+        for (const pack of data.packs) pack.items = without(pack.items);
       }
-      await this.save(data);
-      if (!on) await this.removeFilesIfUnused(data, [id]);
-      this.emit('change', { account: 'favorites' });
-      return on;
+      if (gone.size) await this.saveAndClean(data, [...gone], account === null ? 'all' : accountKey(account));
+      return gone.size;
     });
   }
 
-  // Takes one sticker off an account's list. Other accounts and favorites keep theirs.
-  remove(account, id) {
+  // ---- sticker packs ----
+  packName(data, name, ownId = null) {
+    const clean = String(name ?? '').replace(/\s+/g, ' ').trim();
+    if (!clean) throw new UserInputError('Nama pack wajib diisi.');
+    if (clean.length > PACK_NAME_MAX) throw new UserInputError(`Nama pack maksimal ${PACK_NAME_MAX} karakter.`);
+    if (data.packs.some((pack) => pack.id !== ownId && pack.name.toLowerCase() === clean.toLowerCase())) throw new UserInputError(`Pack "${clean}" sudah ada.`);
+    return clean;
+  }
+
+  findPack(data, id) {
+    const pack = data.packs.find((item) => item.id === id);
+    if (!pack) throw new UserInputError('Pack tidak ditemukan.');
+    return pack;
+  }
+
+  createPack(name, ids = []) {
     return this.serial(async (data) => {
-      const key = accountKey(account);
-      const list = data.accounts[key] || [];
-      if (!list.some((item) => item.id === id)) return false;
-      data.accounts[key] = list.filter((item) => item.id !== id);
-      await this.save(data);
-      await this.removeFilesIfUnused(data, [id]);
-      this.emit('change', { account: key });
-      return true;
+      const clean = this.packName(data, name);
+      if (data.packs.length >= PACK_LIMIT) throw new UserInputError(`Maksimal ${PACK_LIMIT} pack.`);
+      const { items, count } = this.withAdded(data, [], ids);
+      const pack = { id: randomBytes(6).toString('hex'), name: clean, createdAt: Date.now(), items };
+      data.packs = [...data.packs, pack];
+      await this.saveAndClean(data, [], 'packs');
+      return { id: pack.id, name: clean, count };
+    });
+  }
+
+  renamePack(id, name) {
+    return this.serial(async (data) => {
+      const pack = this.findPack(data, id);
+      pack.name = this.packName(data, name, id);
+      await this.saveAndClean(data, [], 'packs');
+      return { id, name: pack.name };
+    });
+  }
+
+  // The pack goes, its stickers stay wherever else they are. One that is nowhere else any more
+  // (its account list was trimmed or cleaned) is deleted with it.
+  removePack(id) {
+    return this.serial(async (data) => {
+      const pack = this.findPack(data, id);
+      data.packs = data.packs.filter((item) => item !== pack);
+      await this.saveAndClean(data, pack.items.map((item) => item.id), 'packs');
+      return pack.items.length;
+    });
+  }
+
+  addToPack(id, ids) {
+    return this.serial(async (data) => {
+      const pack = this.findPack(data, id);
+      const { items, count } = this.withAdded(data, pack.items, ids);
+      pack.items = items;
+      if (count) await this.saveAndClean(data, [], 'packs');
+      return count;
+    });
+  }
+
+  removeFromPack(id, ids) {
+    return this.serial(async (data) => {
+      const pack = this.findPack(data, id);
+      const wanted = new Set(ids);
+      const before = pack.items.length;
+      pack.items = pack.items.filter((item) => !wanted.has(item.id));
+      const count = before - pack.items.length;
+      if (count) await this.saveAndClean(data, ids, 'packs');
+      return count;
+    });
+  }
+
+  // ---- limit ----
+  // How many stickers would be deleted for good by this limit (favorites and packs keep theirs).
+  async countOverLimit(limit) {
+    const data = await this.load();
+    const max = Number(limit) > 0 ? Number(limit) : Infinity;
+    const kept = new Set([
+      ...data.favorites, ...data.packs.flatMap((pack) => pack.items),
+      ...Object.values(data.accounts).flatMap((items) => items.slice(0, max))
+    ].map((item) => item.id));
+    return new Set(Object.values(data.accounts).flat().map((item) => item.id).filter((id) => !kept.has(id))).size;
+  }
+
+  // Trims every account to the current limit.
+  applyLimit() {
+    return this.serial(async (data) => {
+      const max = this.currentLimit();
+      const dropped = [];
+      for (const [key, items] of Object.entries(data.accounts)) {
+        dropped.push(...items.slice(max).map((item) => item.id));
+        data.accounts[key] = items.slice(0, max);
+      }
+      return dropped.length ? this.saveAndClean(data, dropped, 'all') : 0;
     });
   }
 
@@ -177,41 +401,63 @@ export class StickerLibrary extends EventEmitter {
       delete data.accounts[fromKey];
       if (items) data.accounts[toKey] = items;
       else delete data.accounts[toKey];
-      await this.save(data);
-      await this.removeFilesIfUnused(data, stale);
-      this.emit('change', { account: toKey });
+      await this.saveAndClean(data, stale, toKey);
     });
   }
 
-  // Drops an account's list (worker removed or its archive purged). Favorites stay.
+  // Drops an account's list (worker removed or its archive purged). Favorites and packs stay.
   clearAccount(account) {
     return this.serial(async (data) => {
       const key = accountKey(account);
       const ids = (data.accounts[key] || []).map((item) => item.id);
       if (!ids.length) return 0;
       delete data.accounts[key];
-      await this.save(data);
-      await this.removeFilesIfUnused(data, ids);
-      this.emit('change', { account: key });
+      await this.saveAndClean(data, ids, key);
       return ids.length;
     });
   }
 
   async list() {
     const data = await this.load();
-    const favorites = new Set(data.favorites.map((item) => item.id));
-    const mark = (item) => ({ ...item, favorite: favorites.has(item.id) });
+    return { accounts: data.accounts, favorites: data.favorites, packs: data.packs };
+  }
+
+  // For the Web UI: every sticker once, and each tab as a list of ids. "all" is every sticker there
+  // is, newest activity first.
+  async view() {
+    const data = await this.load();
+    const items = {};
+    for (const entry of [...Object.values(data.accounts), ...data.packs.map((pack) => pack.items), data.favorites].flat()) {
+      const { id, ...meta } = entry;
+      const known = items[id];
+      if (!known) items[id] = { ...meta, favorite: false, packs: [] };
+      else known.at = Math.max(known.at || 0, entry.at || 0);
+    }
+    const ids = (list) => list.map((item) => item.id);
+    for (const id of ids(data.favorites)) items[id].favorite = true;
+    for (const pack of data.packs) for (const id of ids(pack.items)) items[id].packs.push(pack.id);
     return {
-      accounts: Object.fromEntries(Object.entries(data.accounts).map(([key, items]) => [key, items.map(mark)])),
-      favorites: data.favorites.map(mark)
+      items,
+      all: Object.keys(items).sort((a, b) => (items[b].at || 0) - (items[a].at || 0)),
+      accounts: Object.fromEntries(Object.entries(data.accounts).map(([key, list]) => [key, ids(list)])),
+      favorites: ids(data.favorites),
+      packs: data.packs.map((pack) => ({ id: pack.id, name: pack.name, ids: ids(pack.items) })),
+      limit: Number.isFinite(this.currentLimit()) ? this.currentLimit() : null,
+      bytes: await this.totalBytes()
     };
   }
 
+  async totalBytes() {
+    if (this.bytes !== null) return this.bytes;
+    const dir = path.join(this.root, 'files');
+    const names = await fs.readdir(dir).catch(() => []);
+    const sizes = await Promise.all(names.map((name) => fs.stat(path.join(dir, name)).then((stat) => stat.size, () => 0)));
+    this.bytes = sizes.reduce((sum, size) => sum + size, 0);
+    return this.bytes;
+  }
+
   async find(id) {
-    const data = await this.load();
-    return data.favorites.find((item) => item.id === id)
-      || Object.values(data.accounts).flat().find((item) => item.id === id)
-      || null;
+    return this.entryOf(await this.load(), id);
   }
 
   // { buffer, stamp }: stamp is null when the sticker could not be retagged (kept as received).
@@ -245,7 +491,7 @@ export class StickerLibrary extends EventEmitter {
   // Background pass after startup: retag every stored sticker not yet on the current settings.
   async retagAll() {
     const data = await this.load();
-    const ids = new Set([...data.favorites, ...Object.values(data.accounts).flat()].map((item) => item.id));
+    const ids = new Set(this.lists(data).flat().map((item) => item.id));
     let changed = 0;
     for (const id of ids) if (await this.retagIfStale(id)) changed += 1;
     return changed;

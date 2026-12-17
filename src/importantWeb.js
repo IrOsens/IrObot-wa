@@ -5,7 +5,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { fileTypeFromBuffer } from 'file-type';
 import { runTool } from './tools.js';
-import { STICKER_LIBRARY_LIMIT } from './stickerLibrary.js';
+import { isStickerId } from './stickerLibrary.js';
 
 const STATIC_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), 'importantWeb');
 const STATIC_FILES = {
@@ -19,6 +19,12 @@ const STATIC_FILES = {
   '/saved': ['saved.html', 'text/html; charset=utf-8'],
   '/saved.html': ['saved.html', 'text/html; charset=utf-8'],
   '/saved.js': ['saved.js', 'text/javascript; charset=utf-8'],
+  '/stickers': ['stickers.html', 'text/html; charset=utf-8'],
+  '/stickers.html': ['stickers.html', 'text/html; charset=utf-8'],
+  '/stickers.js': ['stickers.js', 'text/javascript; charset=utf-8'],
+  '/sticker-ui.js': ['sticker-ui.js', 'text/javascript; charset=utf-8'],
+  '/stickers.css': ['stickers.css', 'text/css; charset=utf-8'],
+  '/ui.js': ['ui.js', 'text/javascript; charset=utf-8'],
   '/pwa.js': ['pwa.js', 'text/javascript; charset=utf-8'],
   '/sw.js': ['sw.js', 'text/javascript; charset=utf-8'],
   '/manifest.webmanifest': ['manifest.webmanifest', 'application/manifest+json; charset=utf-8'],
@@ -37,6 +43,7 @@ const SECURITY_HEADERS = {
   'Cache-Control': 'no-store'
 };
 const MAX_BODY = 16 * 1024;
+const STICKER_BULK_MAX_BODY = 4 * 1024 * 1024; // a selection of about 100,000 sticker ids
 const UPLOAD_MAX_BODY = 64 * 1024 * 1024;
 const RETRY_BIND_MS = 60_000;
 
@@ -132,12 +139,12 @@ async function readRaw(req, limit) {
   return Buffer.concat(chunks);
 }
 
-async function readJson(req) {
+async function readJson(req, limit = MAX_BODY) {
   let size = 0;
   const chunks = [];
   for await (const chunk of req) {
     size += chunk.length;
-    if (size > MAX_BODY) throw Object.assign(new Error('Body too large'), { status: 413 });
+    if (size > limit) throw Object.assign(new Error('Body too large'), { status: 413 });
     chunks.push(chunk);
   }
   if (!chunks.length) return {};
@@ -315,22 +322,61 @@ export class ImportantWeb {
     }
   }
 
-  // Sticker library tabs: one per account that collects stickers (main account first; the "second"
-  // worker too, although it has no chat tab), named after the account's WhatsApp name, plus the
-  // shared favorites.
+  // The sticker library: every sticker once, plus the ids of each tab. One tab per account that
+  // collects stickers (main account first; the "second" worker too, although it has no chat tab),
+  // named after the account's WhatsApp name; favorites and packs are shared.
   async stickerLibrary() {
-    const library = await this.stickers.list();
+    const { accounts, ...library } = await this.stickers.view();
     const sources = this.workers.stickerAccounts
       ? await this.workers.stickerAccounts()
       : (await this.workers.list()).filter((item) => this.workers.isImportant(item.id));
-    const limitOf = (id) => this.stickers.limitOf?.(id) || STICKER_LIBRARY_LIMIT;
-    const accounts = sources.map((item) => ({
-      id: item.id,
-      name: item.pushName || item.name || (item.id === 'me' ? 'Saya' : `Worker ${item.id}`),
-      limit: limitOf(item.id),
-      items: library.accounts[String(item.id)] || []
-    }));
-    return { accounts, favorites: library.favorites };
+    return {
+      ...library,
+      accounts: sources.map((item) => ({
+        id: item.id,
+        name: item.pushName || item.name || (item.id === 'me' ? 'Saya' : `Worker ${item.id}`),
+        ids: accounts[String(item.id)] || []
+      }))
+    };
+  }
+
+  // Changes to stickers, packs and the limit. Every bulk change answers { count }.
+  async handleStickerChange(req, pathname, params) {
+    const body = async () => await readJson(req, STICKER_BULK_MAX_BODY) || {};
+    const idsOf = (value) => {
+      if (!Array.isArray(value) || !value.length || !value.every((id) => typeof id === 'string' && isStickerId(id))) throw new Error('Pilihan stiker tidak valid.');
+      return value;
+    };
+    if (pathname === '/api/stickers/bulk' && req.method === 'POST') {
+      const { action, ids: rawIds, account = null, pack = null } = await body();
+      const ids = idsOf(rawIds);
+      const actions = {
+        favorite: () => this.stickers.setFavorites(ids, true),
+        unfavorite: () => this.stickers.setFavorites(ids, false),
+        'pack-add': () => this.stickers.addToPack(String(pack), ids),
+        'pack-remove': () => this.stickers.removeFromPack(String(pack), ids),
+        // account "all" = everywhere, favorites and packs included
+        delete: () => {
+          if (!/^(?:all|me|\d+)$/.test(String(account ?? ''))) throw new Error('Akun stiker tidak valid.');
+          return this.stickers.remove(account === 'all' ? null : account, ids);
+        }
+      };
+      if (!Object.hasOwn(actions, String(action))) throw new Error('Aksi stiker tidak dikenal.');
+      return { ok: true, count: await actions[action]() };
+    }
+    if (pathname === '/api/stickers/limit') {
+      // ?preview=N: how many stickers limit N would delete.
+      if (req.method === 'GET') return { removes: await this.stickers.countOverLimit(params.get('preview')) };
+      if (req.method === 'PUT') return { ok: true, ...(await this.stickers.setLimit((await body()).limit)) };
+    }
+    if (pathname === '/api/sticker-packs' && req.method === 'POST') {
+      const { name, ids = [] } = await body();
+      return { ok: true, pack: await this.stickers.createPack(name, ids.length ? idsOf(ids) : []) };
+    }
+    const [, packId] = pathname.match(/^\/api\/sticker-packs\/([a-f0-9]{12})$/) || [];
+    if (packId && req.method === 'PUT') return { ok: true, pack: await this.stickers.renamePack(packId, (await body()).name) };
+    if (packId && req.method === 'DELETE') return { ok: true, count: await this.stickers.removePack(packId) };
+    return null;
   }
 
   // Webhook management: every change answers with the fresh list.
@@ -499,6 +545,15 @@ export class ImportantWeb {
       json(res, 200, await this.stickerLibrary());
       return;
     }
+    if (this.stickers && (/^\/api\/stickers\/(?:bulk|limit)$/.test(pathname) || /^\/api\/sticker-packs(?:\/|$)/.test(pathname))) {
+      try {
+        const result = await this.handleStickerChange(req, pathname, url.searchParams);
+        json(res, result ? 200 : 404, result || { error: 'Not found' });
+      } catch (error) {
+        json(res, error.status || 400, { error: error.message || 'Gagal.' });
+      }
+      return;
+    }
     // GIF search (KLIPY + GIPHY). Pictures go through this server: the page may only load its own.
     if (pathname === '/api/gifs' && req.method === 'GET') {
       if (!this.gifs) { json(res, 404, { error: 'Cari GIF tidak tersedia.' }); return; }
@@ -523,7 +578,7 @@ export class ImportantWeb {
       send(res, 200, media.buffer, { 'Content-Type': media.mimetype, 'Cache-Control': 'private, max-age=3600' });
       return;
     }
-    const stickerRoute = pathname.match(/^\/api\/stickers\/([a-f0-9]{32})(?:\/(favorite|audio))?$/);
+    const stickerRoute = pathname.match(/^\/api\/stickers\/([a-f0-9]{32})(?:\/(audio))?$/);
     if (stickerRoute && this.stickers) {
       const [, id, action] = stickerRoute;
       if (!action && req.method === 'GET') {
@@ -538,23 +593,6 @@ export class ImportantWeb {
         const item = await this.stickers.read(id);
         if (!item?.audio) { json(res, 404, { error: 'Stiker ini tidak bersuara.' }); return; }
         send(res, 200, item.audio, { 'Content-Type': 'audio/ogg', 'Cache-Control': 'private, max-age=31536000, immutable' });
-        return;
-      }
-      // ?account=me|<worker id>: take it off that account's list (favorites keep it).
-      if (!action && req.method === 'DELETE') {
-        const account = url.searchParams.get('account') || '';
-        if (!/^(?:me|\d+)$/.test(account)) { json(res, 400, { error: 'Akun stiker tidak valid.' }); return; }
-        if (!await this.stickers.remove(account, id)) { json(res, 404, { error: 'Stiker tidak ditemukan.' }); return; }
-        json(res, 200, { ok: true });
-        return;
-      }
-      if (action === 'favorite' && req.method === 'PUT') {
-        const body = await readJson(req);
-        try {
-          json(res, 200, { ok: true, favorite: await this.stickers.favorite(id, Boolean(body.favorite)) });
-        } catch (error) {
-          json(res, 404, { error: error.message });
-        }
         return;
       }
       json(res, 405, { error: 'Method tidak didukung' });
@@ -755,11 +793,12 @@ export class ImportantWeb {
     if (stickerSend && req.method === 'POST') {
       if (!this.compose?.sendSticker) { json(res, 501, { error: 'Kirim stiker tidak tersedia' }); return; }
       const body = await readJson(req);
-      const from = body.from === 'me' || body.from === 'favorites' ? body.from : (Number.isInteger(Number(body.from)) && body.from !== null && body.from !== '' ? Number(body.from) : null);
+      // The account tab it was sent from; from any other tab (all, favorites, a pack) it moves up wherever it is.
+      const from = body.from === 'me' ? 'me' : (/^\d+$/.test(String(body.from ?? '')) ? Number(body.from) : null);
       try {
         json(res, 200, await this.compose.sendSticker(workerId, decodeURIComponent(stickerSend[1]), {
           sticker: String(body.sticker || ''),
-          from: from === 'favorites' ? null : from,
+          from,
           quotedId: body.quotedId ? String(body.quotedId) : null
         }));
       } catch (error) {
@@ -882,6 +921,8 @@ export class ImportantWeb {
       return;
     }
     if (rest === 'retention' && req.method === 'PUT') {
+      // Stored per worker; the main account has nowhere to keep it, so it must not purge either.
+      if (workerId === 'me') { json(res, 400, { error: 'Auto-hapus hanya tersedia untuk worker.' }); return; }
       const body = await readJson(req);
       await this.workers.setRetention(workerId, Boolean(body.enabled));
       if (body.enabled) await this.store.purgeOlderThan(workerId, 7);

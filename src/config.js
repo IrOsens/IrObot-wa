@@ -91,6 +91,8 @@ export const DEFAULT_APP_CONFIG = {
     enabled: true,
     maxMediaMb: 25
   },
+  // Web UI sticker library: newest stickers kept per account. null = unlimited.
+  stickers: { maxPerAccount: null },
   important: {
     root: '',
     host: '',

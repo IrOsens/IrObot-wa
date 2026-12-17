@@ -46,6 +46,9 @@
     "enabled": true,
     "maxMediaMb": 25
   },
+  "stickers": {
+    "maxPerAccount": null
+  },
   "important": {
     "root": "/home/iro/hdd35/services/Irobot-wa/important",
     "host": "",

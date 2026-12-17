@@ -1,19 +1,5 @@
-const $ = (id) => document.getElementById(id);
-const el = (tag, className, text) => {
-  const node = document.createElement(tag);
-  if (className) node.className = className;
-  if (text != null) node.textContent = text;
-  return node;
-};
-// Line icon (24×24, stroked) from constant path markup.
-const icon = (paths) => {
-  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-  svg.setAttribute('viewBox', '0 0 24 24');
-  svg.setAttribute('class', 'i');
-  svg.setAttribute('aria-hidden', 'true');
-  svg.innerHTML = paths;
-  return svg;
-};
+import { $, ICONS, api, bindLogin, button, confirmDialog, el, formatBytes, icon, iconButton, onUnauthorized, openMenu, toast } from './ui.js';
+import { createStickerPanel } from './sticker-ui.js';
 
 const state = {
   workers: [],
@@ -37,10 +23,7 @@ const state = {
   history: false,
   replyTo: null,
   file: null,
-  sending: false,
-  stickers: null,
-  stickerTab: null,
-  stickersStale: true
+  sending: false
 };
 
 const TZ = 'Asia/Jakarta';
@@ -49,20 +32,7 @@ const fmtDay = new Intl.DateTimeFormat('id-ID', { weekday: 'long', day: 'numeric
 const fmtShort = new Intl.DateTimeFormat('id-ID', { day: '2-digit', month: '2-digit', year: '2-digit', timeZone: TZ });
 const dayKey = (ts) => new Intl.DateTimeFormat('en-CA', { timeZone: TZ }).format(new Date(ts));
 
-async function api(path, options = {}) {
-  const response = await fetch(path, {
-    credentials: 'same-origin',
-    ...options,
-    headers: { 'X-Requested-With': 'iw', ...(options.body ? { 'Content-Type': 'application/json' } : {}), ...(options.headers || {}) }
-  });
-  if (response.status === 401 && !path.endsWith('/login') && !options.signal?.aborted) {
-    showLogin();
-    throw new Error('Belum login');
-  }
-  const data = await response.json().catch(() => ({}));
-  if (!response.ok) throw new Error(data.error || `HTTP ${response.status}`);
-  return data;
-}
+onUnauthorized(() => showLogin());
 
 // ---------- names, avatars ----------
 const numberOf = (jid) => String(jid || '').split('@')[0].split(':')[0];
@@ -147,15 +117,6 @@ function dayLabel(ts) {
   return fmtDay.format(new Date(ts));
 }
 
-function formatBytes(bytes) {
-  if (!bytes) return '';
-  const units = ['B', 'KB', 'MB', 'GB'];
-  let value = bytes;
-  let unit = 0;
-  while (value >= 1024 && unit < units.length - 1) { value /= 1024; unit += 1; }
-  return `${value.toFixed(value >= 10 || unit === 0 ? 0 : 1)} ${units[unit]}`;
-}
-
 // ---------- unread markers (per browser) ----------
 const seenKey = () => `iw-seen-${state.workerId}`;
 const seenMap = () => { try { return JSON.parse(localStorage.getItem(seenKey()) || '{}'); } catch { return {}; } };
@@ -181,21 +142,7 @@ function showLogin(message = '') {
   $('login-key').focus();
 }
 
-$('login-form').addEventListener('submit', async (event) => {
-  event.preventDefault();
-  const button = event.target.querySelector('button');
-  button.disabled = true;
-  $('login-error').textContent = '';
-  try {
-    await api('/api/login', { method: 'POST', body: JSON.stringify({ key: $('login-key').value }) });
-    $('login-key').value = '';
-    await boot();
-  } catch (error) {
-    $('login-error').textContent = error.message;
-  } finally {
-    button.disabled = false;
-  }
-});
+bindLogin(boot);
 
 $('logout').addEventListener('click', async () => {
   await api('/api/logout', { method: 'POST' }).catch(() => {});
@@ -211,7 +158,6 @@ function tabsHidden() {
 function applyTabsHidden(hidden) {
   const button = $('toggle-tabs');
   $('tabs').classList.toggle('workers-hidden', hidden);
-  document.querySelector('.topbar').classList.toggle('tabs-collapsed', hidden);
   button.setAttribute('aria-expanded', String(!hidden));
   const label = hidden ? 'Tampilkan worker' : 'Sembunyikan worker';
   button.setAttribute('aria-label', label);
@@ -225,6 +171,11 @@ $('toggle-tabs').addEventListener('click', () => {
   applyTabsHidden(hidden);
 });
 
+function workerName(worker) {
+  return worker.name || prettyNumber(worker.phone) || `Worker #${worker.id}`;
+}
+const workerInfo = (worker) => [worker.id === 'me' ? '' : `#${worker.id}`, prettyNumber(worker.phone)].filter(Boolean).join(' · ');
+
 function renderTabs() {
   const tabs = $('tabs');
   const focused = tabs.contains(document.activeElement) ? document.activeElement.dataset.worker : null;
@@ -232,11 +183,13 @@ function renderTabs() {
   for (const worker of state.workers) {
     const tab = el('button', `tab${worker.id === state.workerId ? ' active' : ''}`);
     tab.append(avatar(worker.hasAvatar ? `/api/w/${worker.id}/avatar` : '', worker.name || worker.phone, `w${worker.id}`));
-    tab.append(el('span', '', worker.name || prettyNumber(worker.phone)));
-    tab.append(el('span', `dot${worker.status === 'online' ? ' online' : ''}`));
+    const name = el('span', 'tab-name');
+    name.append(el('strong', '', worker.name || prettyNumber(worker.phone)));
+    if (worker.id === state.workerId) name.append(el('small', '', workerInfo(worker)));
+    tab.append(name, el('span', `dot${worker.status === 'online' ? ' online' : ''}`));
     tab.dataset.worker = worker.id;
     tab.setAttribute('aria-pressed', String(worker.id === state.workerId));
-    tab.title = `Worker #${worker.id} · ${prettyNumber(worker.phone)} · ${worker.status}`;
+    tab.title = `${workerName(worker)} · ${workerInfo(worker)} · ${worker.status}`;
     tab.addEventListener('click', () => selectWorker(worker.id));
     tabs.append(tab);
     if (tab.dataset.worker === focused) tab.focus({ preventScroll: true });
@@ -253,18 +206,6 @@ $('tabs').addEventListener('wheel', (event) => {
   event.preventDefault();
 }, { passive: false });
 
-function renderWorkerCard() {
-  const worker = state.workers.find((item) => item.id === state.workerId);
-  const card = $('worker-card');
-  card.replaceChildren();
-  if (!worker) return;
-  card.append(avatar(worker.hasAvatar ? `/api/w/${worker.id}/avatar` : '', worker.name || worker.phone, `w${worker.id}`, 40));
-  const text = el('div');
-  text.append(el('strong', '', worker.name || prettyNumber(worker.phone)));
-  text.append(el('small', '', `#${worker.id} · ${prettyNumber(worker.phone)} · ${worker.status === 'online' ? 'online' : worker.status}`));
-  card.append(text);
-}
-
 async function selectWorker(id) {
   state.workerId = id;
   state.chatJid = null;
@@ -275,7 +216,6 @@ async function selectWorker(id) {
   renderChats();
   localStorage.setItem('iw-worker', String(id));
   renderTabs();
-  renderWorkerCard();
   closeChat();
   loadDeleteForMe(id);
   await loadChats();
@@ -352,6 +292,7 @@ $('retry-chats').addEventListener('click', () => loadChats({ initial: true }));
 // Archived chats live in their own list, opened from the row above the chats. Only this Web UI
 // knows about the archive; WhatsApp on the phone is not changed.
 const ARCHIVE_ICON = '<rect x="3" y="4" width="18" height="4" rx="1"/><path d="M5 8v10a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8"/><path d="M10 12h4"/>';
+const GROUP_ICON = '<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.9M16 3.1a4 4 0 0 1 0 7.8"/>';
 const UNARCHIVE_ICON = '<rect x="3" y="4" width="18" height="4" rx="1"/><path d="M5 8v10a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8"/><path d="M12 17v-6M9 13.5l3-3 3 3"/>';
 
 function isUnread(chat, seen) {
@@ -430,12 +371,19 @@ function renderChats() {
     item.append(avatar(chat.avatarId ? `/api/w/${state.workerId}/avatar/${chat.avatarId}` : '', chatTitle(chat), chat.jid));
     const body = el('div', 'body');
     const top = el('div', 'row');
-    top.append(el('span', 'name', `${chat.isGroup ? '👥 ' : ''}${chatTitle(chat)}`), el('span', 'time', listTime(chat.lastTs)));
+    const name = el('span', 'name');
+    if (chat.isGroup) name.append(icon(GROUP_ICON));
+    name.append(el('span', '', chatTitle(chat)));
+    top.append(name, el('span', 'time', listTime(chat.lastTs)));
     const bottom = el('div', 'row');
     bottom.append(el('span', 'preview', previewText(chat)));
-    if (chat.paused) bottom.append(el('span', 'paused-tag', '⏸ log off'));
+    if (chat.paused) bottom.append(el('span', 'paused-tag', 'Log mati'));
     if (chat.archived && !state.archiveView) bottom.append(el('span', 'paused-tag', 'Arsip'));
-    if (unread) bottom.append(el('span', 'badge', '●'));
+    if (unread) {
+      const dot = el('span', 'badge');
+      dot.append(el('span', 'sr-only', 'Belum dibaca'));
+      bottom.append(dot);
+    }
     body.append(top, bottom);
     item.append(body);
     item.addEventListener('click', () => openChat(chat.jid));
@@ -465,13 +413,30 @@ function closeChat() {
   $('app').classList.remove('chat-open');
 }
 
-$('back').addEventListener('click', () => {
+// On a phone an open chat fills the screen, so it gets a history entry: the Android back button
+// (or gesture) returns to the chat list instead of leaving the page.
+const isPhone = matchMedia('(max-width: 760px)');
+function leaveChat() {
   const jid = state.chatJid;
   state.chatJid = null;
   closeChat();
   renderChats();
-  $('chat-list').querySelector(`[data-jid="${CSS.escape(jid)}"]`)?.focus();
+  if (jid) $('chat-list').querySelector(`[data-jid="${CSS.escape(jid)}"]`)?.focus();
+}
+$('back').addEventListener('click', () => {
+  if (history.state?.chatOpen) history.back();
+  else leaveChat();
 });
+window.addEventListener('popstate', () => {
+  if (isPhone.matches && !history.state?.chatOpen && $('app').classList.contains('chat-open')) leaveChat();
+});
+
+// On a phone the chat's tools (date, media, export, log) fold behind ⋮ in its header.
+function toggleChatTools(open) {
+  $('chat-tools').classList.toggle('open', open);
+  $('chat-tools-toggle').setAttribute('aria-expanded', String(open));
+}
+$('chat-tools-toggle').addEventListener('click', () => toggleChatTools(!$('chat-tools').classList.contains('open')));
 
 function chatPath(jid = state.chatJid) {
   return `/api/w/${state.workerId}/chats/${encodeURIComponent(jid)}`;
@@ -496,6 +461,8 @@ async function openChat(jid, { date = '', anchor = null } = {}) {
   $('chat-placeholder').hidden = true;
   $('chat-view').hidden = false;
   $('app').classList.add('chat-open');
+  toggleChatTools(false);
+  if (isPhone.matches && !history.state?.chatOpen) history.pushState({ chatOpen: true }, '');
   renderChatHeader();
   renderChats();
   const pane = $('messages');
@@ -521,14 +488,18 @@ $('history-form').addEventListener('submit', (event) => {
   event.preventDefault();
   openChat(state.chatJid, { date: $('history-date').value });
 });
-$('latest').addEventListener('click', () => openChat(state.chatJid));
+$('latest').addEventListener('click', () => {
+  if (state.history) { openChat(state.chatJid); return; }
+  $('messages').scrollTop = $('messages').scrollHeight;
+});
+function updateLatest() {
+  $('latest').hidden = !state.history && state.pinnedBottom !== false;
+}
 
 function showMessageError(error, retry) {
   const box = el('div', 'loader');
   box.setAttribute('role', 'status');
-  const button = el('button', 'btn-plain', 'Coba lagi');
-  button.addEventListener('click', retry);
-  box.append(el('span', '', `Gagal memuat pesan. ${error.message} `), button);
+  box.append(el('span', '', `Gagal memuat pesan. ${error.message} `), button('Coba lagi', 'btn ghost sm', retry));
   const pane = $('messages');
   pane.querySelector('.loader')?.remove();
   pane.prepend(box);
@@ -556,8 +527,8 @@ function renderChatHeader() {
 
 function renderLogging(on) {
   $('chat-logging').checked = on;
-  $('chat-logging-label').textContent = on ? 'Log on' : 'Log off';
-  composeStatus(on ? '' : '⏸ Log chat ini dimatikan · pesan baru tidak dicatat', { paused: !on });
+  $('chat-logging-label').textContent = on ? 'Dicatat' : 'Tidak dicatat';
+  composeStatus(on ? '' : 'Log chat ini dimatikan, pesan baru tidak dicatat.', { paused: !on });
 }
 
 $('chat-logging').addEventListener('change', async (event) => {
@@ -621,9 +592,7 @@ function renderMessages(scroll) {
   const oldTop = pane.scrollTop;
   pane.replaceChildren();
   if (state.hasMore) {
-    const older = el('button', 'loader btn-plain', 'Muat pesan lebih lama');
-    older.addEventListener('click', loadOlder);
-    pane.append(older);
+    pane.append(button('Muat pesan lebih lama', 'loader btn ghost sm', loadOlder));
   }
   if (!state.messages.length) pane.append(el('div', 'loader', state.history ? 'Tidak ada pesan hingga tanggal ini.' : 'Belum ada pesan.'));
   const chat = state.chats.find((item) => item.jid === state.chatJid);
@@ -641,15 +610,14 @@ function renderMessages(scroll) {
     pane.append(renderMessage(message, { first, group: chat?.isGroup, edit }));
   }
   if (state.history && state.hasNewer) {
-    const newer = el('button', 'loader btn-plain', state.loadingNewer === state.chatLoad ? 'Memuat pesan lebih baru…' : 'Muat pesan lebih baru');
-    newer.addEventListener('click', () => loadNewer());
-    pane.append(newer);
+    pane.append(button(state.loadingNewer === state.chatLoad ? 'Memuat pesan lebih baru…' : 'Muat pesan lebih baru', 'loader btn ghost sm', () => loadNewer()));
   }
   if (scroll === 'bottom' || (scroll === 'auto' && atBottom)) {
     pane.scrollTop = pane.scrollHeight;
     state.pinnedBottom = true;
   } else if (scroll === 'older') pane.scrollTop = pane.scrollHeight - oldHeight + oldTop;
   else pane.scrollTop = oldTop;
+  updateLatest();
   // Stickers, photos and videos get their height only once loaded. While the view sits at the
   // bottom, keep it there, or a new sticker ends up below the visible area.
   for (const media of pane.querySelectorAll('img, video')) {
@@ -728,11 +696,10 @@ function renderMedia(message, bubble) {
     img.src = url;
     img.alt = 'Foto';
     img.loading = 'lazy';
-    const button = el('button', 'image-open');
-    button.setAttribute('aria-label', 'Buka foto');
-    button.addEventListener('click', () => openViewer(url));
-    button.append(img);
-    bubble.append(button);
+    const open = button(null, 'image-open', () => openViewer(url));
+    open.setAttribute('aria-label', 'Buka foto');
+    open.append(img);
+    bubble.append(open);
     return false;
   }
   if (message.kind === 'video' || message.kind === 'gif') {
@@ -758,7 +725,7 @@ function renderMedia(message, bubble) {
   link.href = mediaUrl(media, `?download=1&name=${encodeURIComponent(name)}`);
   const ext = (name.split('.').pop() || 'file').slice(0, 4);
   const info = el('div');
-  info.append(el('strong', '', name), el('small', '', [formatBytes(media.size), media.mimetype].filter(Boolean).join(' · ')));
+  info.append(el('strong', '', name), el('small', '', [media.size && formatBytes(media.size), media.mimetype].filter(Boolean).join(' · ')));
   link.append(el('span', 'ext', ext), info);
   bubble.append(link);
   return false;
@@ -768,31 +735,18 @@ function renderMedia(message, bubble) {
 function stickerMenu(media) {
   const sound = Boolean(media.audioId);
   const format = sound ? 'MP4 (dengan audio)' : (media.animated ? 'GIF' : 'PNG');
-  const wrap = el('div', 'sticker-menu');
-  const button = el('button', 'sticker-menu-btn', '⋮');
-  button.type = 'button';
-  button.title = 'Opsi stiker';
-  const menu = el('div', 'sticker-menu-list');
-  menu.hidden = true;
-  const link = el('a', '', `⬇️ Download ${format}`);
-  link.href = `/api/w/${state.workerId}/sticker/${media.id}${sound ? `?audio=${media.audioId}` : ''}`;
-  link.download = '';
-  link.addEventListener('click', (event) => {
-    event.stopPropagation();
-    menu.hidden = true;
-    link.textContent = '⏳ Menyiapkan…';
-    setTimeout(() => { link.textContent = `⬇️ Download ${format}`; }, 4000);
-  });
-  menu.append(link);
-  button.addEventListener('click', (event) => {
-    event.stopPropagation();
-    document.querySelectorAll('.sticker-menu-list').forEach((item) => { if (item !== menu) item.hidden = true; });
-    menu.hidden = !menu.hidden;
-  });
-  wrap.append(button, menu);
-  return wrap;
+  const href = `/api/w/${state.workerId}/sticker/${media.id}${sound ? `?audio=${media.audioId}` : ''}`;
+  const more = iconButton(ICONS.more, 'Opsi stiker', 'msg-btn sticker-menu-btn', () => openMenu(more, (close) => {
+    const link = el('a', 'menu-item');
+    link.href = href;
+    link.download = '';
+    link.append(icon(ICONS.download), el('span', '', `Download ${format}`));
+    // Closed a moment later: a link that is no longer on the page does not start its download.
+    link.addEventListener('click', () => { toast('Menyiapkan unduhan…'); setTimeout(close); });
+    return link;
+  }, { label: 'Opsi stiker' }));
+  return more;
 }
-document.addEventListener('click', () => document.querySelectorAll('.sticker-menu-list').forEach((item) => { item.hidden = true; }));
 
 function badge(kind, label, title) {
   const node = el('span', `badge-flag ${kind}`, label);
@@ -848,29 +802,20 @@ const REVOKE_MAX_AGE_MS = 60 * 60 * 60 * 1000;
 
 // Beside the bubble: reply, and on the account's own recent messages "delete for everyone".
 function addMessageActions(row, bubble, message) {
-  const reply = el('button', 'reply-btn');
-  reply.append(icon('<path d="m9 17-5-5 5-5"/><path d="M20 18v-2a4 4 0 0 0-4-4H4"/>'));
-  reply.type = 'button';
-  reply.title = 'Balas';
-  reply.setAttribute('aria-label', 'Balas pesan ini');
-  reply.addEventListener('click', () => setReply(message));
+  const reply = iconButton('<path d="m9 17-5-5 5-5"/><path d="M20 18v-2a4 4 0 0 0-4-4H4"/>', 'Balas pesan ini', 'msg-btn reply-btn', () => setReply(message));
   row.replyTo = () => setReply(message);
   bubble.append(reply);
   if (!message.fromMe || message.deleted || Date.now() - message.ts > REVOKE_MAX_AGE_MS) return;
-  const revoke = el('button', 'reply-btn revoke-btn');
-  revoke.append(icon(TRASH_ICON));
-  revoke.type = 'button';
-  revoke.title = 'Hapus untuk semua orang';
-  revoke.setAttribute('aria-label', 'Hapus pesan ini untuk semua orang');
-  revoke.addEventListener('click', () => deleteForEveryone(message, revoke));
+  const revoke = iconButton(ICONS.trash, 'Hapus untuk semua orang', 'msg-btn reply-btn revoke-btn', () => deleteForEveryone(message, revoke));
   bubble.append(revoke);
 }
 
-async function deleteForEveryone(message, button) {
+async function deleteForEveryone(message, control) {
   const preview = (message.text || kindLabel(message.kind)).slice(0, 80);
-  if (!window.confirm(`Hapus pesan ini untuk semua orang?\n\n"${preview}"\n\nDi arsip web tetap terlihat dengan label deleted.`)) return;
   const request = state.chatLoad;
-  button.disabled = true;
+  if (!await confirmDialog({ title: 'Hapus pesan ini untuk semua orang?', text: `"${preview}"\n\nDi arsip web tetap terlihat dengan label deleted.`, action: 'Hapus', danger: true })) return;
+  if (request !== state.chatLoad) return;
+  control.disabled = true;
   try {
     const { deleted } = await api(`${chatPath()}/delete-message`, { method: 'POST', body: JSON.stringify({ id: message.id }) });
     if (request !== state.chatLoad) return;
@@ -879,7 +824,7 @@ async function deleteForEveryone(message, button) {
     renderMessages('keep');
     composeStatus('Pesan dihapus untuk semua orang.');
   } catch (error) {
-    button.disabled = false;
+    control.disabled = false;
     composeStatus(`❌ ${error.message}`, { error: true });
   }
 }
@@ -1036,6 +981,7 @@ for (const type of ['wheel', 'touchmove', 'keydown', 'pointerdown']) {
 $('messages').addEventListener('scroll', (event) => {
   const pane = event.target;
   state.pinnedBottom = pane.scrollHeight - pane.scrollTop - pane.clientHeight < 80;
+  updateLatest();
   if (pane.scrollTop <= 80 && !state.olderError) loadOlder();
   if (state.history && state.hasNewer && !state.newerError && Date.now() - state.lastUserScroll < 1500
     && pane.scrollHeight - pane.scrollTop - pane.clientHeight < 80) loadNewer();
@@ -1045,11 +991,12 @@ function openViewer(url) {
   $('viewer-image').src = url;
   $('viewer').showModal();
 }
+$('viewer').addEventListener('click', (event) => { if (event.target === $('viewer')) $('viewer').close(); });
 $('viewer').addEventListener('close', () => $('viewer-image').removeAttribute('src'));
 
 // ---------- search, gallery and export ----------
-for (const button of document.querySelectorAll('[data-close]')) {
-  button.addEventListener('click', () => $(button.dataset.close).close());
+for (const node of document.querySelectorAll('[data-close]')) {
+  node.addEventListener('click', () => $(node.dataset.close).close());
 }
 
 function formParams(form) {
@@ -1142,8 +1089,7 @@ function galleryTile(message) {
     video.autoplay = false;
     video.controls = true;
   }
-  const jump = el('button', 'btn-plain', 'Buka pesan');
-  jump.addEventListener('click', () => {
+  const jump = button('Buka pesan', 'btn ghost sm', () => {
     $('gallery').close();
     openChat(message.chat, { anchor: message });
   });
@@ -1185,11 +1131,11 @@ $('export-chat').addEventListener('click', () => {
 $('export-form').addEventListener('submit', async (event) => {
   event.preventDefault();
   const form = event.currentTarget;
-  const button = form.querySelector('button[type="submit"], .action-button');
+  const submit = $('export-submit');
   const params = formParams(form);
   const url = `${chatPath()}/export?${params}`;
   displayError('export-error');
-  button.disabled = true;
+  submit.disabled = true;
   try {
     const response = await fetch(url);
     if (response.status === 401) { showLogin(); return; }
@@ -1211,7 +1157,7 @@ $('export-form').addEventListener('submit', async (event) => {
   } catch (error) {
     displayError('export-error', `Gagal mengekspor. ${error.message}`);
   } finally {
-    button.disabled = false;
+    submit.disabled = false;
   }
 });
 
@@ -1233,31 +1179,52 @@ for (const id of ['theme', 'text-size', 'density']) {
 }
 
 async function loadSettings(workerId) {
+  const worker = state.workers.find((item) => item.id === workerId);
+  const main = workerId === 'me';
+  $('settings-account').textContent = worker ? workerName(worker) : '';
+  // The server keeps the 7-day rule per worker only.
+  $('retention-help').textContent = main ? 'Hanya tersedia untuk worker. Log akun utama disimpan terus.' : 'Pesan dan media yang lebih lama dari 7 hari dihapus otomatis.';
   $('retention').disabled = true;
+  $('settings-usage').hidden = false;
   $('settings-usage').textContent = 'Menghitung penyimpanan…';
+  $('usage-list').replaceChildren();
   try {
     const data = await api(`/api/w/${workerId}/settings`);
     if (workerId !== state.workerId || !$('settings').open) return;
     const { messages, media, avatars, other, expiring } = data.breakdown;
-    const bytes = (value) => formatBytes(value) || '0 B';
     $('retention').checked = data.retention7d;
-    $('settings-usage').textContent = `Total ${bytes(data.usage)} · Log ${bytes(messages)} · Media ${bytes(media)} · Foto profil ${bytes(avatars)} · Lainnya ${bytes(other)}. Log dan media yang melewati batas retensi 7 hari: ${bytes(expiring)}.`;
-    $('retention').disabled = false;
+    $('retention').disabled = main;
+    $('retention').dataset.expiring = expiring;
+    $('settings-usage').hidden = true;
+    for (const [label, value] of [['Penyimpanan terpakai', data.usage], ['Log pesan', messages], ['Media', media], ['Foto profil', avatars], ['Lainnya', other], ['Lebih lama dari 7 hari', expiring]]) {
+      const row = el('div', 'kv-row');
+      row.append(el('dt', '', label), el('dd', '', formatBytes(value)));
+      $('usage-list').append(row);
+    }
   } catch (error) {
     $('settings-usage').textContent = `Gagal memuat penyimpanan. ${error.message}`;
   }
 }
 
-let purgeTarget = null;
-function workerName(worker) {
-  return worker.name || prettyNumber(worker.phone) || `Worker #${worker.id}`;
+// One tab per scope: this account, the workers, notifications of all accounts, this browser.
+function showSettings(section) {
+  for (const node of $('settings').querySelectorAll('[data-section]')) {
+    if (node.tagName === 'BUTTON') node.setAttribute('aria-pressed', String(node.dataset.section === section));
+    else node.hidden = node.dataset.section !== section;
+  }
+  displayError('settings-error');
+  $('settings').scrollTop = 0;
 }
+$('settings-tabs').addEventListener('click', (event) => {
+  const tab = event.target.closest('button');
+  if (tab) showSettings(tab.dataset.section);
+});
 
+let purgeTarget = null;
 $('open-settings').addEventListener('click', () => {
   const worker = state.workers.find((item) => item.id === state.workerId);
   if (!worker) return;
-  displayError('settings-error');
-  $('settings-title').textContent = `Pengaturan · ${workerName(worker)}`;
+  showSettings('account');
   $('settings').showModal();
   loadSettings(worker.id);
   loadServices();
@@ -1277,18 +1244,18 @@ function notifySupported() {
 }
 
 function renderNotifyPermission() {
-  const button = $('notify-permission');
+  const allow = $('notify-permission');
   const text = $('notify-permission-text');
   if (!notifySupported()) {
-    text.textContent = 'Browser ini tidak mendukung notifikasi (butuh HTTPS). Notifikasi hanya muncul di halaman.';
-    button.hidden = true;
+    text.textContent = 'Tidak didukung di sini (butuh HTTPS). Notifikasi hanya muncul di halaman.';
+    allow.hidden = true;
     return;
   }
   const permission = Notification.permission;
-  text.textContent = permission === 'granted' ? 'Notifikasi browser aktif.'
+  text.textContent = permission === 'granted' ? 'Aktif di browser ini.'
     : permission === 'denied' ? 'Notifikasi diblokir. Izinkan lewat pengaturan situs di browser.'
-      : 'Notifikasi browser belum diizinkan.';
-  button.hidden = permission !== 'default';
+      : 'Belum diizinkan. Tanpa izin, notifikasi hanya muncul di halaman.';
+  allow.hidden = permission !== 'default';
 }
 
 $('notify-permission').addEventListener('click', async () => {
@@ -1314,8 +1281,9 @@ function renderNotify({ accounts = [], triggers = [], second = null }) {
   const list = $('notify-list');
   list.replaceChildren();
   for (const account of accounts) {
-    const row = el('label', 'service-row');
-    const name = el('span', '', `${account.name} `);
+    const row = el('label', 'set-row');
+    const name = el('span', 'row-text');
+    name.append(el('strong', '', account.name));
     if (account.id !== 'me') name.append(el('small', '', `#${account.id}${account.service === 'second' ? ' · second' : ''}`));
     const select = el('select');
     select.setAttribute('aria-label', `Notifikasi ${account.name}`);
@@ -1350,7 +1318,7 @@ function showIncomingNotify(payload) {
   const title = payload.trigger ? `🔔 ${payload.trigger} · ${payload.chatName}` : payload.chatName;
   const body = `${payload.sender ? `${payload.sender}: ` : ''}${payload.preview || ''}`;
   if (visible) {
-    showToast(title, body, payload);
+    toast(body, { title, trigger: Boolean(payload.trigger), ms: payload.trigger ? 12_000 : 6000, onClick: () => openFromNotify(payload.workerId, payload.chat) });
     return;
   }
   unseenNotify += 1;
@@ -1369,17 +1337,6 @@ function showIncomingNotify(payload) {
   };
   if (navigator.serviceWorker?.controller) navigator.serviceWorker.ready.then((reg) => reg.showNotification(title, options)).catch(fallback);
   else fallback();
-}
-
-function showToast(title, body, payload) {
-  const box = $('toasts');
-  const toast = el('button', `toast${payload.trigger ? ' trigger' : ''}`);
-  toast.type = 'button';
-  toast.append(el('strong', '', title), el('span', '', body));
-  toast.addEventListener('click', () => { toast.remove(); openFromNotify(payload.workerId, payload.chat); });
-  box.append(toast);
-  while (box.children.length > 4) box.firstChild.remove();
-  setTimeout(() => toast.remove(), payload.trigger ? 12_000 : 6000);
 }
 
 async function openFromNotify(workerId, chat) {
@@ -1417,8 +1374,8 @@ function renderServices({ services = [], workers = [] }) {
   $('service-status').textContent = workers.length ? '' : 'Belum ada worker. Tambah lewat ,jadibot.';
   for (const worker of workers) {
     const row = el('div', 'service-row');
-    const name = el('span', '', `${worker.name || prettyNumber(worker.phone)} `);
-    name.append(el('small', '', `#${worker.id}`));
+    const name = el('span', 'row-text');
+    name.append(el('strong', '', workerName(worker)), el('small', '', workerInfo(worker)));
     const defaults = defaultCommandsToggle(worker);
     const select = el('select');
     select.setAttribute('aria-label', `Service worker #${worker.id}`);
@@ -1426,12 +1383,7 @@ function renderServices({ services = [], workers = [] }) {
     for (const service of services) select.append(new Option(service.name, service.name));
     select.value = worker.service || '';
     select.addEventListener('change', () => changeService(worker, select));
-    const remove = el('button', 'icon-btn');
-    remove.type = 'button';
-    remove.title = `Hapus worker #${worker.id}`;
-    remove.setAttribute('aria-label', `Hapus worker ${worker.name || prettyNumber(worker.phone)}`);
-    remove.append(icon(TRASH_ICON));
-    remove.addEventListener('click', (event) => { event.preventDefault(); openDeleteWorker(worker); });
+    const remove = iconButton(ICONS.trash, `Hapus worker ${workerName(worker)}`, 'icon-btn danger', () => openDeleteWorker(worker));
     row.append(name, defaults, select, remove);
     list.append(row);
   }
@@ -1450,7 +1402,7 @@ function defaultCommandsToggle(worker) {
   label.title = worker.service === 'second' ? 'Service second tidak punya command.' : worker.service
     ? 'Command default (,s, ,sb, ,m, ,dl …) untuk worker ini dan chat yang dibuka dengan ,allow here on.'
     : 'Worker tanpa service selalu memakai command default.';
-  label.append(box, el('span', '', 'Cmd default'));
+  label.append(box, el('span', '', 'Command default'));
   box.addEventListener('change', async () => {
     const enabled = box.checked;
     box.disabled = true;
@@ -1472,12 +1424,17 @@ function defaultCommandsToggle(worker) {
 async function changeService(worker, select) {
   const previous = worker.service || '';
   const next = select.value;
+  const records = (name) => name === 'important';
+  if (records(previous) && !records(next) && !await confirmDialog({
+    title: `Berhenti mencatat chat ${workerName(worker)}?`,
+    text: `${next === 'second' ? 'Worker ini hanya akan mengumpulkan stiker dan mengirim notifikasi.' : 'Chat baru worker ini tidak dicatat di Web UI.'} Log lama tetap tersimpan, dan pencatatan lanjut lagi kalau service dikembalikan ke important.`,
+    action: 'Ganti service'
+  })) { select.value = previous; return; }
   select.disabled = true;
   displayError('settings-error');
   try {
     await api(`/api/worker-services/${worker.id}`, { method: 'PUT', body: JSON.stringify({ service: next || null }) });
     worker.service = next || null;
-    const records = (name) => name === 'important';
     const message = next === 'second'
       ? `${workerName(worker)} sekarang hanya mengumpulkan stiker dan mengirim notifikasi. Log lama tetap tersimpan.`
       : records(next) && !records(previous)
@@ -1502,10 +1459,9 @@ async function refreshWorkers() {
   const data = await api('/api/workers');
   state.workers = data.workers;
   renderTabs();
-  if (state.workers.some((item) => item.id === state.workerId)) { renderWorkerCard(); return; }
+  if (state.workers.some((item) => item.id === state.workerId)) return;
   if (state.workers.length) {
     const first = state.workers[0];
-    $('settings-title').textContent = `Pengaturan · ${workerName(first)}`;
     await selectWorker(first.id);
     loadSettings(first.id);
   }
@@ -1515,6 +1471,11 @@ $('retention').addEventListener('change', async (event) => {
   const control = event.target;
   const enabled = control.checked;
   const workerId = state.workerId;
+  if (enabled && !await confirmDialog({
+    title: 'Aktifkan auto-hapus 7 hari?',
+    text: `Pesan dan media yang lebih lama dari 7 hari (sekarang ${formatBytes(control.dataset.expiring)}) langsung dihapus permanen, lalu seterusnya otomatis.`,
+    action: 'Aktifkan', danger: true
+  })) { control.checked = false; return; }
   control.disabled = true;
   displayError('settings-error');
   try {
@@ -1558,7 +1519,6 @@ $('purge-form').addEventListener('submit', async (event) => {
     state.workers = data.workers;
     const next = state.workers.find((item) => item.id === 'me' && state.workerId === 'me') || state.workers[0];
     if (next) {
-      $('settings-title').textContent = `Pengaturan · ${workerName(next)}`;
       await selectWorker(next.id);
       loadSettings(next.id);
     }
@@ -1577,7 +1537,7 @@ let messagesTimer = null;
 function connectionStatus(text, { lastUpdate = false, retry = false } = {}) {
   $('live').textContent = text;
   $('reconnect').hidden = !retry;
-  if (lastUpdate) $('last-live').textContent = `Terakhir ${fmtTime.format(Date.now())} WIB`;
+  if (lastUpdate) $('last-live').textContent = ` · terakhir ${fmtTime.format(Date.now())} WIB`;
 }
 
 function connectEvents() {
@@ -1601,8 +1561,7 @@ function connectEvents() {
   // A new sticker came in (or one was used / favorited): refresh the panel if it is open.
   source.addEventListener('stickers', () => {
     connected();
-    state.stickersStale = true;
-    if (!$('sticker-panel').hidden) loadStickers().catch(() => {});
+    stickerPanel.changed();
   });
   source.addEventListener('notify', (event) => {
     connected();
@@ -1674,7 +1633,8 @@ async function boot() {
   $('open-search').disabled = false;
   $('open-settings').disabled = false;
   $('last-live').textContent = '';
-  const saved = Number(localStorage.getItem('iw-worker'));
+  const savedId = localStorage.getItem('iw-worker');
+  const saved = savedId === 'me' ? 'me' : Number(savedId);
   const link = new URLSearchParams(location.search);
   if (link.get('w') && link.get('chat')) {
     history.replaceState(null, '', location.pathname);
@@ -1688,7 +1648,7 @@ async function boot() {
 
 setInterval(() => {
   if ($('app').hidden) return;
-  api('/api/workers').then((data) => { state.workers = data.workers; renderTabs(); renderWorkerCard(); }).catch(() => {});
+  api('/api/workers').then((data) => { state.workers = data.workers; renderTabs(); }).catch(() => {});
 }, 60_000);
 
 boot().catch((error) => showLogin(error.message === 'Belum login' ? '' : error.message));
@@ -1748,7 +1708,7 @@ function showComposeLog(lines, errors, media = []) {
     const img = el('img');
     img.src = url;
     img.alt = item.caption || 'Gambar dari bot';
-    const link = el('a', 'btn-plain', 'Unduh gambar');
+    const link = el('a', 'btn ghost sm', 'Unduh gambar');
     link.href = url;
     link.download = `irobot-${index + 1}.${(item.mimetype.split('/')[1] || 'png').replace('jpeg', 'jpg')}`;
     figure.append(img, el('figcaption', '', 'Unduh, edit, lalu kirim hasilnya lewat 📎 di sini (tanpa crop).'), link);
@@ -1830,295 +1790,48 @@ $('compose-file-cancel').addEventListener('click', clearFile);
 $('compose-log-close').addEventListener('click', () => { $('compose-log').hidden = true; });
 
 // ---------- sticker library ----------
-// Stickers received by each Important account (newest 50, the "second" worker 100) plus shared favorites. Any of
-// them can be sent from the open tab's account; sending one moves it back to the top of its list.
-const STAR = '<path d="M11.5 2.8a.6.6 0 0 1 1 0l2.6 5.3 5.8.8a.6.6 0 0 1 .3 1l-4.2 4.1 1 5.8a.6.6 0 0 1-.8.6L12 17.7l-5.2 2.7a.6.6 0 0 1-.8-.6l1-5.8-4.2-4.1a.6.6 0 0 1 .3-1l5.8-.8Z"/>';
+// The panel itself (rail, grid, GIF search, packs) lives in sticker-ui.js; here it only gets a chat
+// to send to.
+const stickerPanel = createStickerPanel($('sticker-panel'), {
+  status: composeStatus,
+  // from: 'me', a worker id, or null when the open tab is not an account.
+  send: (item, from) => sendFromPanel('send-sticker', { sticker: item.id, from }, {
+    busy: '⏳ Mengirim stiker…',
+    done: item.sound ? 'Stiker bersuara terkirim (tanpa balasan kutipan).' : 'Stiker terkirim.'
+  }),
+  sendGif: (item, as) => sendFromPanel('send-gif', { id: item.id, as }, {
+    busy: as === 'sticker' ? '⏳ Membuat stiker…' : '⏳ Mengirim GIF…',
+    done: `${as === 'sticker' ? 'Stiker' : 'GIF'} terkirim.`
+  })
+});
 
-const TRASH_ICON = '<path d="M3 6h18"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6M14 11v6"/>';
-
-async function loadStickers() {
-  state.stickers = await api('/api/stickers');
-  state.stickersStale = false;
-  const tabs = ['favorites', 'gif', ...state.stickers.accounts.map((account) => String(account.id))];
-  if (!tabs.includes(state.stickerTab)) state.stickerTab = tabs.includes(String(state.workerId)) ? String(state.workerId) : 'favorites';
-  renderStickers();
-}
-
-function stickerTabItems(tab) {
-  if (tab === 'favorites') return state.stickers.favorites;
-  return state.stickers.accounts.find((account) => String(account.id) === tab)?.items || [];
-}
-
-function renderStickers() {
-  const data = state.stickers;
-  if (!data) return;
-  const tabs = $('sticker-tabs');
-  tabs.replaceChildren();
-  const addTab = (key, label, count) => {
-    const button = el('button', 'sticker-tab');
-    button.type = 'button';
-    button.setAttribute('role', 'tab');
-    button.setAttribute('aria-selected', String(state.stickerTab === key));
-    if (key === 'favorites') button.append(icon(STAR));
-    button.append(el('span', '', label));
-    if (count !== null) button.append(el('small', '', String(count)));
-    button.addEventListener('click', () => { state.stickerTab = key; renderStickers(); });
-    tabs.append(button);
-  };
-  addTab('favorites', 'Favorit', data.favorites.length);
-  addTab('gif', 'Cari GIF', null);
-  for (const account of data.accounts) addTab(String(account.id), account.name, account.items.length);
-
-  const searching = state.stickerTab === 'gif';
-  $('gif-form').hidden = !searching;
-  $('sticker-grid').classList.toggle('gif-results', searching);
-  if (searching) {
-    stopStickerPreview();
-    renderGifs();
-    return;
-  }
-  const items = stickerTabItems(state.stickerTab);
-  const account = data.accounts.find((item) => String(item.id) === state.stickerTab);
-  $('sticker-hint').textContent = state.stickerTab === 'favorites'
-    ? 'Favorit tidak ikut terhapus. Tekan bintang pada stiker untuk menambah atau melepasnya.'
-    : `Stiker yang diterima ${account?.name || 'akun ini'}: ${items.length} dari ${account?.limit || 50}. Yang terlama terhapus saat ada stiker baru, kecuali yang difavoritkan. Tekan ikon sampah dua kali untuk menghapus dari daftar.`;
-  const grid = $('sticker-grid');
-  if (!items.length) {
-    grid.replaceChildren(el('p', 'sticker-empty', state.stickerTab === 'favorites'
-      ? 'Belum ada favorit.'
-      : 'Belum ada stiker masuk di akun ini.'));
-    return;
-  }
-  stopStickerPreview();
-  grid.replaceChildren(...items.map((item) => {
-    const cell = el('div', `sticker-cell${item.favorite ? ' is-favorite' : ''}`);
-    const send = el('button', 'sticker-send');
-    send.type = 'button';
-    send.title = `Kirim stiker${item.sound ? ' (bersuara)' : ''}${item.from ? `, dari ${item.from}` : ''}`;
-    const img = el('img');
-    img.src = `/api/stickers/${item.id}`;
-    img.alt = item.from ? `Stiker dari ${item.from}` : 'Stiker';
-    img.loading = 'lazy';
-    img.decoding = 'async';
-    send.append(img);
-    send.addEventListener('click', () => sendSticker(item, send));
-    const star = el('button', 'sticker-star');
-    star.type = 'button';
-    star.setAttribute('aria-pressed', String(Boolean(item.favorite)));
-    star.setAttribute('aria-label', item.favorite ? 'Lepas dari favorit' : 'Jadikan favorit');
-    star.title = star.getAttribute('aria-label');
-    star.append(icon(STAR));
-    star.addEventListener('click', () => toggleFavorite(item));
-    cell.append(send, star);
-    if (account) cell.append(stickerDeleteButton(item, account));
-    if (item.sound) cell.append(soundPreviewButton(item));
-    return cell;
-  }));
-}
-
-// Trash on an account's tab: the first press arms it, a second within 3 s removes the sticker from
-// that account's list (it sits next to "send", so one stray tap must not delete).
-function stickerDeleteButton(item, account) {
-  const button = el('button', 'sticker-delete');
-  button.type = 'button';
-  button.append(icon(TRASH_ICON));
-  let timer = null;
-  const arm = (on) => {
-    clearTimeout(timer);
-    timer = on ? setTimeout(() => arm(false), 3000) : null;
-    button.classList.toggle('armed', on);
-    button.title = on ? 'Tekan lagi untuk menghapus' : `Hapus dari daftar ${account.name}`;
-    button.setAttribute('aria-label', button.title);
-  };
-  arm(false);
-  button.addEventListener('click', async () => {
-    if (!timer) { arm(true); return; }
-    arm(false);
-    button.disabled = true;
-    try {
-      await api(`/api/stickers/${item.id}?account=${encodeURIComponent(account.id)}`, { method: 'DELETE' });
-      composeStatus(`Stiker dihapus dari daftar ${account.name}.${item.favorite ? ' Tetap ada di Favorit.' : ''}`);
-      await loadStickers();
-    } catch (error) {
-      button.disabled = false;
-      composeStatus(`❌ ${error.message}`, { error: true });
-    }
-  });
-  return button;
-}
-
-// ♪ on a sound sticker: plays its audio here without sending it. One preview at a time; pressing
-// the playing one again stops it.
-const stickerPreview = { audio: null, button: null };
-function stopStickerPreview() {
-  stickerPreview.audio?.pause();
-  if (stickerPreview.button) {
-    stickerPreview.button.textContent = '♪';
-    stickerPreview.button.classList.remove('playing');
-    stickerPreview.button.setAttribute('aria-label', 'Putar suara stiker');
-  }
-  stickerPreview.audio = null;
-  stickerPreview.button = null;
-}
-
-function soundPreviewButton(item) {
-  const button = el('button', 'sticker-sound', '♪');
-  button.type = 'button';
-  button.title = 'Dengar suaranya (tidak dikirim)';
-  button.setAttribute('aria-label', 'Putar suara stiker');
-  button.addEventListener('click', (event) => {
-    event.stopPropagation();
-    const same = stickerPreview.button === button;
-    stopStickerPreview();
-    if (same) return;
-    const audio = new Audio(`/api/stickers/${item.id}/audio`);
-    stickerPreview.audio = audio;
-    stickerPreview.button = button;
-    button.textContent = '■';
-    button.classList.add('playing');
-    button.setAttribute('aria-label', 'Hentikan suara stiker');
-    audio.addEventListener('ended', () => { if (stickerPreview.audio === audio) stopStickerPreview(); });
-    audio.play().catch(() => {
-      if (stickerPreview.audio === audio) stopStickerPreview();
-      composeStatus('❌ Suara stiker tidak bisa diputar di browser ini.', { error: true });
-    });
-  });
-  return button;
-}
-
-// "Cari GIF": one search over KLIPY and GIPHY. A click sends the result as a sticker or a GIF.
-const gifs = { query: '', page: 0, items: [], more: false, loading: false, message: '', run: 0 };
-
-function renderGifs() {
-  $('sticker-hint').textContent = 'Klik hasil untuk langsung mengirimnya ke chat ini.';
-  const grid = $('sticker-grid');
-  const cells = gifs.items.map((item) => {
-    const cell = el('div', 'sticker-cell');
-    const button = el('button', 'sticker-send');
-    button.type = 'button';
-    button.title = item.title || 'Kirim GIF';
-    const img = el('img');
-    img.src = `/api/gifs/${item.id}/preview`;
-    img.alt = item.title || 'GIF';
-    img.loading = 'lazy';
-    img.decoding = 'async';
-    button.append(img);
-    button.addEventListener('click', () => sendGif(item, button));
-    cell.append(button, el('span', 'gif-provider', item.provider));
-    return cell;
-  });
-  if (gifs.message) cells.push(el('p', 'sticker-empty', gifs.message));
-  if (gifs.more && !gifs.loading) {
-    const more = el('button', 'btn gif-more', 'Muat lagi');
-    more.type = 'button';
-    more.addEventListener('click', () => searchGifs(gifs.page + 1));
-    cells.push(more);
-  }
-  if (!cells.length) cells.push(el('p', 'sticker-empty', 'Ketik kata kunci, misalnya "kucing kaget".'));
-  grid.replaceChildren(...cells);
-}
-
-async function searchGifs(page = 1) {
-  const run = ++gifs.run; // a newer search makes this answer stale
-  if (page === 1) {
-    gifs.query = $('gif-query').value.trim();
-    gifs.items = [];
-    gifs.more = false;
-  }
-  if (!gifs.query) return;
-  gifs.loading = true;
-  gifs.message = 'Mencari…';
-  renderStickers();
-  try {
-    const data = await api(`/api/gifs?${new URLSearchParams({ q: gifs.query, page })}`);
-    if (run !== gifs.run) return;
-    const known = new Set(gifs.items.map((item) => item.id));
-    gifs.items.push(...data.items.filter((item) => !known.has(item.id)));
-    gifs.page = page;
-    gifs.more = data.more;
-    gifs.message = !data.configured
-      ? 'Belum ada API key. Isi KLIPY_API_KEY dan/atau GIPHY_API_KEY di .env, lalu restart bot.'
-      : data.failed.length ? `${data.failed.join(', ')} sedang tidak bisa dihubungi.` : (gifs.items.length ? '' : 'Tidak ada hasil.');
-  } catch (error) {
-    if (run !== gifs.run) return;
-    gifs.message = error.message;
-  }
-  gifs.loading = false;
-  renderStickers();
-}
-
-async function sendGif(item, button) {
+async function sendFromPanel(route, body, { busy, done }) {
   if (state.sending || !state.chatJid) return;
-  const as = $('gif-as').value;
   state.sending = true;
-  button.disabled = true;
-  composeStatus(as === 'sticker' ? '⏳ Membuat stiker…' : '⏳ Mengirim GIF…');
+  composeStatus(busy);
   try {
-    await api(`${chatPath()}/send-gif`, { method: 'POST', body: JSON.stringify({ id: item.id, as, quotedId: state.replyTo?.id || null }) });
+    await api(`${chatPath()}/${route}`, { method: 'POST', body: { ...body, quotedId: state.replyTo?.id || null } });
     clearReply();
-    composeStatus(`${as === 'sticker' ? 'Stiker' : 'GIF'} terkirim.${state.deleteForMe ? ' Dihapus untuk saya.' : ''}`);
+    composeStatus(`${done}${state.deleteForMe ? ' Dihapus untuk saya.' : ''}`);
     followSent();
     refreshLiveMessages().catch(() => {});
   } catch (error) {
     composeStatus(`❌ ${error.message}`, { error: true });
   } finally {
     state.sending = false;
-    button.disabled = false;
   }
 }
 
-$('gif-form').addEventListener('submit', (event) => { event.preventDefault(); searchGifs(); });
-
 async function openStickers() {
-  $('sticker-panel').hidden = false;
   $('compose-sticker').setAttribute('aria-expanded', 'true');
   $('compose-sticker').classList.add('active');
-  if (!state.stickers || state.stickersStale) {
-    $('sticker-grid').replaceChildren(el('p', 'sticker-empty', 'Memuat stiker…'));
-    try { await loadStickers(); }
-    catch (error) { $('sticker-grid').replaceChildren(el('p', 'sticker-empty', `Stiker tidak bisa dimuat: ${error.message}`)); }
-  } else {
-    renderStickers();
-  }
+  await stickerPanel.open();
 }
 
 function closeStickers() {
-  stopStickerPreview();
-  $('sticker-panel').hidden = true;
+  stickerPanel.close();
   $('compose-sticker').setAttribute('aria-expanded', 'false');
   $('compose-sticker').classList.remove('active');
-}
-
-async function sendSticker(item, button) {
-  if (state.sending || !state.chatJid) return;
-  state.sending = true;
-  button.disabled = true;
-  composeStatus('⏳ Mengirim stiker…');
-  try {
-    await api(`${chatPath()}/send-sticker`, {
-      method: 'POST',
-      body: JSON.stringify({ sticker: item.id, from: state.stickerTab, quotedId: state.replyTo?.id || null })
-    });
-    clearReply();
-    const suffix = state.deleteForMe ? ' Dihapus untuk saya.' : '';
-    composeStatus((item.sound ? 'Stiker bersuara terkirim (tanpa balasan kutipan).' : 'Stiker terkirim.') + suffix);
-    followSent();
-    refreshLiveMessages().catch(() => {});
-  } catch (error) {
-    composeStatus(`❌ ${error.message}`, { error: true });
-  } finally {
-    state.sending = false;
-    button.disabled = false;
-  }
-}
-
-async function toggleFavorite(item) {
-  try {
-    await api(`/api/stickers/${item.id}/favorite`, { method: 'PUT', body: JSON.stringify({ favorite: !item.favorite }) });
-    await loadStickers();
-  } catch (error) {
-    composeStatus(`❌ ${error.message}`, { error: true });
-  }
 }
 
 $('compose-sticker').addEventListener('click', () => {
@@ -2126,7 +1839,7 @@ $('compose-sticker').addEventListener('click', () => {
   else closeStickers();
 });
 document.addEventListener('keydown', (event) => {
-  if (event.key === 'Escape' && !$('sticker-panel').hidden) closeStickers();
+  if (event.key === 'Escape' && !event.defaultPrevented && !document.querySelector('dialog[open]') && !$('sticker-panel').hidden) closeStickers();
 });
 
 // Touch: swipe a message to the right to reply to it, like the WhatsApp app.

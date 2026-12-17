@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex, nofollow">
+<meta name="theme-color" content="#008069" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#202c33" media="(prefers-color-scheme: dark)">
+<meta name="mobile-web-app-capable" content="yes">
+<title>IrOBot · Stiker</title>
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="icon" href="/icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<link rel="stylesheet" href="/style.css">
+<link rel="stylesheet" href="/stickers.css">
+</head>
+<body>
+<section id="login" class="login" hidden>
+  <form id="login-form" class="login-card" autocomplete="off">
+    <img class="login-logo" src="/icon.svg" alt="" width="64" height="64">
+    <h1>Stiker</h1>
+    <p>Masukkan key dari <code>,worker key</code> di WhatsApp.</p>
+    <label for="login-key">Key</label>
+    <input id="login-key" name="key" type="password" placeholder="XXXX-XXXX-XXXX-XXXX-XXXX-XXXX" spellcheck="false" autocapitalize="characters" required>
+    <button type="submit">Masuk</button>
+    <p id="login-error" class="error" role="alert"></p>
+  </form>
+</section>
+
+<div id="panel" class="page sticker-page" hidden>
+  <header class="appbar">
+    <div class="appbar-title"><h1>Stiker</h1><p id="sticker-summary" class="appbar-sub" role="status"></p></div>
+    <nav class="top-nav" aria-label="Navigasi">
+      <a href="/" class="nav-item"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M7.9 20A9 9 0 1 0 4 16.1L2 22Z"/></svg><span>Log chat</span></a>
+      <a href="/saved" class="nav-item"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="m19 21-7-4-7 4V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v16z"/></svg><span>Tersimpan</span></a>
+      <a href="/stickers" class="nav-item" aria-current="page"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M15.5 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V8.5L15.5 3Z"/><path d="M15 3v4a2 2 0 0 0 2 2h4"/><path d="M8 13h.01M16 13h.01"/><path d="M10 16.5s.8 1 2 1 2-1 2-1"/></svg><span>Stiker</span></a>
+      <a href="/status" class="nav-item"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 3v16a2 2 0 0 0 2 2h16"/><path d="M18 17V9M13 17V5M8 17v-3"/></svg><span>Dashboard</span></a>
+    </nav>
+    <button type="button" id="limit-open" class="limit-btn"><span id="limit-label"></span></button>
+  </header>
+  <main id="sticker-layout" class="sticker-layout">
+    <section id="sticker-main" class="sticker-main-col" role="tabpanel">
+      <header class="manager-head">
+        <div class="manager-title">
+          <h2 id="tab-name"></h2>
+          <span id="tab-count" class="manager-count"></span>
+          <button type="button" id="pack-rename" class="icon-btn" title="Ganti nama pack" aria-label="Ganti nama pack" hidden></button>
+          <button type="button" id="pack-delete" class="icon-btn" title="Hapus pack" aria-label="Hapus pack" hidden></button>
+        </div>
+        <div class="manager-tools">
+          <select id="filter-kind" class="field" aria-label="Jenis stiker"><option value="all">Semua jenis</option><option value="still">Diam</option><option value="animated">Animasi</option><option value="sound">Bersuara</option></select>
+          <select id="sort-order" class="field" aria-label="Urutan"><option value="newest">Terbaru</option><option value="oldest">Terlama</option></select>
+          <button type="button" id="select-all" class="btn ghost sm">Pilih semua</button>
+        </div>
+      </header>
+      <div id="bulk-bar" class="bulk-bar" role="toolbar" aria-label="Aksi untuk stiker yang dipilih" hidden></div>
+    </section>
+  </main>
+  <nav class="bottom-nav" aria-label="Navigasi">
+    <a href="/" class="nav-item"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M7.9 20A9 9 0 1 0 4 16.1L2 22Z"/></svg><span>Log chat</span></a>
+    <a href="/saved" class="nav-item"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="m19 21-7-4-7 4V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v16z"/></svg><span>Tersimpan</span></a>
+    <a href="/stickers" class="nav-item" aria-current="page"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M15.5 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V8.5L15.5 3Z"/><path d="M15 3v4a2 2 0 0 0 2 2h4"/><path d="M8 13h.01M16 13h.01"/><path d="M10 16.5s.8 1 2 1 2-1 2-1"/></svg><span>Stiker</span></a>
+    <a href="/status" class="nav-item"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 3v16a2 2 0 0 0 2 2h16"/><path d="M18 17V9M13 17V5M8 17v-3"/></svg><span>Dashboard</span></a>
+  </nav>
+</div>
+
+<script src="/pwa.js"></script>
+<script type="module" src="/stickers.js"></script>
+</body>
+</html>

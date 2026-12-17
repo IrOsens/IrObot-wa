@@ -868,6 +868,7 @@ test('Web UI sticker library and saved previews: list, picture, favorite, send, 
   let favorite = false;
   let changed = null;
   const removed = [];
+  const PACK = 'abcdef012345';
   const web = new ImportantWeb({
     auth, store, port: 0, host: '127.0.0.1',
     workers: {
@@ -876,10 +877,17 @@ test('Web UI sticker library and saved previews: list, picture, favorite, send, 
       avatar: async () => null, retention: () => false, setRetention: async () => {}
     },
     stickers: {
-      list: async () => ({ accounts: { me: [{ id, favorite }], 7: [] }, favorites: favorite ? [{ id, favorite }] : [] }),
+      view: async () => ({ items: { [id]: { favorite, packs: [] } }, all: [id], accounts: { me: [id], 7: [] }, favorites: favorite ? [id] : [], packs: [], limit: null, bytes: 9 }),
       read: async (sid) => (sid === id ? { id, buffer: Buffer.from('RIFFwebp'), audio: Buffer.from('OggS') } : sid === 'c'.repeat(32) ? { id: sid, buffer: Buffer.from('RIFFwebp'), audio: null } : null),
-      favorite: async (sid, on) => { favorite = on; return on; },
-      remove: async (account, sid) => { removed.push([account, sid]); return sid === id; },
+      setFavorites: async (ids, on) => { favorite = on; return ids.length; },
+      remove: async (account, ids) => { removed.push([account, ids]); return ids.length; },
+      createPack: async (name, ids) => { if (!name) throw new Error('Nama pack wajib diisi.'); return { id: PACK, name, count: ids.length }; },
+      renamePack: async (pid, name) => ({ id: pid, name }),
+      removePack: async () => 2,
+      addToPack: async (pid, ids) => { removed.push(['add', pid, ids]); return ids.length; },
+      removeFromPack: async (pid, ids) => ids.length,
+      countOverLimit: async (limit) => Number(limit),
+      setLimit: async (limit) => ({ limit: limit || null, removed: 0 }),
       onChange: (listener) => { changed = listener; }
     },
     compose: { send: async () => ({ ok: true }), sendSticker: async (workerId, jid, payload) => { calls.push({ workerId, jid, payload }); return { ok: true, sent: ['S1'] }; } },
@@ -899,8 +907,9 @@ test('Web UI sticker library and saved previews: list, picture, favorite, send, 
     const withCookie = { ...headers, cookie: login.headers.get('set-cookie').split(';')[0] };
 
     const library = await (await fetch(`${base}/api/stickers`, { headers: withCookie })).json();
-    assert.deepEqual(library.accounts.map((item) => [item.id, item.name, item.items.length]), [['me', 'ryo', 1], [7, 'Toko', 0]], 'one tab per Important account, named after it');
-    assert.equal(library.accounts[0].limit, 50);
+    assert.deepEqual(library.accounts.map((item) => [item.id, item.name, item.ids.length]), [['me', 'ryo', 1], [7, 'Toko', 0]], 'one tab per Important account, named after it');
+    assert.equal(library.limit, null);
+    assert.deepEqual(library.all, [id]);
 
     const picture = await fetch(`${base}/api/stickers/${id}`, { headers: withCookie });
     assert.equal(picture.headers.get('content-type'), 'image/webp');
@@ -911,16 +920,34 @@ test('Web UI sticker library and saved previews: list, picture, favorite, send, 
     assert.equal(Buffer.from(await sound.arrayBuffer()).toString(), 'OggS');
     assert.equal((await fetch(`${base}/api/stickers/${'c'.repeat(32)}/audio`, { headers: withCookie })).status, 404, 'silent sticker has no audio');
 
-    const fav = await fetch(`${base}/api/stickers/${id}/favorite`, { method: 'PUT', headers: withCookie, body: JSON.stringify({ favorite: true }) });
-    assert.equal((await fav.json()).favorite, true);
-    const del = (sid, query, headers = withCookie) => fetch(`${base}/api/stickers/${sid}${query}`, { method: 'DELETE', headers });
-    assert.equal((await del(id, '?account=7', headers)).status, 401);
-    assert.equal((await del(id, '')).status, 400);
-    assert.equal((await del(id, '?account=__proto__')).status, 400);
+    const call = async (method, url, body, sent = withCookie) => {
+      const response = await fetch(base + url, { method, headers: sent, body: body && JSON.stringify(body) });
+      return [response.status, await response.json()];
+    };
+    const bulk = (body, sent) => call('POST', '/api/stickers/bulk', body, sent);
+    assert.equal((await bulk({ action: 'favorite', ids: [id] }, headers))[0], 401);
+    assert.deepEqual(await bulk({ action: 'favorite', ids: [id] }), [200, { ok: true, count: 1 }]);
+    assert.equal(favorite, true);
+    assert.equal((await bulk({ action: 'delete', ids: [id] }))[0], 400, 'an account is required');
+    assert.equal((await bulk({ action: 'delete', ids: [id], account: '__proto__' }))[0], 400);
+    assert.equal((await bulk({ action: 'delete', ids: ['../x'], account: 'me' }))[0], 400);
+    assert.equal((await bulk({ action: 'delete', ids: [], account: 'me' }))[0], 400);
+    assert.equal((await bulk({ action: 'constructor', ids: [id] }))[0], 400);
     assert.deepEqual(removed, []);
-    assert.equal((await del(id, '?account=7')).status, 200);
-    assert.equal((await del('b'.repeat(32), '?account=me')).status, 404);
-    assert.deepEqual(removed, [['7', id], ['me', 'b'.repeat(32)]]);
+    assert.equal((await bulk({ action: 'delete', ids: [id], account: 7 }))[0], 200);
+    assert.equal((await bulk({ action: 'delete', ids: [id], account: 'all' }))[0], 200);
+    const many = Array.from({ length: 3000 }, (_, n) => n.toString(16).padStart(32, '0'));
+    assert.deepEqual(await bulk({ action: 'pack-add', ids: many, pack: PACK }), [200, { ok: true, count: 3000 }], 'a big selection fits');
+    assert.deepEqual(removed, [[7, [id]], [null, [id]], ['add', PACK, many]]);
+
+    assert.deepEqual((await call('POST', '/api/sticker-packs', { name: 'Kucing', ids: [id] }))[1].pack, { id: PACK, name: 'Kucing', count: 1 });
+    assert.deepEqual(await call('POST', '/api/sticker-packs', { name: '' }), [400, { error: 'Nama pack wajib diisi.' }]);
+    assert.equal((await call('PUT', `/api/sticker-packs/${PACK}`, { name: 'Baru' }))[1].pack.name, 'Baru');
+    assert.equal((await call('DELETE', `/api/sticker-packs/${PACK}`))[1].count, 2);
+    assert.equal((await call('DELETE', '/api/sticker-packs/nope'))[0], 404);
+    assert.deepEqual(await call('GET', '/api/stickers/limit?preview=5'), [200, { removes: 5 }]);
+    assert.deepEqual(await call('PUT', '/api/stickers/limit', { limit: '' }), [200, { ok: true, limit: null, removed: 0 }]);
+    for (const page of ['/stickers', '/stickers.js', '/sticker-ui.js', '/ui.js']) assert.equal((await fetch(base + page)).status, 200, page);
     assert.equal(typeof changed, 'function', 'library changes are subscribed for live refresh');
 
     const chat = encodeURIComponent('628@s.whatsapp.net');

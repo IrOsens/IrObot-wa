@@ -118,7 +118,7 @@ import { ReminderScheduler, parseDurationMs, createReminder, formatCountdown, li
 import { handleWolCommand, listWol } from './wol.js';
 import { DailyBackupScheduler, sendDataBackupToWhatsApp, createDataBackupFiles } from './backup.js';
 import { AUTH_BACKUP_KEEP } from './authBackup.js';
-import { SECOND_STICKER_LIMIT, StickerLibrary } from './stickerLibrary.js';
+import { StickerLibrary } from './stickerLibrary.js';
 import { ChatDirectory, ViewOnceCache, normalizeLookupText, sameActor } from './chatDirectory.js';
 import {
   createSoundStickerCache, isBotEnabled, isSystemGroupJid, ownUserJid, ownerState, runAsOwner, state,
@@ -3436,6 +3436,7 @@ async function handleConfigCommand(message, command, context) {
       saved = await state.runtimeConfig.set(key, value);
     }
     if (key.startsWith('backup.')) applyBotRuntimeState();
+    if (key === 'stickers.maxPerAccount') await state.important?.stickers?.applyLimit();
     await sendText(jid, botText(`Config ${key} disimpan: ${formatConfigValue(saved)}`));
     return;
   }
@@ -5495,7 +5496,7 @@ async function handleWorkerServiceCommand(jid, args) {
       icon: ICON.ok,
       title: `Worker #${worker.id} pakai service ${service.name}`,
       lines: [
-        `Hanya stiker yang diterima yang dikumpulkan (${SECOND_STICKER_LIMIT} terbaru). Pesan lain diabaikan dan worker ini tidak punya command.`,
+        'Hanya stiker yang diterima yang dikumpulkan. Pesan lain diabaikan dan worker ini tidak punya command.',
         'Notifikasi (trigger word akun lain, reminder, notifikasi bot) dikirim ke DM akun utama.',
         ...importantUrls().map((url) => `• ${url}`)
       ],
@@ -5556,11 +5557,14 @@ async function setupImportant() {
   const auth = await new ImportantAuth(path.join(ROOT_DIR, 'data', 'important-auth.json')).load();
   // Library stickers carry the bot's own author/title (config sticker.defaultAuthor/defaultTitle).
   const stickers = new StickerLibrary(path.join(root, 'stickers'), vault, {
-    limitFor: (account) => (collectsOnlyStickers(state.workerStore?.get(account)?.service) ? SECOND_STICKER_LIMIT : null),
+    limit: () => state.runtimeConfig?.get('stickers.maxPerAccount'),
     retag: (buffer) => applyStickerMetadata(buffer, { author: DEFAULT_STICKER_AUTHOR, title: DEFAULT_STICKER_TITLE }),
     tagStamp: () => JSON.stringify([DEFAULT_STICKER_AUTHOR, DEFAULT_STICKER_TITLE])
   });
-  stickers.retagAll()
+  stickers.prepare()
+    .then((merged) => { if (merged) logger.info('Duplicate stickers merged', { merged }).catch(() => {}); })
+    .catch((error) => logger.warn('Sticker dedupe failed', { error: error.message }).catch(() => {}))
+    .then(() => stickers.retagAll())
     .then((count) => { if (count) logger.info('Sticker library retagged', { count }).catch(() => {}); })
     .catch((error) => logger.warn('Sticker library retag failed', { error: error.message }).catch(() => {}));
   stickers.on('warn', (meta) => logger.warn('Sticker library warning', meta).catch(() => {}));
@@ -5591,11 +5595,20 @@ async function setupImportant() {
     auth,
     store,
     stickers: {
-      list: () => stickers.list(),
-      limitOf: (account) => stickers.limitOf(account),
+      view: () => stickers.view(),
       read: (id) => stickers.read(id),
-      favorite: (id, on) => stickers.setFavorite(id, on),
-      remove: (account, id) => stickers.remove(account, id),
+      setFavorites: (ids, on) => stickers.setFavorites(ids, on),
+      remove: (account, ids) => stickers.remove(account, ids),
+      createPack: (name, ids) => stickers.createPack(name, ids),
+      renamePack: (id, name) => stickers.renamePack(id, name),
+      removePack: (id) => stickers.removePack(id),
+      addToPack: (id, ids) => stickers.addToPack(id, ids),
+      removeFromPack: (id, ids) => stickers.removeFromPack(id, ids),
+      countOverLimit: (limit) => stickers.countOverLimit(limit),
+      setLimit: async (value) => {
+        const limit = await state.runtimeConfig.set('stickers.maxPerAccount', value);
+        return { limit, removed: await stickers.applyLimit() };
+      },
       onChange: (listener) => stickers.on('change', listener)
     },
     gifs: gifSearch,
@@ -6369,7 +6382,7 @@ async function sendStickerFromWeb(workerId, chatJid, { sticker = '', from = null
   if (!/@(s\.whatsapp\.net|g\.us|lid)$/.test(jid)) throw new UserInputError('Chat tidak valid.');
   const library = state.important?.stickers;
   const item = library ? await library.readForSend(String(sticker)) : null;
-  if (!item) throw new UserInputError('Stiker tidak ditemukan. Mungkin sudah tergeser stiker baru.');
+  if (!item) throw new UserInputError('Stiker tidak ditemukan. Mungkin sudah dihapus.');
   const runtime = workerId === 'me' ? null : workerRuntimes.get(Number(workerId));
   if (workerId !== 'me' && !runtime) throw new UserInputError('Worker tidak aktif.');
   const inAccount = (fn) => (runtime ? workerScope.run(runtime.scope, fn) : runAsOwner(fn));
