@@ -622,8 +622,8 @@ audio { display: block; width: 260px; max-width: 100%; margin-bottom: 2px; }
 .assistant-chips .chip { padding: 7px 12px; border: 1px solid var(--line); border-radius: 16px; background: transparent; color: var(--text); font-size: 13px; text-align: left; }
 .assistant-chips .chip:hover { background: var(--hover); }
 .assistant-msg { max-width: 92%; padding: 8px 12px; border-radius: 12px; font-size: 14.5px; line-height: 1.5; overflow-wrap: anywhere; }
-.assistant-msg.user { align-self: flex-end; white-space: pre-wrap; background: color-mix(in srgb, var(--accent) 22%, var(--panel)); }
-.assistant-msg.assistant { align-self: flex-start; background: var(--panel-2); }
+.assistant-msg.from-user { align-self: flex-end; white-space: pre-wrap; background: color-mix(in srgb, var(--accent) 22%, var(--panel)); }
+.assistant-msg.from-assistant { align-self: flex-start; background: var(--panel-2); }
 .assistant-msg.pending { color: var(--muted); font-style: italic; }
 .assistant-msg p { margin: 0 0 8px; }
 .assistant-msg p:last-child, .assistant-msg ul:last-child { margin-bottom: 0; }

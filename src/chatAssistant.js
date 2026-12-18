@@ -42,6 +42,11 @@ export const SYSTEM_PROMPT = [
   '# What you can do',
   'You cannot send, edit or delete messages, change settings, or take any action: you can only answer in text. If asked to do something, say what the owner could do themselves.',
   'Answer from the chat log you were given. If the answer is not in it (for example it is outside the time range sent), say so and suggest choosing a longer range.',
+  '',
+  '# Reading the chat',
+  'Each line is "[time] speaker: message". The speaker name before the colon is who wrote that message; "(pemilik)" marks the owner. In a group, a list of participants comes first, each with a unique name (and number when known).',
+  'Keep people apart: attribute every statement, question, opinion or request to the person who wrote it, and never merge two participants. "(membalas X: "...")" means the message replies to that earlier message by X; use it to follow who is answering whom and to see conversation threads.',
+  'When asked about people ("A bahas apa", "kenapa B begitu"), go person by person: what each one talks about, what they want or feel, how they respond to each other, and why, based on what they wrote (say when it is a guess). Mention times when helpful.',
   'Times are in WIB (Asia/Jakarta). Use the current time given to work out phrases like "3 jam lalu".',
   'Reply in the language of the owner\'s question (usually Indonesian). Be concise and concrete. Plain text, with short "- " lists when useful; **bold** is allowed. No tables, no HTML.'
 ].join('\n');
@@ -59,15 +64,78 @@ function when(ts) {
   return fmtLine.format(new Date(ts)).replace(/\./g, ':');
 }
 
+const plainId = (jid) => String(jid || '').split('@')[0].split(':')[0];
+const isPhoneJid = (jid) => /@s\.whatsapp\.net$/.test(String(jid || ''));
+
+// Who is who in the log: one person per participant, whether a message names them by phone
+// number (@s.whatsapp.net) or by WhatsApp's hidden id (@lid), with a unique label each. In a
+// private chat the other side is the chat's name.
+export function createPeople(messages, { contacts = {}, isGroup = false, chatName = '', meName = 'Saya', meIds = [] } = {}) {
+  const ids = new Map(); // plain id (number or lid) -> person
+  const people = [];
+  const me = new Set(meIds.map(plainId).filter(Boolean));
+  for (const message of messages) {
+    if (message.fromMe) continue;
+    const jids = [message.sender, message.senderAlt].filter((jid) => jid && jid !== 'me');
+    if (!jids.length) continue;
+    let person = jids.map((jid) => ids.get(plainId(jid))).find(Boolean);
+    if (!person) {
+      person = { phone: '', pushName: '', saved: '', count: 0, label: '' };
+      people.push(person);
+    }
+    for (const jid of jids) ids.set(plainId(jid), person);
+    if (!person.phone) {
+      const phoneJid = jids.find(isPhoneJid);
+      if (phoneJid) person.phone = `+${plainId(phoneJid)}`;
+    }
+    if (message.pushName) person.pushName = message.pushName; // oldest first: the newest name wins
+    person.saved ||= jids.map((jid) => contacts[jid]).find(Boolean) || '';
+    person.count += 1;
+  }
+  // Labels: saved contact name, else WhatsApp name, else number. Equal names get the number.
+  let unnamed = 0;
+  for (const person of people) {
+    const name = String(person.saved || person.pushName || (!isGroup ? chatName : '') || '').replace(/\s+/g, ' ').trim();
+    person.name = name;
+    person.label = name || person.phone || `Anggota tanpa nama ${++unnamed}`;
+  }
+  const seen = new Map();
+  for (const person of people) seen.set(person.label.toLowerCase(), (seen.get(person.label.toLowerCase()) || 0) + 1);
+  const numbered = new Map();
+  for (const person of people) {
+    if (seen.get(person.label.toLowerCase()) < 2) continue;
+    const at = (numbered.get(person.label.toLowerCase()) || 0) + 1;
+    numbered.set(person.label.toLowerCase(), at);
+    person.label = person.phone && person.phone !== person.label ? `${person.label} (${person.phone})` : `${person.label} #${at}`;
+  }
+  const owner = `${meName} (pemilik)`;
+  return {
+    isGroup,
+    list: people,
+    of(message) {
+      if (message.fromMe) return owner;
+      const jid = [message.sender, message.senderAlt].find((value) => value && ids.has(plainId(value)));
+      return jid ? ids.get(plainId(jid)).label : 'Tidak dikenal';
+    },
+    // The author of a quoted message, by its jid; null when unknown.
+    byJid(jid) {
+      if (!jid) return null;
+      if (jid === 'me' || me.has(plainId(jid))) return owner;
+      return ids.get(plainId(jid))?.label || null;
+    }
+  };
+}
+
 // One line per message, oldest first: "[19 Des 14:05] Nama: teks". The newest messages are kept
-// when the whole range does not fit.
-export function buildTranscript(messages, { nameOf = () => '', meName = 'Saya', maxChars = MAX_TRANSCRIPT } = {}) {
+// when the whole range does not fit. In a group the participants are listed first.
+export function buildTranscript(messages, { people = createPeople(messages), maxChars = MAX_TRANSCRIPT } = {}) {
   const lines = [];
   let size = 0;
   let cut = 0;
+  const authorById = new Map(messages.map((message) => [message.id, people.of(message)]));
   for (let index = messages.length - 1; index >= 0; index -= 1) {
     const message = messages[index];
-    const who = message.fromMe ? `${meName} (pemilik)` : (nameOf(message) || 'Tidak dikenal');
+    const who = people.of(message);
     const parts = [];
     if (message.kind && message.kind !== 'text') {
       const label = KIND[message.kind] || 'Media';
@@ -77,7 +145,11 @@ export function buildTranscript(messages, { nameOf = () => '', meName = 'Saya', 
     if (message.text) parts.push(message.text);
     const flags = [message.edited ? 'diedit' : '', message.deleted ? 'dihapus pengirim' : ''].filter(Boolean);
     if (flags.length) parts.push(`(${flags.join(', ')})`);
-    if (message.quoted?.text) parts.unshift(`(membalas: "${String(message.quoted.text).replace(/\s+/g, ' ').slice(0, 80)}")`);
+    if (message.quoted) {
+      const author = authorById.get(message.quoted.id) || people.byJid(message.quoted.sender);
+      const quotedText = String(message.quoted.text || (KIND[message.quoted.kind] ? `[${KIND[message.quoted.kind]}]` : '')).replace(/\s+/g, ' ').slice(0, 80);
+      parts.unshift(`(membalas ${author || 'pesan'}${quotedText ? `: "${quotedText}"` : ''})`);
+    }
     const body = neutralize(parts.join(' ').trim() || '[pesan kosong]').replace(/\r?\n/g, '\n    ');
     const line = `[${when(message.ts)}] ${neutralize(who).replace(/\s+/g, ' ')}: ${body}`;
     if (size + line.length + 1 > maxChars) {
@@ -89,6 +161,13 @@ export function buildTranscript(messages, { nameOf = () => '', meName = 'Saya', 
   }
   lines.reverse();
   if (cut) lines.unshift(`(${cut} pesan lebih lama tidak muat dan tidak disertakan)`);
+  if (people.isGroup && people.list.length) {
+    const roster = [...people.list].sort((a, b) => b.count - a.count).map((person) => {
+      const extra = [person.phone && !person.label.includes(person.phone) ? person.phone : '', person.pushName && person.pushName !== person.name ? `nama WA "${person.pushName}"` : '', `${person.count} pesan`].filter(Boolean);
+      return `- ${neutralize(person.label)} (${neutralize(extra.join(', '))})`;
+    });
+    lines.unshift(`Peserta yang menulis di rentang ini (${people.list.length} orang, selain pemilik):`, ...roster, '', 'Pesan:');
+  }
   return lines.join('\n');
 }
 

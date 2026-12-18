@@ -86,7 +86,8 @@ export function createAssistant({ chatPath, chatName }) {
 
   function bubble(role, text = '') {
     log.querySelector('.assistant-empty')?.remove();
-    const node = el('div', `assistant-msg ${role}`);
+    // Not the bare role as a class: "assistant" is the panel's own class.
+    const node = el('div', `assistant-msg from-${role}`);
     if (role === 'user') node.textContent = text;
     log.append(node);
     log.scrollTop = log.scrollHeight;

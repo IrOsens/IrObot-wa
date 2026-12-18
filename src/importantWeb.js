@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { fileTypeFromBuffer } from 'file-type';
 import { runTool } from './tools.js';
 import { isStickerId } from './stickerLibrary.js';
-import { ASSISTANT_MAX_MESSAGES, ASSISTANT_MODELS, ASSISTANT_RANGES, ChatAssistant, buildPrompt, buildTranscript, checkQuestion, modelFor, rangeFor } from './chatAssistant.js';
+import { ASSISTANT_MAX_MESSAGES, ASSISTANT_MODELS, ASSISTANT_RANGES, ChatAssistant, buildPrompt, buildTranscript, createPeople, checkQuestion, modelFor, rangeFor } from './chatAssistant.js';
 
 const STATIC_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), 'importantWeb');
 const STATIC_FILES = {
@@ -323,20 +323,17 @@ export class ImportantWeb {
       ]);
       const chat = chats.find((item) => item.jid === jid);
       const worker = workers.find((item) => String(item.id) === String(workerId));
-      const digits = (value) => String(value || '').split('@')[0].split(':')[0].replace(/\D/g, '');
-      const nameOf = (message) => {
-        const name = contacts[message.sender] || contacts[message.senderAlt] || message.pushName
-          || (!chat?.isGroup ? chat?.displayName : '');
-        const phoneJid = [message.senderAlt, message.sender].find((value) => value && /@s\.whatsapp\.net$/.test(value));
-        const number = digits(phoneJid);
-        if (!name) return number ? `+${number}` : '';
-        return chat?.isGroup && number ? `${name} (+${number})` : name;
-      };
-      const transcript = buildTranscript(messages.filter((message) => !message.deletedForMe || message.text), {
-        nameOf,
-        meName: worker?.pushName || worker?.name || 'Saya'
+      const used = messages.filter((message) => !message.deletedForMe || message.text);
+      const chatName = chat?.displayName || chat?.phone || jid.split('@')[0];
+      const people = createPeople(used, {
+        contacts,
+        isGroup: jid.endsWith('@g.us'),
+        chatName,
+        meName: worker?.pushName || worker?.name || 'Saya',
+        meIds: [worker?.phone].filter(Boolean)
       });
-      prompt = buildPrompt({ question, history: body?.history, transcript, chatName: chat?.displayName || chat?.phone || jid.split('@')[0], rangeLabel: range.label, now });
+      const transcript = buildTranscript(used, { people });
+      prompt = buildPrompt({ question, history: body?.history, transcript, chatName, rangeLabel: range.label, now });
     } catch (error) {
       json(res, 400, { error: error.message || 'Permintaan tidak valid.' });
       return;
