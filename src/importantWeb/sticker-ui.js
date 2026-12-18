@@ -294,7 +294,7 @@ export function createStickerBrowser({ notify, pick, pickLabel, gif = false, arr
     if (tab.ids.length) return 'Tidak ada stiker jenis ini di sini.';
     if (tab.key === 'favorites') return 'Belum ada favorit. Tekan bintang pada stiker untuk menyimpannya di sini.';
     if (tab.pack) return 'Pack ini masih kosong. Tekan titik tiga pada stiker, lalu pilih pack ini.';
-    if (tab.key === 'all') return 'Belum ada stiker. Stiker yang diterima atau dikirim akun utama dan worker muncul di sini.';
+    if (tab.key === 'all') return 'Belum ada stiker. Stiker yang diterima akun utama dan worker, juga yang dikirim worker, muncul di sini.';
     return `Belum ada stiker di daftar ${tab.name}.`;
   }
 

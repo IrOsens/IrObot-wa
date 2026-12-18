@@ -824,7 +824,12 @@ test('recorder hands received and own stickers (not paused chats) to the sticker
   await store.setLogging(6, '629@s.whatsapp.net', false);
   await recorder.record(6, null, { type: 'notify', messages: [{ ...sticker('IN2', false), key: { remoteJid: '629@s.whatsapp.net', id: 'IN2', fromMe: false } }] });
   assert.equal(got.length, 2);
-  assert.equal(got[1].from, 'Saya', 'a sticker the account sent itself is collected too');
+  assert.equal(got[1].from, 'Saya', 'a sticker the worker sent itself is collected too');
+  const mine = [];
+  const main = new ImportantRecorder({ store, fetchImpl: async () => ({ ok: false }), downloadMedia: async () => ({ buffer: Buffer.from('webp') }), onSticker: (item) => { mine.push(item); } });
+  await main.record('me', null, { type: 'append', messages: [sticker('OWN', true)] });
+  await main.record('me', null, { type: 'notify', messages: [sticker('IN9', false)] });
+  assert.deepEqual(mine.map((item) => item.from), ['Ani'], 'the main account only collects stickers it receives');
   assert.equal(got[0].workerId, 6);
   assert.equal(got[0].buffer.toString(), 'webp');
   assert.equal(got[0].audio.toString(), 'ogg');

@@ -206,7 +206,7 @@ export function normalizeMessage(message) {
 
 // Records everything a worker with the "important" service sees, in the background.
 export class ImportantRecorder {
-  // onSticker({ workerId, buffer, audio, ... }): a sticker received or sent by the account, for the Web UI sticker library.
+  // onSticker({ workerId, buffer, audio, ... }): a sticker received (or, by a worker, sent), for the Web UI sticker library.
   constructor({ store, downloadMedia, fetchImpl = fetch, logger = null, maxMediaBytes = IMPORTANT_MAX_MEDIA_BYTES, onSticker = null }) {
     this.store = store;
     this.onSticker = onSticker;
@@ -319,7 +319,8 @@ export class ImportantRecorder {
               event.media.audioId = await this.store.saveMedia(workerId, event.ts, downloaded.audio.buffer);
               event.media.sound = true;
             }
-            if (event.kind === 'sticker' && this.onSticker) await this.handSticker(workerId, event, downloaded);
+            // Stickers the main account sends itself are not collected; a worker's are.
+            if (event.kind === 'sticker' && this.onSticker && !(event.fromMe && workerId === 'me')) await this.handSticker(workerId, event, downloaded);
           }
         } catch (error) {
           event.media.skipped = 'gagal diunduh';
