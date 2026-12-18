@@ -131,7 +131,13 @@ export async function makeSticker(media, { author, title, tools, quality = 100, 
       if (sticker.length <= STICKER_MAX_BYTES) return sticker;
     }
   }
-  const presets = stickerPresets(animated, quality).map((preset) => ({ ...preset, px, blur, square: crop }));
+  // A video source (mp4 from GIPHY/KLIPY, a WhatsApp video or GIF message) is already lossy: a
+  // lossless animated WebP of it is many times over the size limit and slow to encode (most of the
+  // time of a GIF sticker), so it starts at the best lossy preset instead.
+  const videoSource = animated && isVideoMedia(media);
+  const presets = stickerPresets(animated, quality)
+    .filter((preset) => !(videoSource && preset.lossless))
+    .map((preset) => ({ ...preset, px, blur, square: crop }));
   let smallestOversize = Infinity;
   let lastError = null;
 
@@ -1251,6 +1257,11 @@ async function isAnimatedWebpPath(filePath) {
   } catch {
     return false;
   }
+}
+
+function isVideoMedia(media) {
+  return /^video\//i.test(media?.mimetype || '') || /\.(mp4|m4v|mov|webm|mkv)$/i.test(media?.fileName || media?.path || '')
+    || ['videoMessage', 'ptvMessage'].includes(media?.type);
 }
 
 function isWebpMedia(media) {
