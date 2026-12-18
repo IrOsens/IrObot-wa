@@ -456,6 +456,14 @@ for (const id of ['open-gallery', 'export-chat']) $(id).addEventListener('click'
 // ---------- AI assistant (read-only, src/importantWeb/assistant.js) ----------
 const assistant = createAssistant({
   chatPath: () => (state.chatJid ? chatPath() : null),
+  // A [#n] link in an answer: the message itself, loaded around it when it is not on screen. Where
+  // the panel covers the chat (narrow screens) it closes first; its conversation stays.
+  openMessage: (target) => {
+    if (!state.chatJid) return;
+    if (!matchMedia('(min-width: 1100px)').matches) assistant.close();
+    if (jumpTo(target.id)) return;
+    openChat(state.chatJid, { anchor: { id: target.id, ts: target.ts, chat: state.chatJid } });
+  },
   chatName: () => {
     const chat = state.chats.find((item) => item.jid === state.chatJid);
     return chat ? chatTitle(chat) : '';
@@ -1711,11 +1719,25 @@ function autoGrow() {
   box.style.height = `${Math.min(box.scrollHeight + 2, 160)}px`;
 }
 
+// While the AI panel is open a message is easily sent to WhatsApp by mistake (typed in the wrong
+// box): the first Kirim/Enter only asks, a second one within a few seconds sends.
+const SEND_CONFIRM_MS = 6000;
+let sendArmed = null; // { text, file, until }
+
 async function sendCompose() {
   if (state.sending || !state.chatJid) return;
   const text = $('compose-text').value.trim();
   const file = state.file;
   if (!text && !file) return;
+  if (assistant.isOpen()) {
+    const armed = sendArmed && sendArmed.text === text && sendArmed.file === file && Date.now() < sendArmed.until;
+    if (!armed) {
+      sendArmed = { text, file, until: Date.now() + SEND_CONFIRM_MS };
+      composeStatus('⚠️ Panel AI sedang terbuka. Tekan Kirim atau Enter sekali lagi untuk mengirim pesan ini ke WhatsApp.');
+      return;
+    }
+  }
+  sendArmed = null;
   const path = chatPath();
   const quotedId = state.replyTo?.id || null;
   const isCommand = /^,\S/.test(text);

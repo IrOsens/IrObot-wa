@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
-import { ChatAssistant, buildPrompt, buildTranscript, claudeArgs, createPeople, cleanHistory, modelFor, neutralize, rangeFor } from '../src/chatAssistant.js';
+import { ChatAssistant, effortFor, buildPrompt, buildTranscript, claudeArgs, createPeople, cleanHistory, modelFor, neutralize, rangeFor } from '../src/chatAssistant.js';
 
 test('claude runs with no tools, no MCP, no settings and nothing saved', () => {
   const args = claudeArgs('haiku');
@@ -14,6 +14,11 @@ test('claude runs with no tools, no MCP, no settings and nothing saved', () => {
   assert.throws(() => claudeArgs('gpt'), /Model tidak dikenal/);
   assert.throws(() => rangeFor('99y'), /Rentang/);
   assert.equal(rangeFor('3h').ms, 3 * 3_600_000);
+  assert.equal(rangeFor('30d').ms, 30 * 24 * 3_600_000);
+  assert.equal(rangeFor('all').ms, Infinity, 'Semua: no time limit');
+  assert.equal(args[args.indexOf('--effort') + 1], 'low', 'the lightest effort by default');
+  assert.equal(claudeArgs('haiku', 'max')[claudeArgs('haiku', 'max').indexOf('--effort') + 1], 'max');
+  assert.throws(() => effortFor('turbo'), /Tingkat/);
 });
 
 test('a WhatsApp message cannot close the chat tag or fake a new line', () => {
@@ -53,10 +58,21 @@ test('group members are told apart: lid and number are one person, equal names g
   const transcript = buildTranscript(group, { people });
   assert.match(transcript, /^Peserta yang menulis di rentang ini \(4 orang/);
   assert.match(transcript, /\] Andi \(\+62811\): besok rapat\?/);
-  assert.match(transcript, /\] Andi #2: saya Andi juga/);
-  assert.match(transcript, /\] Andi \(\+62811\): \(membalas Andi #2: "saya Andi juga"\) jam 9/);
+  assert.match(transcript, /\] Andi ke-2: saya Andi juga/);
+  assert.match(transcript, /\] Andi \(\+62811\): \(membalas Andi ke-2: "saya Andi juga"\) jam 9/);
   assert.match(transcript, /\] Anggota tanpa nama 1: \(membalas Iro \(pemilik\): "dulu"\) oke/);
   assert.match(transcript, /\] Citra Kantor: siap/, 'a saved contact name comes first');
+});
+
+test('every line gets a reference the page can link to the message', () => {
+  const messages = [
+    { id: 'a', ts: 1_700_000_000_000, sender: '1@s.whatsapp.net', pushName: 'A', kind: 'text', text: 'satu' },
+    { id: 'b', ts: 1_700_000_060_000, fromMe: true, sender: 'me', kind: 'text', text: 'dua' }
+  ];
+  const refs = {};
+  const transcript = buildTranscript(messages, { refs });
+  assert.match(transcript, /^\[#1 [^\]]+\] A: satu\n\[#2 [^\]]+\] Saya \(pemilik\): dua$/);
+  assert.deepEqual(refs, { 1: { id: 'a', ts: 1_700_000_000_000 }, 2: { id: 'b', ts: 1_700_000_060_000 } });
 });
 
 test('history from the page is limited to user/assistant text turns', () => {

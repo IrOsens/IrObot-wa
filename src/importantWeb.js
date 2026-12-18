@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { fileTypeFromBuffer } from 'file-type';
 import { runTool } from './tools.js';
 import { isStickerId } from './stickerLibrary.js';
-import { ASSISTANT_MAX_MESSAGES, ASSISTANT_MODELS, ASSISTANT_RANGES, ChatAssistant, buildPrompt, buildTranscript, createPeople, checkQuestion, modelFor, rangeFor } from './chatAssistant.js';
+import { ASSISTANT_EFFORTS, ASSISTANT_MAX_MESSAGES, ASSISTANT_MODELS, ASSISTANT_RANGES, ChatAssistant, buildPrompt, buildTranscript, createPeople, checkQuestion, effortFor, modelFor, rangeFor } from './chatAssistant.js';
 
 const STATIC_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), 'importantWeb');
 const STATIC_FILES = {
@@ -309,10 +309,13 @@ export class ImportantWeb {
     let body;
     let prompt;
     let model;
+    let effort;
+    const refs = {};
     try {
       body = await readJson(req);
       const question = checkQuestion(body?.question);
       model = modelFor(body?.model);
+      effort = effortFor(body?.effort);
       const range = rangeFor(body?.range);
       const now = Date.now();
       const [messages, contacts, chats, workers] = await Promise.all([
@@ -332,7 +335,7 @@ export class ImportantWeb {
         meName: worker?.pushName || worker?.name || 'Saya',
         meIds: [worker?.phone].filter(Boolean)
       });
-      const transcript = buildTranscript(used, { people });
+      const transcript = buildTranscript(used, { people, refs });
       prompt = buildPrompt({ question, history: body?.history, transcript, chatName, rangeLabel: range.label, now });
     } catch (error) {
       json(res, 400, { error: error.message || 'Permintaan tidak valid.' });
@@ -349,7 +352,9 @@ export class ImportantWeb {
       res.write(`${JSON.stringify(item)}\n`);
     };
     try {
-      await this.assistant.ask({ session: token, model, prompt, signal: controller.signal, onText: (text) => write({ type: 'text', text }) });
+      // Which message each [#n] of the answer points to, for the links in the page.
+      write({ type: 'refs', refs });
+      await this.assistant.ask({ session: token, model, effort, prompt, signal: controller.signal, onText: (text) => write({ type: 'text', text }) });
       write({ type: 'done' });
     } catch (error) {
       if (controller.signal.aborted) return;
@@ -881,7 +886,7 @@ export class ImportantWeb {
       return;
     }
     if (rest === 'assistant' && req.method === 'GET') {
-      json(res, 200, { models: ASSISTANT_MODELS, ranges: Object.keys(ASSISTANT_RANGES) });
+      json(res, 200, { models: ASSISTANT_MODELS, efforts: ASSISTANT_EFFORTS, ranges: Object.keys(ASSISTANT_RANGES) });
       return;
     }
     const assistantRoute = rest.match(/^chats\/([^/]+)\/assistant$/);

@@ -612,7 +612,7 @@ audio { display: block; width: 260px; max-width: 100%; margin-bottom: 2px; }
 .assistant-title { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 .assistant-title strong { font-size: 15.5px; font-weight: 600; }
 .assistant-title small { color: var(--muted); font-size: 12.5px; }
-.assistant-options { display: flex; gap: 8px; padding: 8px 12px; border-bottom: 1px solid var(--line); }
+.assistant-options { display: grid; grid-template-columns: 1.4fr 1fr 1fr; gap: 8px; padding: 8px 12px; border-bottom: 1px solid var(--line); }
 .assistant-options label { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; color: var(--muted); font-size: 12.5px; }
 .assistant-options .field { min-height: 36px; padding: 4px 8px; font-size: 13.5px; }
 .assistant-log { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; display: flex; flex-direction: column; gap: 10px; padding: 12px; }
@@ -628,6 +628,8 @@ audio { display: block; width: 260px; max-width: 100%; margin-bottom: 2px; }
 .assistant-msg p { margin: 0 0 8px; }
 .assistant-msg p:last-child, .assistant-msg ul:last-child { margin-bottom: 0; }
 .assistant-msg ul { margin: 0 0 8px; padding-left: 20px; }
+.ref-link { display: inline; margin: 0 1px; padding: 0 3px; border: 0; border-radius: 4px; background: transparent; color: var(--link); font: inherit; font-size: .92em; font-variant-numeric: tabular-nums; text-decoration: underline; text-underline-offset: 2px; cursor: pointer; }
+.ref-link:hover { background: color-mix(in srgb, var(--link) 16%, transparent); }
 .assistant-note { align-self: center; color: var(--muted); font-size: 13px; }
 .assistant-note.error { color: var(--danger-ink); }
 .assistant-form { display: flex; flex-direction: column; gap: 6px; padding: 8px 12px calc(10px + var(--safe-bottom, 0px)); border-top: 1px solid var(--line); }
@@ -637,4 +639,6 @@ audio { display: block; width: 260px; max-width: 100%; margin-bottom: 2px; }
   .assistant { width: 100%; border-left: 0; }
   .assistant-head { padding-top: max(6px, var(--safe-top)); }
   .assistant-form textarea, .assistant-options .field { font-size: 16px; }
+  .assistant-options { grid-template-columns: 1fr 1fr; }
+  .assistant-options label:first-child { grid-column: 1 / -1; }
 }

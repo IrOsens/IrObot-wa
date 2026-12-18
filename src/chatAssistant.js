@@ -19,13 +19,23 @@ export const ASSISTANT_MODELS = [
   { id: 'opus', name: 'Claude Opus 5.5' },
   { id: 'fable', name: 'Claude Fable 5.2' }
 ];
-export const ASSISTANT_RANGES = { '3h': 3, '6h': 6, '24h': 24, '3d': 72, '7d': 168 };
+// Hours of chat log the assistant may read; "all" (Semua) has no time limit. A shorter range
+// sends fewer tokens.
+export const ASSISTANT_RANGES = { '3h': 3, '6h': 6, '24h': 24, '3d': 72, '7d': 168, '14d': 336, '30d': 720, all: Infinity };
 export const DEFAULT_RANGE = '24h';
+// Claude Code's --effort: how much the model thinks before answering. Low is the lightest.
+export const ASSISTANT_EFFORTS = [
+  { id: 'low', name: 'Ringan' },
+  { id: 'medium', name: 'Sedang' },
+  { id: 'high', name: 'Tinggi' },
+  { id: 'max', name: 'Maksimal' }
+];
 const MAX_QUESTION = 4000;
 const MAX_TURNS = 10;
 const MAX_TURN_TEXT = 4000;
-const MAX_TRANSCRIPT = 150_000;
-export const ASSISTANT_MAX_MESSAGES = 3000;
+// About 110k tokens: the newest messages that fit are kept, older ones are left out.
+const MAX_TRANSCRIPT = 400_000;
+export const ASSISTANT_MAX_MESSAGES = 20_000;
 const TIMEOUT_MS = 180_000;
 const MAX_RUNNING = 2;
 
@@ -47,6 +57,7 @@ export const SYSTEM_PROMPT = [
   'Each line is "[time] speaker: message". The speaker name before the colon is who wrote that message; "(pemilik)" marks the owner. In a group, a list of participants comes first, each with a unique name (and number when known).',
   'Keep people apart: attribute every statement, question, opinion or request to the person who wrote it, and never merge two participants. "(membalas X: "...")" means the message replies to that earlier message by X; use it to follow who is answering whom and to see conversation threads.',
   'When asked about people ("A bahas apa", "kenapa B begitu"), go person by person: what each one talks about, what they want or feel, how they respond to each other, and why, based on what they wrote (say when it is a guess). Mention times when helpful.',
+  'Every line starts with a reference like [#12 ...]. When you mention, summarize or quote a specific message, cite its reference right after it, written exactly as [#12] with square brackets (several: [#12][#15]); the owner can click it to jump to that message. Only use references that exist in the log, and do not invent numbers.',
   'Times are in WIB (Asia/Jakarta). Use the current time given to work out phrases like "3 jam lalu".',
   'Reply in the language of the owner\'s question (usually Indonesian). Be concise and concrete. Plain text, with short "- " lists when useful; **bold** is allowed. No tables, no HTML.'
 ].join('\n');
@@ -106,7 +117,7 @@ export function createPeople(messages, { contacts = {}, isGroup = false, chatNam
     if (seen.get(person.label.toLowerCase()) < 2) continue;
     const at = (numbered.get(person.label.toLowerCase()) || 0) + 1;
     numbered.set(person.label.toLowerCase(), at);
-    person.label = person.phone && person.phone !== person.label ? `${person.label} (${person.phone})` : `${person.label} #${at}`;
+    person.label = person.phone && person.phone !== person.label ? `${person.label} (${person.phone})` : `${person.label} ke-${at}`;
   }
   const owner = `${meName} (pemilik)`;
   return {
@@ -128,8 +139,9 @@ export function createPeople(messages, { contacts = {}, isGroup = false, chatNam
 
 // One line per message, oldest first: "[19 Des 14:05] Nama: teks". The newest messages are kept
 // when the whole range does not fit. In a group the participants are listed first.
-export function buildTranscript(messages, { people = createPeople(messages), maxChars = MAX_TRANSCRIPT } = {}) {
-  const lines = [];
+// refs (optional object) is filled with the reference of each line: { 12: { id, ts } }.
+export function buildTranscript(messages, { people = createPeople(messages), maxChars = MAX_TRANSCRIPT, refs = null } = {}) {
+  const kept = [];
   let size = 0;
   let cut = 0;
   const authorById = new Map(messages.map((message) => [message.id, people.of(message)]));
@@ -151,15 +163,19 @@ export function buildTranscript(messages, { people = createPeople(messages), max
       parts.unshift(`(membalas ${author || 'pesan'}${quotedText ? `: "${quotedText}"` : ''})`);
     }
     const body = neutralize(parts.join(' ').trim() || '[pesan kosong]').replace(/\r?\n/g, '\n    ');
-    const line = `[${when(message.ts)}] ${neutralize(who).replace(/\s+/g, ' ')}: ${body}`;
-    if (size + line.length + 1 > maxChars) {
+    const tail = `${when(message.ts)}] ${neutralize(who).replace(/\s+/g, ' ')}: ${body}`;
+    if (size + tail.length + 10 > maxChars) {
       cut = index + 1;
       break;
     }
-    lines.push(line);
-    size += line.length + 1;
+    kept.push({ message, tail });
+    size += tail.length + 10;
   }
-  lines.reverse();
+  kept.reverse();
+  const lines = kept.map(({ message, tail }, index) => {
+    if (refs) refs[index + 1] = { id: message.id, ts: message.ts };
+    return `[#${index + 1} ${tail}`;
+  });
   if (cut) lines.unshift(`(${cut} pesan lebih lama tidak muat dan tidak disertakan)`);
   if (people.isGroup && people.list.length) {
     const roster = [...people.list].sort((a, b) => b.count - a.count).map((person) => {
@@ -212,15 +228,24 @@ export function modelFor(value) {
 
 export function rangeFor(value) {
   const key = String(value || DEFAULT_RANGE);
-  if (!ASSISTANT_RANGES[key]) throw new UserInputError('Rentang waktu tidak dikenal.');
-  return { key, ms: ASSISTANT_RANGES[key] * 3_600_000, label: ASSISTANT_RANGES[key] < 24 ? `${ASSISTANT_RANGES[key]} jam terakhir` : `${ASSISTANT_RANGES[key] / 24} hari terakhir` };
+  const hours = ASSISTANT_RANGES[key];
+  if (!hours) throw new UserInputError('Rentang waktu tidak dikenal.');
+  if (hours === Infinity) return { key, ms: Infinity, label: 'semua pesan yang tercatat (tanpa batas waktu)' };
+  return { key, ms: hours * 3_600_000, label: hours < 24 ? `${hours} jam terakhir` : `${hours / 24} hari terakhir` };
+}
+
+export function effortFor(value) {
+  const id = String(value || 'low');
+  if (!ASSISTANT_EFFORTS.some((effort) => effort.id === id)) throw new UserInputError('Tingkat tidak dikenal.');
+  return id;
 }
 
 // The CLI arguments: no tools, no MCP, no settings or hooks, nothing saved.
-export function claudeArgs(model) {
+export function claudeArgs(model, effort = 'low') {
   return [
     '-p',
     '--model', modelFor(model),
+    '--effort', effortFor(effort),
     '--tools', '',
     '--strict-mcp-config',
     '--setting-sources', '',
@@ -250,10 +275,10 @@ export class ChatAssistant {
   }
 
   // Streams the answer: onText(chunk) for each piece. Resolves when done, rejects with the error.
-  async ask({ session, model, prompt, onText, signal }) {
+  async ask({ session, model, effort = 'low', prompt, onText, signal }) {
     if (this.running.has(session)) throw new UserInputError('Masih menjawab pertanyaan sebelumnya. Tunggu sebentar.');
     if (this.running.size >= this.maxRunning) throw new UserInputError('Asisten sedang sibuk. Coba lagi sebentar lagi.');
-    const args = claudeArgs(model);
+    const args = claudeArgs(model, effort);
     this.running.add(session);
     const cwd = await fs.mkdtemp(path.join(tmpdir(), 'irobot-assistant-'));
     try {

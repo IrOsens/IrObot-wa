@@ -132,12 +132,16 @@
           </div>
           <div class="assistant-options">
             <label>Model <select id="assistant-model" class="field"></select></label>
-            <label>Konteks <select id="assistant-range" class="field">
-              <option value="3h">3 jam terakhir</option>
-              <option value="6h">6 jam terakhir</option>
-              <option value="24h" selected>24 jam terakhir</option>
-              <option value="3d">3 hari terakhir</option>
-              <option value="7d">7 hari terakhir</option>
+            <label>Tingkat <select id="assistant-effort" class="field" title="Ringan paling cepat dan hemat; makin tinggi makin lama AI berpikir"></select></label>
+            <label>Konteks <select id="assistant-range" class="field" title="Hanya pesan di rentang ini yang dibaca AI (lebih pendek = lebih hemat)">
+              <option value="3h">3 jam</option>
+              <option value="6h">6 jam</option>
+              <option value="24h" selected>24 jam</option>
+              <option value="3d">3 hari</option>
+              <option value="7d">7 hari</option>
+              <option value="14d">14 hari</option>
+              <option value="30d">30 hari</option>
+              <option value="all">Semua (tanpa batas)</option>
             </select></label>
           </div>
           <div id="assistant-log" class="assistant-log" role="log" aria-live="polite"></div>
