@@ -28,7 +28,7 @@
 .sticker-empty p { margin: 0 0 12px; }
 .sticker-empty:empty { display: none; }
 .sticker-end { height: 1px; }
-.sticker-cell { position: relative; aspect-ratio: 1; min-width: 0; }
+.sticker-cell { position: relative; aspect-ratio: 1; min-width: 0; content-visibility: auto; contain-intrinsic-size: auto 104px; contain: layout paint style; }
 .sticker-main { width: 100%; height: 100%; padding: 8px; border: 0; border-radius: 12px; background: transparent; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; touch-action: manipulation; }
 .sticker-cell:hover .sticker-main { background: var(--hover); }
 .sticker-main:focus-visible { outline-offset: -2px; }
@@ -149,7 +149,7 @@
 .bulk-btn:hover:not(:disabled) { background: color-mix(in srgb, var(--muted) 18%, transparent); }
 .bulk-btn:disabled { opacity: .4; cursor: default; }
 .bulk-btn.danger { color: var(--danger-ink); }
-body:has(.bulk-bar:not([hidden])) .toasts { bottom: 72px; }
+body.has-bulk-bar .toasts { bottom: 72px; }
 
 @media (max-width: 760px) {
   .sticker-page .sticker-rail { width: 56px; }
@@ -166,5 +166,5 @@ body:has(.bulk-bar:not([hidden])) .toasts { bottom: 72px; }
   .bulk-bar { justify-content: space-between; padding: 6px 8px 4px 12px; }
   .bulk-buttons { flex: 1 1 100%; margin: 0; }
   .bulk-btn { flex: 1 1 0; white-space: normal; min-width: 0; flex-direction: column; justify-content: flex-start; gap: 3px; min-height: 52px; padding: 6px 2px; font-size: 11.5px; line-height: 1.2; text-align: center; }
-  body:has(.bulk-bar:not([hidden])) .toasts { bottom: calc(200px + var(--safe-bottom)); }
+  body.has-bulk-bar .toasts { bottom: calc(200px + var(--safe-bottom)); }
 }

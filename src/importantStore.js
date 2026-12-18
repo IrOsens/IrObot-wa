@@ -190,7 +190,8 @@ export class ImportantStore extends EventEmitter {
     }
   }
 
-  // event: { t: 'msg'|'edit'|'del'|'dfm'|'react' ('dfm' = deleted for me only), id, chat, ts, ... }
+  // event: { t: 'msg'|'edit'|'del'|'dfm'|'react'|'mediadel' ('dfm' = deleted for me only,
+  // 'mediadel' = its media files were deleted from the archive), id, chat, ts, ... }
   append(workerId, event) {
     return this.serial(workerId, async () => {
       const value = await this.state(workerId);
@@ -400,6 +401,20 @@ export class ImportantStore extends EventEmitter {
     }
   }
 
+  // Deletes a message's media files from the archive (the message stays, marked "dihapus dari
+  // arsip"). Resolves to false when the message has no stored media.
+  async removeMedia(workerId, chatJid, messageId) {
+    const [message] = await this.messages(workerId, chatJid, { limit: 1, matches: (item) => item.id === messageId });
+    const media = message?.media;
+    if (!media?.id) return false;
+    for (const mediaId of [media.id, media.audioId]) {
+      const match = String(mediaId || '').match(MEDIA_ID_RE);
+      if (match) await fs.rm(this.dir(workerId, 'media', match[1], `${mediaId}.bin`), { force: true });
+    }
+    await this.append(workerId, { t: 'mediadel', id: messageId, chat: chatJid, ts: Date.now() });
+    return true;
+  }
+
   async saveAvatar(workerId, jid, buffer) {
     const id = avatarIdFor(jid);
     const file = this.dir(workerId, 'avatars', `${id}.bin`);
@@ -534,6 +549,9 @@ function applyMods(event, mods = []) {
     }
     if (mod.t === 'del') result.deleted = mod.ts;
     if (mod.t === 'dfm') result.deletedForMe = mod.ts;
+    if (mod.t === 'mediadel' && result.media) {
+      result.media = { ...result.media, id: undefined, audioId: undefined, sound: undefined, skipped: 'dihapus dari arsip' };
+    }
     if (mod.t === 'react') {
       if (mod.emoji) result.reactions[mod.sender || 'unknown'] = mod.emoji;
       else delete result.reactions[mod.sender || 'unknown'];

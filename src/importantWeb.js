@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { fileTypeFromBuffer } from 'file-type';
 import { runTool } from './tools.js';
 import { isStickerId } from './stickerLibrary.js';
+import { ASSISTANT_MAX_MESSAGES, ASSISTANT_MODELS, ASSISTANT_RANGES, ChatAssistant, buildPrompt, buildTranscript, checkQuestion, modelFor, rangeFor } from './chatAssistant.js';
 
 const STATIC_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), 'importantWeb');
 const STATIC_FILES = {
@@ -23,6 +24,7 @@ const STATIC_FILES = {
   '/stickers.html': ['stickers.html', 'text/html; charset=utf-8'],
   '/stickers.js': ['stickers.js', 'text/javascript; charset=utf-8'],
   '/sticker-ui.js': ['sticker-ui.js', 'text/javascript; charset=utf-8'],
+  '/assistant.js': ['assistant.js', 'text/javascript; charset=utf-8'],
   '/stickers.css': ['stickers.css', 'text/css; charset=utf-8'],
   '/ui.js': ['ui.js', 'text/javascript; charset=utf-8'],
   '/pwa.js': ['pwa.js', 'text/javascript; charset=utf-8'],
@@ -178,8 +180,9 @@ async function sendBinary(req, res, buffer, { fileName = '', download = false } 
 // The Web UI for workers with the "important" service. Listens only on the private VPN
 // addresses (Tailscale and NetBird), never on the LAN or public interfaces.
 export class ImportantWeb {
-  constructor({ auth, store, workers, config = null, control = null, saved = null, compose = null, status = null, stickers = null, gifs = null, webhooks = null, backup = null, port = 8790, host = '', logger = null, resolveHost = vpnHosts, exportSticker = null }) {
+  constructor({ auth, store, workers, config = null, control = null, saved = null, compose = null, status = null, stickers = null, gifs = null, webhooks = null, backup = null, port = 8790, host = '', logger = null, resolveHost = vpnHosts, exportSticker = null, assistant = null }) {
     this.exportSticker = exportSticker;
+    this.assistant = assistant || new ChatAssistant();
     this.auth = auth;
     this.store = store;
     this.workers = workers;
@@ -300,6 +303,65 @@ export class ImportantWeb {
     this.clients.clear();
   }
 
+  // The read-only assistant (src/chatAssistant.js): the chat log of the chosen range goes to
+  // Claude, the answer streams back as NDJSON lines { type: 'text', text } … { type: 'done' }.
+  async answerAssistant(req, res, token, workerId, jid) {
+    let body;
+    let prompt;
+    let model;
+    try {
+      body = await readJson(req);
+      const question = checkQuestion(body?.question);
+      model = modelFor(body?.model);
+      const range = rangeFor(body?.range);
+      const now = Date.now();
+      const [messages, contacts, chats, workers] = await Promise.all([
+        this.store.messages(workerId, jid, { since: now - range.ms, limit: ASSISTANT_MAX_MESSAGES }),
+        this.store.contacts(workerId),
+        this.store.chats(workerId),
+        this.workers.list()
+      ]);
+      const chat = chats.find((item) => item.jid === jid);
+      const worker = workers.find((item) => String(item.id) === String(workerId));
+      const digits = (value) => String(value || '').split('@')[0].split(':')[0].replace(/\D/g, '');
+      const nameOf = (message) => {
+        const name = contacts[message.sender] || contacts[message.senderAlt] || message.pushName
+          || (!chat?.isGroup ? chat?.displayName : '');
+        const phoneJid = [message.senderAlt, message.sender].find((value) => value && /@s\.whatsapp\.net$/.test(value));
+        const number = digits(phoneJid);
+        if (!name) return number ? `+${number}` : '';
+        return chat?.isGroup && number ? `${name} (+${number})` : name;
+      };
+      const transcript = buildTranscript(messages.filter((message) => !message.deletedForMe || message.text), {
+        nameOf,
+        meName: worker?.pushName || worker?.name || 'Saya'
+      });
+      prompt = buildPrompt({ question, history: body?.history, transcript, chatName: chat?.displayName || chat?.phone || jid.split('@')[0], rangeLabel: range.label, now });
+    } catch (error) {
+      json(res, 400, { error: error.message || 'Permintaan tidak valid.' });
+      return;
+    }
+    const controller = new AbortController();
+    res.on('close', () => { if (!res.writableEnded) controller.abort(); });
+    let started = false;
+    const write = (item) => {
+      if (!started) {
+        started = true;
+        res.writeHead(200, { ...SECURITY_HEADERS, 'Content-Type': 'application/x-ndjson; charset=utf-8', 'X-Accel-Buffering': 'no' });
+      }
+      res.write(`${JSON.stringify(item)}\n`);
+    };
+    try {
+      await this.assistant.ask({ session: token, model, prompt, signal: controller.signal, onText: (text) => write({ type: 'text', text }) });
+      write({ type: 'done' });
+    } catch (error) {
+      if (controller.signal.aborted) return;
+      if (!started) { json(res, error.name === 'UserInputError' ? 429 : 502, { error: error.message }); return; }
+      write({ type: 'error', error: error.message });
+    }
+    if (!res.writableEnded) res.end();
+  }
+
   broadcast(type, payload) {
     if (!this.workers.isImportant(payload.workerId)) return;
     const data = `event: ${type}\ndata: ${JSON.stringify(payload)}\n\n`;
@@ -309,10 +371,6 @@ export class ImportantWeb {
     }
   }
 
-  // An incoming message the account's notification setting asks for (see src/notifications.js).
-  notify(payload) {
-    this.broadcast('notify', payload);
-  }
 
   broadcastAll(type, payload) {
     const data = `event: ${type}\ndata: ${JSON.stringify(payload)}\n\n`;
@@ -474,13 +532,13 @@ export class ImportantWeb {
       }
       return;
     }
-    if (pathname === '/api/notify-settings') {
-      if (!this.workers.notifySettings) { json(res, 404, { error: 'Tidak tersedia.' }); return; }
+    if (pathname === '/api/triggers') {
+      if (!this.workers.triggerSettings) { json(res, 404, { error: 'Tidak tersedia.' }); return; }
       try {
-        if (req.method === 'GET') { json(res, 200, await this.workers.notifySettings()); return; }
+        if (req.method === 'GET') { json(res, 200, await this.workers.triggerSettings()); return; }
         if (req.method === 'PUT') {
           const body = await readJson(req);
-          json(res, 200, { ok: true, ...(await this.workers.setNotifySettings(body || {})) });
+          json(res, 200, { ok: true, ...(await this.workers.setTriggers(body?.triggers ?? '')) });
           return;
         }
       } catch (error) {
@@ -582,10 +640,16 @@ export class ImportantWeb {
     if (stickerRoute && this.stickers) {
       const [, id, action] = stickerRoute;
       if (!action && req.method === 'GET') {
-        const item = await this.stickers.read(id);
-        if (!item) { json(res, 404, { error: 'Stiker tidak ditemukan.' }); return; }
         // Content-addressed: the same id is always the same picture.
-        send(res, 200, item.buffer, { 'Content-Type': 'image/webp', 'Cache-Control': 'private, max-age=31536000, immutable' });
+        const etag = `"${id}"`;
+        if (req.headers['if-none-match'] === etag) {
+          res.writeHead(304, { ETag: etag, 'Cache-Control': 'private, max-age=31536000, immutable' });
+          res.end();
+          return;
+        }
+        const buffer = await this.stickers.readPicture(id);
+        if (!buffer) { json(res, 404, { error: 'Stiker tidak ditemukan.' }); return; }
+        send(res, 200, buffer, { 'Content-Type': 'image/webp', ETag: etag, 'Cache-Control': 'private, max-age=31536000, immutable' });
         return;
       }
       // Sound sticker preview in the sticker panel (Ogg Opus, as stored).
@@ -817,6 +881,23 @@ export class ImportantWeb {
         this.log('warn', 'Web delete for everyone failed', { workerId, error: error.message });
         json(res, 400, { error: error.message || 'Gagal menghapus pesan.' });
       }
+      return;
+    }
+    if (rest === 'assistant' && req.method === 'GET') {
+      json(res, 200, { models: ASSISTANT_MODELS, ranges: Object.keys(ASSISTANT_RANGES) });
+      return;
+    }
+    const assistantRoute = rest.match(/^chats\/([^/]+)\/assistant$/);
+    if (assistantRoute && req.method === 'POST') {
+      await this.answerAssistant(req, res, token, workerId, decodeURIComponent(assistantRoute[1]));
+      return;
+    }
+    const mediaDelete = rest.match(/^chats\/([^/]+)\/delete-media$/);
+    if (mediaDelete && req.method === 'POST') {
+      const body = await readJson(req);
+      const removed = await this.store.removeMedia(workerId, decodeURIComponent(mediaDelete[1]), String(body?.id || ''));
+      if (!removed) { json(res, 404, { error: 'Media tidak ditemukan di arsip.' }); return; }
+      json(res, 200, { ok: true });
       return;
     }
     const gifSend = rest.match(/^chats\/([^/]+)\/send-gif$/);

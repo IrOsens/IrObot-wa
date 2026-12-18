@@ -207,6 +207,21 @@ export function createStickerBrowser({ notify, pick, pickLabel, gif = false, arr
   const note = el('div', 'sticker-empty');
   const end = el('div', 'sticker-end');
   scroller.append(grid, note, end);
+  // A cell's picture is loaded only while the cell is near the visible part of the grid, and let go
+  // again when it scrolls far away: thousands of (animated) stickers would otherwise stay decoded
+  // and animating, which makes a long grid stutter.
+  const pictures = new IntersectionObserver((entries) => {
+    for (const { target, isIntersecting } of entries) {
+      const img = target.querySelector('.sticker-main img');
+      if (!img) continue;
+      if (isIntersecting) {
+        if (img.getAttribute('src') !== img.dataset.src) img.src = img.dataset.src;
+      } else if (img.hasAttribute('src')) {
+        img.removeAttribute('src');
+      }
+    }
+  }, { root: scroller, rootMargin: '800px 0px' });
+
   // Observing again after each chunk makes it report again when the end is still in reach.
   const observer = new IntersectionObserver(([entry]) => {
     if (!entry.isIntersecting || drawn >= shown.length) return;
@@ -227,7 +242,12 @@ export function createStickerBrowser({ notify, pick, pickLabel, gif = false, arr
     const item = data.items[id];
     const main = button(null, 'sticker-main', (event) => pick({ id, ...data.items[id] }, current(), main, event));
     setLabel(main, `${pickLabel}${item.sound ? ' (bersuara)' : ''}${item.from ? `, dari ${item.from}` : ''}`);
-    main.append(picture(`/api/stickers/${id}`));
+    const img = el('img');
+    img.alt = '';
+    img.decoding = 'async';
+    img.dataset.src = `/api/stickers/${id}`;
+    main.append(img);
+    pictures.observe(node);
     const star = iconButton(ICONS.star, 'Favorit', 'sticker-corner sticker-star', () => setFavorites([id], !data.items[id].favorite));
     const more = iconButton(ICONS.more, 'Menu stiker', 'sticker-corner sticker-more', () => openStickerMenu(more, [id]));
     more.setAttribute('aria-haspopup', 'dialog');
@@ -255,7 +275,11 @@ export function createStickerBrowser({ notify, pick, pickLabel, gif = false, arr
   function drawCells() {
     const ids = shown.slice(0, drawn);
     const wanted = new Set(ids);
-    for (const id of cells.keys()) if (!wanted.has(id)) cells.delete(id);
+    for (const [id, cell] of cells) {
+      if (wanted.has(id)) continue;
+      pictures.unobserve(cell.node);
+      cells.delete(id);
+    }
     for (const id of ids) {
       if (!cells.has(id)) cells.set(id, buildCell(id));
       cells.get(id).update();
@@ -270,7 +294,7 @@ export function createStickerBrowser({ notify, pick, pickLabel, gif = false, arr
     if (tab.ids.length) return 'Tidak ada stiker jenis ini di sini.';
     if (tab.key === 'favorites') return 'Belum ada favorit. Tekan bintang pada stiker untuk menyimpannya di sini.';
     if (tab.pack) return 'Pack ini masih kosong. Tekan titik tiga pada stiker, lalu pilih pack ini.';
-    if (tab.key === 'all') return 'Belum ada stiker. Stiker yang diterima akun utama dan worker muncul di sini.';
+    if (tab.key === 'all') return 'Belum ada stiker. Stiker yang diterima atau dikirim akun utama dan worker muncul di sini.';
     return `Belum ada stiker di daftar ${tab.name}.`;
   }
 
@@ -528,8 +552,13 @@ export function createStickerBrowser({ notify, pick, pickLabel, gif = false, arr
     box.closest('dialog').addEventListener('close', () => { if (openedMenu === mine) openedMenu = null; });
   }
 
+  // Redraws only these cells (selection marks), without arranging the whole tab again.
+  function updateCells(ids) {
+    for (const id of ids) cells.get(id)?.update();
+  }
+
   return {
-    rail, scroller, grid, select, render, refresh,
+    rail, scroller, grid, select, render, refresh, updateCells,
     stopSound: sound.stop,
     data: () => data,
     current,

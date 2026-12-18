@@ -18,6 +18,7 @@ const PACK_LIMIT = 500;
 const MIN_FREE_BYTES = 1024 ** 3;
 const ID_PATTERN = /^[a-f0-9]{32}$/;
 const METADATA_CHUNKS = new Set(['EXIF', 'XMP ', 'ICCP', 'VP8X']);
+const PICTURE_CACHE_BYTES = 48 * 1024 ** 2;
 
 const sha = (...parts) => {
   const hash = createHash('sha256');
@@ -70,6 +71,24 @@ export class StickerLibrary extends EventEmitter {
     this.byPrint = new Map();
     this.bytes = null;
     this.chain = Promise.resolve();
+    // Decrypted pictures for the Web UI grid, least recently used first.
+    this.pictures = new Map();
+    this.pictureBytes = 0;
+  }
+
+  forgetPicture(id) {
+    const cached = this.pictures.get(id);
+    if (!cached) return;
+    this.pictures.delete(id);
+    this.pictureBytes -= cached.length;
+  }
+
+  rememberPicture(id, buffer) {
+    this.forgetPicture(id);
+    if (buffer.length > PICTURE_CACHE_BYTES / 8) return;
+    this.pictures.set(id, buffer);
+    this.pictureBytes += buffer.length;
+    while (this.pictureBytes > PICTURE_CACHE_BYTES) this.forgetPicture(this.pictures.keys().next().value);
   }
 
   // Stickers kept per account; Infinity when unlimited.
@@ -128,6 +147,7 @@ export class StickerLibrary extends EventEmitter {
       if (this.byPrint.get(data.prints[id]) === id) this.byPrint.delete(data.prints[id]);
       delete data.tags[id];
       delete data.prints[id];
+      this.forgetPicture(id);
       await fs.rm(this.file(id), { force: true });
       await fs.rm(this.file(id, true), { force: true });
     }
@@ -207,6 +227,7 @@ export class StickerLibrary extends EventEmitter {
           this.emit('warn', { error: 'Stiker baru tidak disimpan: ruang disk hampir habis.' });
           return null;
         }
+        this.forgetPicture(id);
         await atomicWrite(this.file(id), this.vault.encrypt(tagged.buffer));
         if (audio?.length) await atomicWrite(this.file(id, true), this.vault.encrypt(audio));
         if (tagged.stamp !== null) data.tags[id] = tagged.stamp;
@@ -481,6 +502,7 @@ export class StickerLibrary extends EventEmitter {
       try { raw = this.vault.decrypt(await fs.readFile(this.file(id))); } catch { return false; }
       const tagged = await this.applyTag(raw);
       if (tagged.stamp === null) return false;
+      this.forgetPicture(id);
       await atomicWrite(this.file(id), this.vault.encrypt(tagged.buffer));
       data.tags[id] = tagged.stamp;
       await this.save(data);
@@ -501,6 +523,27 @@ export class StickerLibrary extends EventEmitter {
   async readForSend(id) {
     await this.retagIfStale(id);
     return this.read(id);
+  }
+
+  // Only the picture, for showing it in the Web UI: no sound file is read, and recently shown
+  // pictures come from memory instead of being read from disk and decrypted again.
+  async readPicture(id) {
+    if (!isStickerId(id)) return null;
+    const cached = this.pictures.get(id);
+    if (cached) {
+      this.pictures.delete(id);
+      this.pictures.set(id, cached);
+      return cached;
+    }
+    if (!await this.find(id)) return null;
+    try {
+      const buffer = this.vault.decrypt(await fs.readFile(this.file(id)));
+      this.rememberPicture(id, buffer);
+      return buffer;
+    } catch (error) {
+      if (error.code === 'ENOENT') return null;
+      throw error;
+    }
   }
 
   async read(id) {

@@ -74,16 +74,17 @@
             <strong id="chat-name"></strong>
             <span id="chat-sub"></span>
           </div>
-          <button id="chat-tools-toggle" type="button" class="icon-btn chat-tools-toggle" aria-controls="chat-tools" aria-expanded="false" title="Menu chat" aria-label="Menu chat"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="5" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="12" cy="19" r="1"/></svg></button>
-          <div id="chat-tools" class="chat-tools">
+          <button id="chat-tools-toggle" type="button" class="btn ghost sm chat-tools-toggle" aria-controls="chat-tools" aria-expanded="false" title="Tanggal, media, ekspor, dan log chat ini"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/></svg><span>Menu</span></button>
+          <button id="open-assistant" type="button" class="btn ghost sm assistant-btn" aria-controls="assistant" aria-expanded="false" title="Tanya AI tentang chat ini (baca saja)"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9Z"/><path d="M19 15l.9 2.1L22 18l-2.1.9L19 21l-.9-2.1L16 18l2.1-.9Z"/></svg><span>AI</span></button>
+          <div id="chat-tools" class="chat-tools" role="group" aria-label="Menu chat">
             <form id="history-form">
               <label for="history-date">Ke tanggal</label>
               <input id="history-date" class="field" type="date" required>
               <button class="btn ghost sm">Buka</button>
             </form>
-            <button id="open-gallery" type="button" class="btn ghost sm"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.1-3.1a2 2 0 0 0-2.8 0L6 21"/></svg>Media</button>
-            <button id="export-chat" type="button" class="btn ghost sm" title="Ekspor chat"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12M7 10l5 5 5-5M4 20h16"/></svg>Ekspor</button>
-            <label class="switch" title="Catat log chat ini"><input id="chat-logging" type="checkbox" class="toggle" checked><span id="chat-logging-label">Log</span></label>
+            <button id="open-gallery" type="button" class="btn ghost sm tool-row"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.1-3.1a2 2 0 0 0-2.8 0L6 21"/></svg>Media</button>
+            <button id="export-chat" type="button" class="btn ghost sm tool-row" title="Ekspor chat"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12M7 10l5 5 5-5M4 20h16"/></svg>Ekspor</button>
+            <label class="switch tool-row" title="Catat log chat ini"><input id="chat-logging" type="checkbox" class="toggle" checked><span id="chat-logging-label">Log</span></label>
           </div>
         </header>
         <p id="history-context" class="history-context" role="status" hidden></p>
@@ -124,6 +125,30 @@
           </form>
           <p id="compose-status" class="compose-status" role="status" hidden></p>
         </footer>
+        <aside id="assistant" class="assistant" aria-labelledby="assistant-title" hidden>
+          <div class="assistant-head">
+            <div class="assistant-title"><strong id="assistant-title">Asisten AI</strong><small>Baca saja · tidak disimpan</small></div>
+            <button id="assistant-close" type="button" class="icon-btn" title="Tutup" aria-label="Tutup asisten"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
+          </div>
+          <div class="assistant-options">
+            <label>Model <select id="assistant-model" class="field"></select></label>
+            <label>Konteks <select id="assistant-range" class="field">
+              <option value="3h">3 jam terakhir</option>
+              <option value="6h">6 jam terakhir</option>
+              <option value="24h" selected>24 jam terakhir</option>
+              <option value="3d">3 hari terakhir</option>
+              <option value="7d">7 hari terakhir</option>
+            </select></label>
+          </div>
+          <div id="assistant-log" class="assistant-log" role="log" aria-live="polite"></div>
+          <form id="assistant-form" class="assistant-form" autocomplete="off">
+            <textarea id="assistant-input" rows="2" placeholder="Tanya tentang chat ini…" aria-label="Pertanyaan untuk AI" maxlength="4000"></textarea>
+            <div class="assistant-actions">
+              <button id="assistant-clear" type="button" class="btn ghost sm">Bersihkan</button>
+              <button id="assistant-send" class="btn sm">Tanya</button>
+            </div>
+          </form>
+        </aside>
       </div>
     </main>
   </div>
@@ -141,7 +166,7 @@
     <div id="settings-tabs" class="filter-tabs" role="group" aria-label="Bagian pengaturan">
       <button type="button" data-section="account" aria-pressed="true">Akun ini</button>
       <button type="button" data-section="service" aria-pressed="false">Service</button>
-      <button type="button" data-section="notify" aria-pressed="false">Notifikasi</button>
+      <button type="button" data-section="notify" aria-pressed="false">Trigger</button>
       <button type="button" data-section="display" aria-pressed="false">Tampilan</button>
     </div>
     <p id="settings-error" class="error" role="alert" hidden></p>
@@ -170,22 +195,15 @@
     </section>
 
     <section data-section="notify" class="group" aria-labelledby="notify-title" hidden>
-      <h2 id="notify-title">Notifikasi<span class="pill ok scope">semua akun</span></h2>
-      <p class="group-desc">Muncul di browser untuk pesan masuk selama Web UI terbuka, juga di latar belakang.</p>
-      <div class="rows">
-        <div class="set-row">
-          <span class="row-text"><strong>Notifikasi browser</strong><small id="notify-permission-text"></small></span>
-          <button id="notify-permission" type="button" class="btn ghost sm">Izinkan</button>
-        </div>
-      </div>
-      <div id="notify-list" class="rows"></div>
-      <div class="rows pad">
-        <label class="notify-triggers">Trigger word <small>Satu per baris, cocok per kata utuh, huruf besar/kecil sama.</small>
-          <textarea id="notify-triggers" class="field" rows="3" placeholder="paket"></textarea>
+      <h2 id="notify-title">Trigger word<span class="pill ok scope">semua worker</span></h2>
+      <p class="group-desc">Pesan ke worker mana pun yang berisi salah satu kata ini dikirim ke WhatsApp akun utama oleh worker second, lengkap dengan worker, pengirim, dan jamnya. Akun utama tidak dicek.</p>
+      <form id="trigger-form" class="rows pad">
+        <label class="notify-triggers">Daftar trigger <small>Pisahkan dengan koma, cocok per kata utuh, huruf besar/kecil sama.</small>
+          <input id="trigger-words" class="field" type="text" autocomplete="off" placeholder="paket, transfer, darurat">
         </label>
-        <div class="group-actions"><button id="notify-triggers-save" type="button" class="btn">Simpan trigger</button></div>
-      </div>
-      <p id="notify-status" class="group-desc settings-note" role="status"></p>
+        <div class="group-actions"><button id="trigger-save" class="btn">Simpan trigger</button></div>
+      </form>
+      <p id="trigger-status" class="group-desc settings-note" role="status"></p>
     </section>
 
     <section data-section="display" class="group" aria-labelledby="display-title" hidden>

@@ -108,7 +108,7 @@ export function showPanel(visible) {
 
 // ---------- toast ----------
 // One look for every page. title is optional; onClick makes the toast a button.
-export function toast(text, { title = '', error = false, trigger = false, onClick = null, ms = error ? 6000 : 3500 } = {}) {
+export function toast(text, { title = '', error = false, onClick = null, ms = error ? 6000 : 3500 } = {}) {
   let box = $('toasts');
   if (!box) {
     box = el('div', 'toasts');
@@ -120,7 +120,7 @@ export function toast(text, { title = '', error = false, trigger = false, onClic
   // Shown again for every toast: that puts it above a dialog opened in the meantime.
   if (box.matches(':popover-open')) box.hidePopover();
   box.showPopover();
-  const node = el(onClick ? 'button' : 'div', `toast${error ? ' error' : ''}${trigger ? ' trigger' : ''}`);
+  const node = el(onClick ? 'button' : 'div', `toast${error ? ' error' : ''}`);
   if (onClick) node.type = 'button';
   if (title) node.append(el('strong', '', title));
   node.append(el('span', '', text));

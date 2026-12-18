@@ -1,5 +1,6 @@
 import { $, ICONS, api, bindLogin, button, confirmDialog, el, formatBytes, icon, iconButton, onUnauthorized, openMenu, toast } from './ui.js';
 import { createStickerPanel } from './sticker-ui.js';
+import { createAssistant } from './assistant.js';
 
 const state = {
   workers: [],
@@ -407,6 +408,7 @@ $('search').addEventListener('input', (event) => {
 // ---------- messages ----------
 function closeChat() {
   state.chatLoad += 1;
+  assistantChat(null);
   clearTimeout(messagesTimer);
   $('chat-view').hidden = true;
   $('chat-placeholder').hidden = false;
@@ -431,12 +433,43 @@ window.addEventListener('popstate', () => {
   if (isPhone.matches && !history.state?.chatOpen && $('app').classList.contains('chat-open')) leaveChat();
 });
 
-// On a phone the chat's tools (date, media, export, log) fold behind ⋮ in its header.
+// The chat's tools (date, media, export, log) are one menu under "Menu" in its header.
 function toggleChatTools(open) {
   $('chat-tools').classList.toggle('open', open);
   $('chat-tools-toggle').setAttribute('aria-expanded', String(open));
 }
 $('chat-tools-toggle').addEventListener('click', () => toggleChatTools(!$('chat-tools').classList.contains('open')));
+document.addEventListener('pointerdown', (event) => {
+  if (!$('chat-tools').classList.contains('open')) return;
+  if (event.target.closest('#chat-tools, #chat-tools-toggle')) return;
+  toggleChatTools(false);
+});
+$('chat-tools').addEventListener('keydown', (event) => {
+  if (event.key !== 'Escape') return;
+  event.preventDefault();
+  toggleChatTools(false);
+  $('chat-tools-toggle').focus();
+});
+// Media and Ekspor open a dialog: the menu closes behind them.
+for (const id of ['open-gallery', 'export-chat']) $(id).addEventListener('click', () => toggleChatTools(false));
+
+// ---------- AI assistant (read-only, src/importantWeb/assistant.js) ----------
+const assistant = createAssistant({
+  chatPath: () => (state.chatJid ? chatPath() : null),
+  chatName: () => {
+    const chat = state.chats.find((item) => item.jid === state.chatJid);
+    return chat ? chatTitle(chat) : '';
+  }
+});
+let assistantKey = null;
+// Its conversation belongs to one chat: opening another one (or none) starts over.
+function assistantChat(jid) {
+  const key = jid ? `${state.workerId}|${jid}` : null;
+  if (key === assistantKey) return;
+  assistantKey = key;
+  assistant.chatChanged();
+  if (!key) assistant.close();
+}
 
 function chatPath(jid = state.chatJid) {
   return `/api/w/${state.workerId}/chats/${encodeURIComponent(jid)}`;
@@ -448,6 +481,7 @@ async function openChat(jid, { date = '', anchor = null } = {}) {
   const request = state.chatLoad;
   if (state.chatJid !== jid) resetComposer();
   state.chatJid = jid;
+  assistantChat(jid);
   state.messages = [];
   state.hasMore = false;
   state.olderError = false;
@@ -1079,6 +1113,16 @@ $('message-search').addEventListener('submit', (event) => {
     { empty: 'Tidak ada pesan yang cocok.' });
 });
 
+// Audio and stickers have their own download in the bubble, so "Simpan" is for the rest.
+const SAVABLE_KINDS = new Set(['image', 'video', 'gif', 'document']);
+
+function mediaFileName(message) {
+  const media = message.media;
+  if (media.fileName) return media.fileName;
+  const ext = (String(media.mimetype || '').split('/')[1] || 'bin').split(';')[0].replace('jpeg', 'jpg');
+  return `${message.kind}-${new Date(message.ts).toISOString().slice(0, 10)}-${message.id.slice(-6)}.${ext}`;
+}
+
 function galleryTile(message) {
   const tile = el('article', 'media-tile');
   const content = el('div', message.kind === 'sticker' ? 'bubble bare' : '');
@@ -1089,11 +1133,38 @@ function galleryTile(message) {
     video.autoplay = false;
     video.controls = true;
   }
+  const actions = el('div', 'media-tile-actions');
   const jump = button('Buka pesan', 'btn ghost sm', () => {
     $('gallery').close();
     openChat(message.chat, { anchor: message });
   });
-  tile.append(content, el('small', '', `${kindLabel(message.kind)} · ${dayLabel(message.ts)}`), jump);
+  actions.append(jump);
+  if (SAVABLE_KINDS.has(message.kind)) {
+    const save = el('a', 'btn ghost sm', 'Simpan');
+    save.href = mediaUrl(message.media, `?download=1&name=${encodeURIComponent(mediaFileName(message))}`);
+    save.download = '';
+    actions.append(save);
+  }
+  const remove = button('Hapus', 'btn sm danger-ghost', async () => {
+    const ok = await confirmDialog({
+      title: `Hapus ${kindLabel(message.kind).toLowerCase()} ini dari arsip?`,
+      text: 'File-nya dihapus permanen dari server. Pesannya tetap ada, ditandai "dihapus dari arsip". Di WhatsApp tidak berubah.',
+      action: 'Hapus',
+      danger: true
+    });
+    if (!ok) return;
+    remove.disabled = true;
+    try {
+      await api(`${chatPath(message.chat)}/delete-media`, { method: 'POST', body: JSON.stringify({ id: message.id }) });
+      tile.remove();
+      toast('Media dihapus dari arsip.');
+    } catch (error) {
+      remove.disabled = false;
+      if (!error.unauth) toast(error.message, { error: true });
+    }
+  });
+  actions.append(remove);
+  tile.append(content, el('small', '', `${kindLabel(message.kind)} · ${dayLabel(message.ts)}`), actions);
   return tile;
 }
 
@@ -1228,132 +1299,50 @@ $('open-settings').addEventListener('click', () => {
   $('settings').showModal();
   loadSettings(worker.id);
   loadServices();
-  loadNotify();
+  loadTriggers();
 });
 
-// ---------- notifications ----------
-// Which accounts notify (off / every message / trigger words only) and the trigger words live on
-// the server (src/notifications.js); it sends a "notify" event per message to show. While the page
-// is hidden that becomes a system notification (permission needed), otherwise a toast.
-const NOTIFY_MODES = [['off', 'Mati'], ['all', 'Semua pesan'], ['triggers', 'Hanya trigger word']];
-const baseTitle = document.title;
-let unseenNotify = 0;
-
-function notifySupported() {
-  return 'Notification' in window && window.isSecureContext;
-}
-
-function renderNotifyPermission() {
-  const allow = $('notify-permission');
-  const text = $('notify-permission-text');
-  if (!notifySupported()) {
-    text.textContent = 'Tidak didukung di sini (butuh HTTPS). Notifikasi hanya muncul di halaman.';
-    allow.hidden = true;
-    return;
-  }
-  const permission = Notification.permission;
-  text.textContent = permission === 'granted' ? 'Aktif di browser ini.'
-    : permission === 'denied' ? 'Notifikasi diblokir. Izinkan lewat pengaturan situs di browser.'
-      : 'Belum diizinkan. Tanpa izin, notifikasi hanya muncul di halaman.';
-  allow.hidden = permission !== 'default';
-}
-
-$('notify-permission').addEventListener('click', async () => {
-  if (!notifySupported()) return;
-  await Notification.requestPermission().catch(() => {});
-  renderNotifyPermission();
-});
-
-async function loadNotify() {
-  renderNotifyPermission();
-  $('notify-status').textContent = 'Memuat…';
+// ---------- trigger words ----------
+// Messages to the workers that contain a trigger word are sent to the main account's WhatsApp by
+// the "second" worker (src/notifications.js). The main account itself is not checked.
+async function loadTriggers() {
+  $('trigger-status').textContent = 'Memuat…';
   try {
-    renderNotify(await api('/api/notify-settings'));
+    renderTriggers(await api('/api/triggers'));
   } catch (error) {
-    $('notify-status').textContent = `Gagal memuat notifikasi. ${error.message}`;
+    $('trigger-status').textContent = `Gagal memuat trigger. ${error.message}`;
   }
 }
 
-function renderNotify({ accounts = [], triggers = [], second = null }) {
-  $('notify-status').textContent = second
-    ? `Trigger word juga dikirim ke WhatsApp akun utama oleh worker #${second.id} (second).`
-    : 'Belum ada worker second yang terhubung: trigger word hanya muncul di browser.';
-  const list = $('notify-list');
-  list.replaceChildren();
-  for (const account of accounts) {
-    const row = el('label', 'set-row');
-    const name = el('span', 'row-text');
-    name.append(el('strong', '', account.name));
-    if (account.id !== 'me') name.append(el('small', '', `#${account.id}${account.service === 'second' ? ' · second' : ''}`));
-    const select = el('select');
-    select.setAttribute('aria-label', `Notifikasi ${account.name}`);
-    for (const [value, label] of NOTIFY_MODES) select.append(new Option(label, value));
-    select.value = account.mode;
-    select.addEventListener('change', () => saveNotify({ accounts: { [account.id]: select.value } }, select));
-    row.append(name, select);
-    list.append(row);
-  }
-  $('notify-triggers').value = triggers.join('\n');
+function renderTriggers({ triggers = [], second = null }) {
+  $('trigger-status').textContent = second
+    ? `Dikirim ke WhatsApp akun utama oleh worker #${second.id} (second).`
+    : 'Belum ada worker second yang terhubung: trigger belum bisa dikirim.';
+  $('trigger-words').value = triggers.join(', ');
 }
 
-async function saveNotify(body, control) {
-  if (control) control.disabled = true;
+$('trigger-form').addEventListener('submit', async (event) => {
+  event.preventDefault();
+  const control = $('trigger-save');
+  control.disabled = true;
   displayError('settings-error');
   try {
-    renderNotify(await api('/api/notify-settings', { method: 'PUT', body: JSON.stringify(body) }));
-    if (body.triggers != null) $('notify-status').textContent = 'Trigger disimpan.';
+    renderTriggers(await api('/api/triggers', { method: 'PUT', body: JSON.stringify({ triggers: $('trigger-words').value }) }));
+    $('trigger-status').textContent = 'Trigger disimpan.';
   } catch (error) {
     displayError('settings-error', error.message);
-    loadNotify();
   } finally {
-    if (control) control.disabled = false;
+    control.disabled = false;
   }
-}
+});
 
-$('notify-triggers-save').addEventListener('click', () => saveNotify({ triggers: $('notify-triggers').value }, $('notify-triggers-save')));
-
-function showIncomingNotify(payload) {
-  const visible = document.visibilityState === 'visible';
-  if (visible && payload.workerId === state.workerId && payload.chat === state.chatJid) return; // already on screen
-  const title = payload.trigger ? `🔔 ${payload.trigger} · ${payload.chatName}` : payload.chatName;
-  const body = `${payload.sender ? `${payload.sender}: ` : ''}${payload.preview || ''}`;
-  if (visible) {
-    toast(body, { title, trigger: Boolean(payload.trigger), ms: payload.trigger ? 12_000 : 6000, onClick: () => openFromNotify(payload.workerId, payload.chat) });
-    return;
-  }
-  unseenNotify += 1;
-  document.title = `(${unseenNotify}) ${baseTitle}`;
-  if (!notifySupported() || Notification.permission !== 'granted') return;
-  const options = {
-    body,
-    tag: `${payload.workerId}|${payload.chat}`,
-    renotify: true,
-    icon: '/icon-192.png',
-    data: { w: String(payload.workerId), chat: payload.chat }
-  };
-  const fallback = () => {
-    const note = new Notification(title, options);
-    note.onclick = () => { window.focus(); openFromNotify(payload.workerId, payload.chat); note.close(); };
-  };
-  if (navigator.serviceWorker?.controller) navigator.serviceWorker.ready.then((reg) => reg.showNotification(title, options)).catch(fallback);
-  else fallback();
-}
-
-async function openFromNotify(workerId, chat) {
+// /?w=<worker>&chat=<jid> opens that chat.
+async function openChatLink(workerId, chat) {
   const id = workerId === 'me' ? 'me' : Number(workerId);
   if (!state.workers.some((item) => item.id === id)) return;
   if (state.workerId !== id) await selectWorker(id);
   await openChat(chat);
 }
-
-document.addEventListener('visibilitychange', () => {
-  if (document.visibilityState !== 'visible') return;
-  unseenNotify = 0;
-  document.title = baseTitle;
-});
-navigator.serviceWorker?.addEventListener('message', (event) => {
-  if (event.data?.type === 'open-chat') openFromNotify(event.data.w, event.data.chat);
-});
 
 // ---------- worker service switch ----------
 async function loadServices() {
@@ -1444,7 +1433,6 @@ async function changeService(worker, select) {
     await loadServices();
     $('service-status').textContent = message;
     await refreshWorkers();
-    loadNotify();
   } catch (error) {
     select.value = previous;
     displayError('settings-error', error.message);
@@ -1563,10 +1551,6 @@ function connectEvents() {
     connected();
     stickerPanel.changed();
   });
-  source.addEventListener('notify', (event) => {
-    connected();
-    showIncomingNotify(JSON.parse(event.data));
-  });
   source.addEventListener('message', (event) => {
     connected();
     const payload = JSON.parse(event.data);
@@ -1639,7 +1623,7 @@ async function boot() {
   if (link.get('w') && link.get('chat')) {
     history.replaceState(null, '', location.pathname);
     await selectWorker(state.workers.some((item) => item.id === saved) ? saved : state.workers[0].id);
-    await openFromNotify(link.get('w'), link.get('chat'));
+    await openChatLink(link.get('w'), link.get('chat'));
   } else {
     await selectWorker(state.workers.some((item) => item.id === saved) ? saved : state.workers[0].id);
   }

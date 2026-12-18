@@ -206,7 +206,7 @@ export function normalizeMessage(message) {
 
 // Records everything a worker with the "important" service sees, in the background.
 export class ImportantRecorder {
-  // onSticker({ workerId, buffer, audio, ... }): a received sticker, for the Web UI sticker library.
+  // onSticker({ workerId, buffer, audio, ... }): a sticker received or sent by the account, for the Web UI sticker library.
   constructor({ store, downloadMedia, fetchImpl = fetch, logger = null, maxMediaBytes = IMPORTANT_MAX_MEDIA_BYTES, onSticker = null }) {
     this.store = store;
     this.onSticker = onSticker;
@@ -254,12 +254,12 @@ export class ImportantRecorder {
     });
   }
 
-  // For the "second" service: only received stickers are downloaded and handed to the library;
-  // nothing is written to the chat archive.
+  // For the "second" service: only stickers (received or sent) are downloaded and handed to the
+  // library; nothing is written to the chat archive.
   collectStickers(workerId, sock, event) {
     if (!this.onSticker || !['notify', 'append'].includes(event?.type)) return Promise.resolve();
     const items = (event.messages || []).map((message) => ({ message, normalized: normalizeMessage(message) }))
-      .filter(({ normalized }) => normalized?.t === 'msg' && normalized.kind === 'sticker' && !normalized.fromMe);
+      .filter(({ normalized }) => normalized?.t === 'msg' && normalized.kind === 'sticker');
     if (!items.length) return Promise.resolve();
     return this.queue(workerId, async () => {
       for (const { message, normalized } of items) {
@@ -284,7 +284,7 @@ export class ImportantRecorder {
         audio: downloaded.audio?.buffer || null,
         audioSeconds: event.media.soundSeconds || null,
         animated: Boolean(event.media.animated),
-        from: event.pushName || '',
+        from: event.fromMe ? 'Saya' : (event.pushName || ''),
         at: event.ts
       });
     } catch (error) {
@@ -319,7 +319,7 @@ export class ImportantRecorder {
               event.media.audioId = await this.store.saveMedia(workerId, event.ts, downloaded.audio.buffer);
               event.media.sound = true;
             }
-            if (event.kind === 'sticker' && !event.fromMe && this.onSticker) await this.handSticker(workerId, event, downloaded);
+            if (event.kind === 'sticker' && this.onSticker) await this.handSticker(workerId, event, downloaded);
           }
         } catch (error) {
           event.media.skipped = 'gagal diunduh';

@@ -46,17 +46,26 @@ function clearSelection() {
   anchorId = null;
 }
 
-// One sticker on or off, or with range everything from the last one up to it.
+// One sticker on or off, or with range everything from the last one up to it. Only the cells that
+// changed are redrawn, so selecting stays quick in a long grid.
 function choose(id, range) {
   const ids = browser.shown();
+  const changed = [id];
   if (range && anchorId) {
     const [from, to] = [ids.indexOf(anchorId), ids.indexOf(id)].sort((a, b) => a - b);
-    for (const item of ids.slice(from, to + 1)) selected.add(item);
+    for (const item of ids.slice(from, to + 1)) {
+      if (selected.has(item)) continue;
+      selected.add(item);
+      changed.push(item);
+    }
   } else {
     if (!selected.delete(id)) selected.add(id);
     anchorId = id;
   }
-  browser.render();
+  browser.updateCells(changed);
+  const tab = browser.current();
+  renderHead(tab, ids);
+  renderBulkBar(tab);
 }
 
 // Touch: a long press selects the range from the last chosen sticker (or starts with this one).
@@ -125,6 +134,7 @@ function renderBulkBar(tab) {
   const { items } = browser.data();
   const favorites = [...selected].filter((id) => items[id].favorite).length;
   $('bulk-bar').hidden = !selected.size;
+  document.body.classList.toggle('has-bulk-bar', selected.size > 0);
   browser.grid.classList.toggle('is-selecting', selected.size > 0);
   bulkCount.textContent = `${formatCount(selected.size)} dipilih`;
   bulk.star.disabled = favorites === selected.size;

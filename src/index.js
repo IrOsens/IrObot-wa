@@ -91,7 +91,7 @@ import { StimpaSessions } from './stimpa.js';
 import { instagramPostUrl, isSocialUrl, parseStartTime, startTimeFromArgs, SOCIAL_DOWNLOAD_MAX_BYTES, withInstagramStickerMedia, withSocialAudio, withSocialClip, withSocialDownload } from './socialAudio.js';
 import { canUseImportantMediaLink, ImportantStore, ImportantVault, parseImportantMediaLink } from './importantStore.js';
 import { IMPORTANT_MAX_MEDIA_BYTES, ImportantRecorder, normalizeMessage } from './importantRecorder.js';
-import { NotifyLimiter, normalizeNotifyMode, shouldNotify } from './notifications.js';
+import { NotifyLimiter, formatTriggerAlert, matchTrigger } from './notifications.js';
 import { ImportantAuth } from './importantAuth.js';
 import { ImportantWeb, vpnHosts } from './importantWeb.js';
 import { WebhookServer, WebhookConfigStore } from './webhook.js';
@@ -4015,7 +4015,6 @@ function onGameMessagesArrived(event) {
 
 async function onMessageUpsert(event) {
   if (!event.web) recordMainAccountDm(event);
-  if (!event.web) queueIncomingNotify('me', event);
   for (const message of event.messages || []) {
     if (!message.message && message.key?.isViewOnce && message.key.remoteJid && isBotEnabled()) {
       // WhatsApp kept the view-once media on the phone; remember the placeholder for reply/react hints.
@@ -5064,7 +5063,7 @@ async function onWorkerMessageUpsert(runtime, event) {
     return;
   }
   if (!event.web) recordImportant(runtime, event);
-  if (!event.web) queueIncomingNotify(runtime.workerId, event);
+  if (!event.web) queueTriggerCheck(runtime.workerId, event);
   if (event.type !== 'notify') return;
   for (const message of event.messages || []) {
     if (!message.message || !message.key?.remoteJid) continue;
@@ -5597,6 +5596,7 @@ async function setupImportant() {
     stickers: {
       view: () => stickers.view(),
       read: (id) => stickers.read(id),
+      readPicture: (id) => stickers.readPicture(id),
       setFavorites: (ids, on) => stickers.setFavorites(ids, on),
       remove: (account, ids) => stickers.remove(account, ids),
       createPack: (name, ids) => stickers.createPack(name, ids),
@@ -5750,8 +5750,8 @@ async function setupImportant() {
         return { id: worker.id, defaultCommands: !worker.service || Boolean(enabled) };
       },
       setService: (id, name) => setWorkerServiceFromWeb(id, name),
-      notifySettings: () => notifySettings(),
-      setNotifySettings: (body) => setNotifySettings(body),
+      triggerSettings: () => triggerSettings(),
+      setTriggers: (input) => setTriggers(input),
       remove: async (id) => {
         const worker = state.workerStore.get(Number(id));
         if (!worker) throw new UserInputError('Worker tidak ditemukan.');
@@ -5842,7 +5842,6 @@ async function deliverWebhookMessage(hook, { content, username }) {
   await sender.run(() => {
     // Known before sending: the main account must not notify about (or run) the bot's own message.
     const messageId = generateMessageIDV2(ownUserJid());
-    rememberSecondSent(messageId);
     return sendBotMessage(target, { text }, { messageId, plain: true });
   });
 }
@@ -6090,120 +6089,66 @@ async function dashboardAction(action) {
   throw new UserInputError('Aksi tidak dikenal.');
 }
 
-// ---------- Notifications: Web UI + the "second" worker ----------
-// Mode per account: the main account in bot-state.json (default: every message), a worker on its
-// own record (default: off). Trigger words are shared. See src/notifications.js.
-const NOTIFY_MAX_AGE_MS = 5 * 60 * 1000;
+// ---------- Trigger words: sent by the "second" worker ----------
+// Every worker except the second one is checked (the main account is not). A message containing a
+// trigger word is sent to the main account's WhatsApp by the second worker, so the phone rings.
+// See src/notifications.js.
+const TRIGGER_MAX_AGE_MS = 5 * 60 * 1000;
 const triggerLimiter = new NotifyLimiter(60_000);
-// Ids of the messages the second worker sent to the main account: they arrive there as incoming
-// messages, and their text contains the trigger word, so they must not trigger again.
-const secondSentIds = new Set();
-function rememberSecondSent(messageId) {
-  secondSentIds.add(messageId);
-  if (secondSentIds.size > 500) secondSentIds.delete(secondSentIds.values().next().value);
-}
-
-function notifyModeOf(workerId) {
-  if (workerId === 'me') return ownerState.botState?.webNotifyMode?.() || 'all';
-  const worker = ownerState.workerStore?.get(Number(workerId));
-  if (!worker || !recordsChats(worker.service)) return 'off';
-  return normalizeNotifyMode(worker.notifyMode, 'off');
-}
 
 function notifyTriggers() {
   return ownerState.botState?.notifyTriggers?.() || [];
 }
 
-async function notifySettings() {
-  const accounts = [{ id: 'me', name: 'Saya (akun utama)', service: null, mode: notifyModeOf('me') }];
-  for (const worker of importantWorkers()) {
-    accounts.push({ id: worker.id, name: worker.name || worker.phone || `Worker ${worker.id}`, service: worker.service, mode: notifyModeOf(worker.id) });
-  }
+function triggerSettings() {
   const second = secondRuntime();
-  return { accounts, triggers: notifyTriggers(), second: second ? { id: second.workerId } : null };
+  return { triggers: notifyTriggers(), second: second ? { id: second.workerId } : null };
 }
 
-async function setNotifySettings({ accounts = null, triggers = null } = {}) {
-  if (triggers != null) await ownerState.botState.setNotifyTriggers(triggers);
-  for (const [id, value] of Object.entries(accounts || {})) {
-    const mode = normalizeNotifyMode(value, '');
-    if (!mode) throw new UserInputError('Mode notifikasi tidak dikenal.');
-    if (id === 'me') {
-      await ownerState.botState.setWebNotifyMode(mode);
-      continue;
-    }
-    const worker = ownerState.workerStore.get(Number(id));
-    if (!worker) throw new UserInputError('Worker tidak ditemukan.');
-    await ownerState.workerStore.update(worker.id, { notifyMode: mode });
-  }
-  return notifySettings();
+async function setTriggers(input) {
+  await ownerState.botState.setNotifyTriggers(input);
+  return triggerSettings();
 }
 
-function queueIncomingNotify(workerId, event) {
-  if (event?.type !== 'notify') return;
-  if (notifyModeOf(workerId) === 'off') return;
+function queueTriggerCheck(workerId, event) {
+  if (event?.type !== 'notify' || workerId === 'me' || !notifyTriggers().length) return;
+  const worker = ownerState.workerStore?.get(Number(workerId));
+  if (!worker || collectsOnlyStickers(worker.service)) return;
   for (const message of event.messages || []) {
-    handleIncomingNotify(workerId, message)
-      .catch((error) => logger.warn('Incoming notify failed', { workerId, error: error?.message }).catch(() => {}));
+    handleTriggerCheck(worker, message)
+      .catch((error) => logger.warn('Trigger check failed', { workerId, error: error?.message }).catch(() => {}));
   }
 }
 
-async function handleIncomingNotify(workerId, message) {
+async function handleTriggerCheck(worker, message) {
   if (!message?.message || message.key?.fromMe) return;
-  if (workerId === 'me' && secondSentIds.has(message.key?.id)) return;
   const ts = Number(message.messageTimestamp) * 1000;
-  if (ts && Date.now() - ts > NOTIFY_MAX_AGE_MS) return; // offline backlog after a reconnect
+  if (ts && Date.now() - ts > TRIGGER_MAX_AGE_MS) return; // offline backlog after a reconnect
   const event = normalizeMessage(message);
-  if (!event || event.t !== 'msg') return;
-  const mode = notifyModeOf(workerId);
-  const triggers = notifyTriggers();
-  const { notify, trigger } = shouldNotify(mode, event.text, triggers);
-  if (!notify) return;
-  const chatName = await notifyChatName(workerId, event.chat, message);
-  const senderName = event.pushName || displayPhoneFromJid(event.senderAlt || event.sender) || '';
-  const preview = (event.text || KIND_LABELS[event.kind] || 'Pesan').replace(/\s+/g, ' ').trim();
-  state.important?.web?.notify?.({
-    workerId,
-    chat: event.chat,
-    chatName,
-    sender: event.chat.endsWith('@g.us') ? senderName : '',
-    preview: preview.slice(0, 140),
-    trigger: trigger || null,
-    ts: event.ts
+  if (!event || event.t !== 'msg' || event.chat === 'status@broadcast') return;
+  const trigger = matchTrigger(event.text, notifyTriggers());
+  if (!trigger || !triggerLimiter.allow(`${worker.id}|${event.chat}`)) return;
+  const group = event.chat.endsWith('@g.us');
+  const senderPhone = displayPhoneFromJid(event.senderAlt || event.sender) || '';
+  const text = formatTriggerAlert({
+    trigger,
+    worker: { id: worker.id, name: worker.name || '', phone: worker.phone ? displayPhoneFromJid(`${worker.phone}@s.whatsapp.net`) : '' },
+    sender: { name: event.pushName || '', phone: senderPhone },
+    group: group ? await triggerGroupName(worker.id, event.chat) : '',
+    ts: event.ts || Date.now(),
+    preview: event.text
   });
-  // A trigger word also goes to WhatsApp, sent by the second worker so the phone rings.
-  if (trigger && !isSecondWorkerChat(workerId, event.chat) && triggerLimiter.allow(`${workerId}|${event.chat}`)) {
-    const account = workerId === 'me' ? 'akun utama' : `worker #${workerId}`;
-    const lines = [
-      `🔔 Trigger "${trigger}"`,
-      `${chatName}${event.chat.endsWith('@g.us') && senderName ? ` · ${senderName}` : ''} (${account})`,
-      '',
-      preview.slice(0, 300)
-    ];
-    await notifyViaSecond(lines.join('\n'));
+  if (!await notifyViaSecond(text)) {
+    await logger.warn('Trigger not delivered: no connected second worker', { workerId: worker.id, trigger });
   }
 }
 
-const KIND_LABELS = { image: '📷 Foto', video: '🎥 Video', gif: 'GIF', audio: '🎵 Audio', voice: '🎤 Pesan suara', sticker: 'Stiker', document: '📄 Dokumen', location: '📍 Lokasi', contact: '👤 Kontak', poll: '📊 Polling' };
-
-async function notifyChatName(workerId, jid, message) {
+async function triggerGroupName(workerId, jid) {
   const stored = await state.important?.store?.chat(workerId, jid).catch(() => null);
   if (stored?.name) return stored.name;
-  if (jid.endsWith('@g.us')) return state.groups?.get(jid)?.subject || 'Grup';
-  return message.pushName || state.chatDirectory?.nameFor?.(jid) || displayPhoneFromJid(message.key?.remoteJidAlt || jid) || 'Chat';
-}
-
-// The main account's chat with a second worker: its messages are our own notifications.
-function isSecondWorkerChat(workerId, jid) {
-  if (workerId !== 'me') return false;
-  const plain = String(jid || '').split('@')[0].split(':')[0];
-  for (const worker of ownerState.workerStore?.list() || []) {
-    if (worker.service !== 'second') continue;
-    const sock = workerRuntimes.get(worker.id)?.scope?.state?.sock;
-    const lid = String(sock?.user?.lid || '').split('@')[0].split(':')[0];
-    if (plain && (plain === String(worker.phone || '') || plain === lid)) return true;
-  }
-  return false;
+  const runtime = workerRuntimes.get(workerId);
+  const subject = runtime?.scope?.state?.groups?.get?.(jid)?.subject;
+  return subject || 'Grup';
 }
 
 // The connected worker with the "second" service (lowest id), if any.
@@ -6230,7 +6175,6 @@ async function notifyViaSecond(text) {
       // The id is known before sending: the main account may receive the message before
       // sendMessage returns.
       const messageId = generateMessageIDV2(ownUserJid());
-      rememberSecondSent(messageId);
       rememberOwnOutput({ key: { id: messageId } }); // the worker's own echo is not an operator command
       await state.sock.sendMessage(target, { text }, { messageId });
     });

@@ -710,20 +710,20 @@ test('Web UI GIF search: needs a login, proxies previews by id, and sends as sti
   }
 });
 
-test('Web UI notify settings route reads and saves through the workers adapter', async () => {
+test('Web UI trigger route reads and saves through the workers adapter', async () => {
   const { store } = await makeStore();
   const dir = await tempDir();
   const auth = await new ImportantAuth(path.join(dir, 'auth.json')).load();
   const key = await auth.createKey();
-  let saved = { accounts: [{ id: 'me', name: 'Saya', mode: 'all' }], triggers: [], second: null };
+  let saved = { triggers: [], second: null };
   const web = new ImportantWeb({
     auth, store, port: 0, host: '127.0.0.1',
     workers: {
       isImportant: (id) => id === 'me', list: async () => [], avatar: async () => null, retention: () => false, setRetention: async () => {},
-      notifySettings: async () => saved,
-      setNotifySettings: async (body) => {
-        if (body.accounts?.me === 'bad') throw new Error('Mode notifikasi tidak dikenal.');
-        saved = { ...saved, triggers: body.triggers ? body.triggers.split('\n') : saved.triggers, accounts: [{ id: 'me', name: 'Saya', mode: body.accounts?.me || 'all' }] };
+      triggerSettings: async () => saved,
+      setTriggers: async (input) => {
+        if (input === 'bad') throw new Error('Trigger tidak valid.');
+        saved = { ...saved, triggers: input.split(',').map((item) => item.trim()) };
         return saved;
       }
     }
@@ -733,16 +733,15 @@ test('Web UI notify settings route reads and saves through the workers adapter',
   const base = `http://127.0.0.1:${port}`;
   try {
     const headers = { 'X-Requested-With': 'iw', 'Content-Type': 'application/json' };
-    assert.equal((await fetch(`${base}/api/notify-settings`)).status, 401);
+    assert.equal((await fetch(`${base}/api/triggers`)).status, 401);
     const login = await fetch(`${base}/api/login`, { method: 'POST', headers, body: JSON.stringify({ key }) });
     const withCookie = { ...headers, cookie: login.headers.get('set-cookie').split(';')[0] };
-    assert.deepEqual((await (await fetch(`${base}/api/notify-settings`, { headers: withCookie })).json()).triggers, []);
-    const put = await fetch(`${base}/api/notify-settings`, { method: 'PUT', headers: withCookie, body: JSON.stringify({ accounts: { me: 'triggers' }, triggers: 'paket\nkurir' }) });
+    assert.deepEqual((await (await fetch(`${base}/api/triggers`, { headers: withCookie })).json()).triggers, []);
+    const put = await fetch(`${base}/api/triggers`, { method: 'PUT', headers: withCookie, body: JSON.stringify({ triggers: 'paket, kurir' }) });
     const body = await put.json();
     assert.equal(body.ok, true);
     assert.deepEqual(body.triggers, ['paket', 'kurir']);
-    assert.equal(body.accounts[0].mode, 'triggers');
-    const bad = await fetch(`${base}/api/notify-settings`, { method: 'PUT', headers: withCookie, body: JSON.stringify({ accounts: { me: 'bad' } }) });
+    const bad = await fetch(`${base}/api/triggers`, { method: 'PUT', headers: withCookie, body: JSON.stringify({ triggers: 'bad' }) });
     assert.equal(bad.status, 400);
   } finally {
     await web.stop();
@@ -808,7 +807,7 @@ test('Web UI is installable: manifest, icons and service worker are served witho
   }
 });
 
-test('recorder hands received stickers (not own ones, not paused chats) to the sticker library', async () => {
+test('recorder hands received and own stickers (not paused chats) to the sticker library', async () => {
   const { store } = await makeStore();
   const got = [];
   const recorder = new ImportantRecorder({
@@ -824,7 +823,8 @@ test('recorder hands received stickers (not own ones, not paused chats) to the s
   await recorder.record(6, null, { type: 'notify', messages: [{ key: { remoteJid: chat, id: 'IMG', fromMe: false }, messageTimestamp: 1_700_000_001, message: { imageMessage: { mimetype: 'image/jpeg' } } }] });
   await store.setLogging(6, '629@s.whatsapp.net', false);
   await recorder.record(6, null, { type: 'notify', messages: [{ ...sticker('IN2', false), key: { remoteJid: '629@s.whatsapp.net', id: 'IN2', fromMe: false } }] });
-  assert.equal(got.length, 1);
+  assert.equal(got.length, 2);
+  assert.equal(got[1].from, 'Saya', 'a sticker the account sent itself is collected too');
   assert.equal(got[0].workerId, 6);
   assert.equal(got[0].buffer.toString(), 'webp');
   assert.equal(got[0].audio.toString(), 'ogg');
@@ -833,7 +833,7 @@ test('recorder hands received stickers (not own ones, not paused chats) to the s
   assert.equal(got[0].from, 'Ani');
 });
 
-test('collectStickers downloads only received stickers and writes no chat log', async () => {
+test('collectStickers downloads received and sent stickers only and writes no chat log', async () => {
   const { store } = await makeStore();
   const got = [];
   const downloads = [];
@@ -852,8 +852,8 @@ test('collectStickers downloads only received stickers and writes no chat log', 
   ] };
   await recorder.collectStickers(3, null, event);
   await recorder.collectStickers(3, null, event);
-  assert.deepEqual(downloads, ['S1'], 'one download, the repeat is skipped');
-  assert.deepEqual([got.length, got[0].workerId, got[0].from, got[0].animated], [1, 3, 'Ani', true]);
+  assert.deepEqual(downloads, ['S1', 'OUT'], 'one download each, the repeat is skipped');
+  assert.deepEqual([got.length, got[0].workerId, got[0].from, got[0].animated, got[1].from], [2, 3, 'Ani', true, 'Saya']);
   assert.deepEqual(await store.messages(3, chat), []);
   assert.equal(Object.keys(await store.contacts(3)).length, 0);
 });
@@ -879,6 +879,7 @@ test('Web UI sticker library and saved previews: list, picture, favorite, send, 
     stickers: {
       view: async () => ({ items: { [id]: { favorite, packs: [] } }, all: [id], accounts: { me: [id], 7: [] }, favorites: favorite ? [id] : [], packs: [], limit: null, bytes: 9 }),
       read: async (sid) => (sid === id ? { id, buffer: Buffer.from('RIFFwebp'), audio: Buffer.from('OggS') } : sid === 'c'.repeat(32) ? { id: sid, buffer: Buffer.from('RIFFwebp'), audio: null } : null),
+      readPicture: async (sid) => (sid === id || sid === 'c'.repeat(32) ? Buffer.from('RIFFwebp') : null),
       setFavorites: async (ids, on) => { favorite = on; return ids.length; },
       remove: async (account, ids) => { removed.push([account, ids]); return ids.length; },
       createPack: async (name, ids) => { if (!name) throw new Error('Nama pack wajib diisi.'); return { id: PACK, name, count: ids.length }; },
@@ -967,4 +968,20 @@ test('Web UI sticker library and saved previews: list, picture, favorite, send, 
   } finally {
     await web.stop();
   }
+});
+
+test('removeMedia deletes the files from the archive and marks the message', async () => {
+  const { store } = await makeStore();
+  const chat = '628@s.whatsapp.net';
+  const ts = Date.now() - 60_000;
+  const mediaId = await store.saveMedia(4, ts, Buffer.from('JPEG'));
+  await store.append(4, { t: 'msg', id: 'M1', chat, ts, kind: 'image', media: { id: mediaId, mimetype: 'image/jpeg' } });
+  await store.append(4, { t: 'msg', id: 'T1', chat, ts: ts + 1, kind: 'text', text: 'halo' });
+  assert.equal(await store.removeMedia(4, chat, 'T1'), false, 'a text message has no media');
+  assert.equal(await store.removeMedia(4, chat, 'M1'), true);
+  assert.equal(await store.readMedia(4, mediaId), null);
+  const [message] = (await store.messages(4, chat)).filter((item) => item.id === 'M1');
+  assert.equal(message.media.id, undefined);
+  assert.equal(message.media.skipped, 'dihapus dari arsip');
+  assert.equal(await store.removeMedia(4, chat, 'M1'), false, 'already gone');
 });

@@ -3,13 +3,13 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { NotifyLimiter, matchTrigger, normalizeNotifyMode, parseTriggers, shouldNotify } from '../src/notifications.js';
+import { NotifyLimiter, formatTriggerAlert, matchTrigger, parseTriggers } from '../src/notifications.js';
 import { RECORDING_SERVICES, WORKER_DEFAULT_COMMANDS, collectsOnlyStickers, findWorkerService, recordsChats, workerCommandAllowed, workerPublicCommandAllowed } from '../src/workerServices.js';
 import { ReminderScheduler } from '../src/reminders.js';
 import { BotStateStore } from '../src/botState.js';
 import { emitOwnUpsert } from '../src/messaging.js';
 
-test('parseTriggers: one per line, trimmed, duplicates dropped, limits enforced', () => {
+test('parseTriggers: comma or line separated, trimmed, duplicates dropped, limits enforced', () => {
   assert.deepEqual(parseTriggers('paket\n  Paket \n\nkurir,  cod  bayar '), ['paket', 'kurir', 'cod bayar']);
   assert.deepEqual(parseTriggers(''), []);
   assert.throws(() => parseTriggers('x'.repeat(61)), /maksimal 60/i);
@@ -25,14 +25,21 @@ test('matchTrigger: whole words, any case', () => {
   assert.equal(matchTrigger('', ['paket']), null);
 });
 
-test('shouldNotify per mode', () => {
-  assert.deepEqual(shouldNotify('off', 'paket', ['paket']), { notify: false, trigger: null });
-  assert.deepEqual(shouldNotify('all', 'halo', ['paket']), { notify: true, trigger: null });
-  assert.deepEqual(shouldNotify('all', 'paket datang', ['paket']), { notify: true, trigger: 'paket' });
-  assert.deepEqual(shouldNotify('triggers', 'halo', ['paket']), { notify: false, trigger: null });
-  assert.deepEqual(shouldNotify('triggers', 'paket datang', ['paket']), { notify: true, trigger: 'paket' });
-  assert.equal(normalizeNotifyMode('ALL'), 'all');
-  assert.equal(normalizeNotifyMode('nope', 'off'), 'off');
+test('formatTriggerAlert names the trigger, worker, sender, group and time', () => {
+  const text = formatTriggerAlert({
+    trigger: 'paket',
+    worker: { id: 2, name: 'Toko', phone: '+62 812-3456' },
+    sender: { name: 'Budi', phone: '+62 811' },
+    group: 'Keluarga',
+    ts: Date.parse('2026-12-19T07:05:00Z'),
+    preview: 'paket   sudah\nsampai'
+  });
+  assert.match(text, /^🔔 Trigger "paket"$/m);
+  assert.match(text, /^Worker: Toko \(\+62 812-3456\) · #2$/m);
+  assert.match(text, /^Dari: Budi \(\+62 811\) di grup Keluarga$/m);
+  assert.match(text, /^Jam: 19 Des 2026,? 14:05 WIB$/m);
+  assert.match(text, /\n\npaket sudah sampai$/);
+  assert.match(formatTriggerAlert({ trigger: 'x', worker: { id: 3 }, sender: { phone: '+62 1' } }), /^Dari: \+62 1$/m);
 });
 
 test('NotifyLimiter allows one per key per window', () => {
@@ -43,19 +50,16 @@ test('NotifyLimiter allows one per key per window', () => {
   assert.equal(limiter.allow('a', 61_000), true);
 });
 
-test('bot state keeps the main account notify mode and triggers', async () => {
+test('bot state keeps the trigger words', async () => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'iro-notify-'));
   try {
     const file = path.join(dir, 'bot-state.json');
     const store = new BotStateStore(file);
     await store.load();
-    assert.equal(store.webNotifyMode(), 'all');
     assert.deepEqual(store.notifyTriggers(), []);
-    await store.setWebNotifyMode('triggers');
-    await store.setNotifyTriggers('paket\nkurir');
+    await store.setNotifyTriggers('paket, kurir');
     const again = new BotStateStore(file);
     await again.load();
-    assert.equal(again.webNotifyMode(), 'triggers');
     assert.deepEqual(again.notifyTriggers(), ['paket', 'kurir']);
   } finally {
     await fs.rm(dir, { recursive: true, force: true });

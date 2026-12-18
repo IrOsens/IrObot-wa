@@ -1,20 +1,11 @@
 import { UserInputError } from './errors.js';
 
-// Web UI notifications for incoming messages. Each account has a mode:
-//   off       no notification
-//   all       every incoming message
-//   triggers  only messages containing one of the trigger words
-// A trigger word match is also sent to the main account's WhatsApp by a "second" worker.
-export const NOTIFY_MODES = ['off', 'all', 'triggers'];
+// Trigger words: a message to any worker that records chats (not the main account) containing one
+// of them is sent to the main account's WhatsApp by the "second" worker.
 export const NOTIFY_TRIGGER_LIMIT = 50;
 export const NOTIFY_TRIGGER_MAX_LENGTH = 60;
 
-export function normalizeNotifyMode(value, fallback = 'off') {
-  const mode = String(value || '').trim().toLowerCase();
-  return NOTIFY_MODES.includes(mode) ? mode : fallback;
-}
-
-// One trigger per line (commas also separate). Duplicates (case-insensitive) are dropped.
+// Triggers separated by commas (or new lines). Duplicates (case-insensitive) are dropped.
 export function parseTriggers(input) {
   const list = Array.isArray(input) ? input : String(input || '').split(/[\r\n,]+/);
   const seen = new Set();
@@ -49,11 +40,21 @@ export function matchTrigger(text, triggers) {
   return null;
 }
 
-export function shouldNotify(mode, text, triggers) {
-  const trigger = matchTrigger(text, triggers);
-  if (mode === 'all') return { notify: true, trigger };
-  if (mode === 'triggers') return { notify: Boolean(trigger), trigger };
-  return { notify: false, trigger: null };
+const fmtWhen = new Intl.DateTimeFormat('id-ID', { timeZone: 'Asia/Jakarta', day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false });
+
+// The WhatsApp message the second worker sends for a match.
+export function formatTriggerAlert({ trigger, worker, sender, group = '', ts = Date.now(), preview = '' }) {
+  const label = (name, phone) => (name ? `${name}${phone && phone !== name ? ` (${phone})` : ''}` : phone || '');
+  const workerLabel = [label(worker?.name, worker?.phone), worker?.id != null ? `#${worker.id}` : ''].filter(Boolean).join(' · ');
+  const lines = [
+    `🔔 Trigger "${trigger}"`,
+    `Worker: ${workerLabel || '-'}`,
+    `Dari: ${label(sender?.name, sender?.phone) || '-'}${group ? ` di grup ${group}` : ''}`,
+    `Jam: ${fmtWhen.format(new Date(ts)).replace(/\./g, ':')} WIB`
+  ];
+  const body = String(preview || '').replace(/\s+/g, ' ').trim();
+  if (body) lines.push('', body.length > 300 ? `${body.slice(0, 299)}…` : body);
+  return lines.join('\n');
 }
 
 // At most one WhatsApp notification per key (chat) per window.
