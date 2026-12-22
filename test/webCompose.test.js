@@ -258,6 +258,31 @@ test('a library sticker is sent from the tab account, quoting when asked, and mo
   });
 });
 
+test('a sound sticker from the library quotes the replied message too', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'web-sound-stickers-'));
+  const vault = await new ImportantVault(path.join(dir, 'secret.json')).load();
+  const library = new StickerLibrary(path.join(dir, 'stickers'), vault);
+  const webp = await sharp({ create: { width: 32, height: 32, channels: 4, background: '#0f9' } }).webp().toBuffer();
+  const { entry } = await library.add('me', webp, { audio: Buffer.from('OggS-fake'), audioSeconds: 2 });
+  const jid = 'soundreply@g.us';
+  const stored = { events: [{ id: 'Q9', chat: jid, fromMe: false, sender: '62811@s.whatsapp.net', kind: 'text', text: 'mana stikernya' }], media: {} };
+  await withFakeAccount(stored, async (sent) => {
+    const relayed = [];
+    state.important.stickers = library;
+    state.sock.waUploadToServer = async () => ({ mediaUrl: 'https://mmg.whatsapp.net/x', directPath: '/x' });
+    state.sock.relayMessage = async (to, message) => { relayed.push(message); };
+    const result = await sendStickerFromWeb('me', jid, { sticker: entry.id, from: 'me', quotedId: 'Q9' });
+    assert.equal(result.ok, true);
+    assert.equal(sent.length, 0, 'not the silent fallback');
+    const node = relayed[0].stickerMessage;
+    assert.ok(node.soundAudio, 'still a sound sticker');
+    assert.equal(node.contextInfo.stanzaId, 'Q9');
+    assert.equal(node.contextInfo.participant, '62811@s.whatsapp.net');
+    assert.equal(node.contextInfo.quotedMessage.conversation, 'mana stikernya');
+    await assert.rejects(sendStickerFromWeb('me', jid, { sticker: entry.id, quotedId: 'NOPE' }), /dibalas tidak ditemukan/);
+  });
+});
+
 test('delete-for-me mode removes each web-sent message from this account right after sending', async () => {
   const { ownerState } = await import('../src/runtime.js');
   const originalBotState = ownerState.botState;

@@ -6334,18 +6334,18 @@ async function sendStickerFromWeb(workerId, chatJid, { sticker = '', from = null
   const inAccount = (fn) => (runtime ? workerScope.run(runtime.scope, fn) : runAsOwner(fn));
   const sent = await inAccount(async () => {
     if (!state.sock || !state.connected) throw new UserInputError('Akun ini sedang tidak terhubung ke WhatsApp.');
+    const quotedEvent = quotedId ? await findStoredMessage(workerId, jid, String(quotedId)) : null;
+    if (quotedId && !quotedEvent) throw new UserInputError('Pesan yang dibalas tidak ditemukan di arsip.');
+    const quoted = quotedEvent ? { key: keyFromEvent(quotedEvent, jid, ownUserJid()), message: protoFromEvent(quotedEvent) } : undefined;
     if (item.audio) {
-      // Sound stickers go out through the sound-sticker path, which does not quote.
       const audioPath = makeTempPath('web-sticker-audio', '.ogg');
       try {
         await fs.writeFile(audioPath, item.audio);
-        return await sendStickerResult(jid, item.buffer, { isAnimated: item.animated, audio: { path: audioPath, seconds: item.audioSeconds || undefined } });
+        return await sendStickerResult(jid, item.buffer, { isAnimated: item.animated, audio: { path: audioPath, seconds: item.audioSeconds || undefined }, quoted });
       } finally {
         await cleanupFiles([audioPath]);
       }
     }
-    const quotedEvent = quotedId ? await findStoredMessage(workerId, jid, String(quotedId)) : null;
-    const quoted = quotedEvent ? { key: keyFromEvent(quotedEvent, jid, ownUserJid()), message: protoFromEvent(quotedEvent) } : undefined;
     return state.sock.sendMessage(jid, { sticker: item.buffer, isAnimated: item.animated || undefined }, quoted ? { quoted } : {});
   }).then(async (result) => {
     if (webDeleteForMeEnabled(workerId)) await inAccount(() => deleteSentForMe(workerId, jid, result));
@@ -6381,6 +6381,7 @@ async function sendGifFromWeb(workerId, chatJid, { id = '', as = 'sticker', quot
       }
     }
     const quotedEvent = quotedId ? await findStoredMessage(workerId, jid, String(quotedId)) : null;
+    if (quotedId && !quotedEvent) throw new UserInputError('Pesan yang dibalas tidak ditemukan di arsip.');
     const quoted = quotedEvent ? { key: keyFromEvent(quotedEvent, jid, ownUserJid()), message: protoFromEvent(quotedEvent) } : undefined;
     const sent = await state.sock.sendMessage(jid, content, quoted ? { quoted } : {});
     if (webDeleteForMeEnabled(workerId)) await deleteSentForMe(workerId, jid, sent);

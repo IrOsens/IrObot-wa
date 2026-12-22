@@ -1850,7 +1850,7 @@ const stickerPanel = createStickerPanel($('sticker-panel'), {
   // from: 'me', a worker id, or null when the open tab is not an account.
   send: (item, from) => sendFromPanel('send-sticker', { sticker: item.id, from }, {
     busy: '⏳ Mengirim stiker…',
-    done: item.sound ? 'Stiker bersuara terkirim (tanpa balasan kutipan).' : 'Stiker terkirim.'
+    done: 'Stiker terkirim.'
   }),
   sendGif: (item, as) => sendFromPanel('send-gif', { id: item.id, as }, {
     busy: as === 'sticker' ? '⏳ Membuat stiker…' : '⏳ Mengirim GIF…',

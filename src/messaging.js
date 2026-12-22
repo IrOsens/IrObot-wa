@@ -62,8 +62,9 @@ export function holdWebOutput(web, jid, content) {
 }
 
 // Sends a sticker; with audio it becomes a WhatsApp sound sticker. strict=false falls back to a silent sticker.
-export async function sendStickerResult(jid, sticker, { isAnimated = false, audio = null, strict = false } = {}) {
-  if (!audio?.path) return sendBotMessage(jid, { sticker, mimetype: 'image/webp', isAnimated: isAnimated || undefined });
+export async function sendStickerResult(jid, sticker, { isAnimated = false, audio = null, strict = false, quoted = undefined } = {}) {
+  const silent = () => sendBotMessage(jid, { sticker, mimetype: 'image/webp', isAnimated: isAnimated || undefined }, quoted ? { quoted } : {});
+  if (!audio?.path) return silent();
   // Sync the sound to the animation: trim the audio to the sticker's real frame length so it stops
   // on the last frame instead of playing on past a frozen (or looping) picture. A still sticker has
   // no frame length, so its audio plays in full.
@@ -76,7 +77,7 @@ export async function sendStickerResult(jid, sticker, { isAnimated = false, audi
   const messageId = generateMessageIDV2(ownUserJid());
   rememberOwnOutput({ key: { id: messageId } });
   try {
-    const sent = await sendSoundSticker(state.sock, jid, sticker, audio, { isAnimated, messageId });
+    const sent = await sendSoundSticker(state.sock, jid, sticker, audio, { isAnimated, messageId, quoted });
     rememberSoundSticker(sent);
     if (sent?.key?.id) webContext.getStore()?.sent.push(sent.key.id);
     // relayMessage (unlike sendMessage) emits no upsert for our own message, so the Important log
@@ -87,7 +88,7 @@ export async function sendStickerResult(jid, sticker, { isAnimated = false, audi
   } catch (error) {
     if (strict) throw error;
     await logger.warn('Sound sticker send failed; sending without audio', { jid, error: error?.message });
-    return sendBotMessage(jid, { sticker, mimetype: 'image/webp', isAnimated: isAnimated || undefined });
+    return silent();
   }
 }
 
