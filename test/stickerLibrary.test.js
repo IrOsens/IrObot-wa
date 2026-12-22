@@ -54,13 +54,13 @@ test('without a limit nothing is dropped; lowering the limit trims every account
   assert.equal((await fs.readdir(path.join(dir, 'stickers', 'files'))).length, 5);
 });
 
-test('the same sticker is stored once and received again moves to the top', async () => {
+test('the same sticker is stored once and received again keeps its position', async () => {
   const { library } = await makeLibrary(3);
   await library.add('me', sticker(1));
   await library.add('me', sticker(2));
   await library.add('me', sticker(1));
   const list = await library.list();
-  assert.deepEqual(ids(list.accounts.me), [1, 2].map((n) => stickerId(sticker(n))));
+  assert.deepEqual(ids(list.accounts.me), [2, 1].map((n) => stickerId(sticker(n))));
 });
 
 test('using a sticker from the web moves it back to the top so it survives new ones', async () => {
@@ -172,7 +172,7 @@ async function samePicture(color = '#f00') {
   return Promise.all(['Ani', 'Budi dan kawan-kawan'].map(async (author) => Buffer.from(await applyStickerMetadata(plain, { author, title: `Pack ${author}` }))));
 }
 
-test('the same picture under another author is one sticker, and lifts the old one back up', async () => {
+test('the same picture under another author is one sticker, and the old one stays in place', async () => {
   const { dir, library } = await makeLibrary(null);
   const [ani, budi] = await samePicture();
   assert.notEqual(stickerId(ani), stickerId(budi));
@@ -182,9 +182,9 @@ test('the same picture under another author is one sticker, and lifts the old on
   await library.add('me', budi, { at: 3 });
   await library.add(4, budi, { at: 4 });
   const view = await library.view();
-  assert.deepEqual(view.accounts.me, [stickerId(ani), stickerId(sticker(1))]);
+  assert.deepEqual(view.accounts.me, [stickerId(sticker(1)), stickerId(ani)]);
   assert.deepEqual(view.accounts['4'], [stickerId(ani)], 'one sticker across accounts');
-  assert.deepEqual(view.all, [stickerId(ani), stickerId(sticker(1))]);
+  assert.deepEqual(view.all, [stickerId(sticker(1)), stickerId(ani)], 'also when another account receives it for the first time');
   assert.equal((await fs.readdir(path.join(dir, 'stickers', 'files'))).length, 2);
   // Once deleted everywhere it can be collected again.
   assert.equal(await library.remove(null, [stickerId(ani)]), 1);
@@ -198,7 +198,7 @@ test('the same picture with another sound stays a separate sticker', async () =>
   const { accounts } = await library.view();
   assert.equal(accounts.me.length, 3);
   const sounds = await Promise.all(accounts.me.map(async (id) => (await library.read(id)).audio?.toString() ?? null));
-  assert.deepEqual(sounds, ['a', 'b', null]);
+  assert.deepEqual(sounds, ['b', 'a', null]);
 });
 
 test('prepare merges the duplicates of an older library and keeps favorites', async () => {

@@ -6092,6 +6092,7 @@ async function dashboardAction(action) {
 // ---------- Trigger words: sent by the "second" worker ----------
 // Every worker except the second one is checked (the main account is not). A message containing a
 // trigger word is sent to the main account's WhatsApp by the second worker, so the phone rings.
+// Chats whose log is switched off in the Web UI are left out.
 // See src/notifications.js.
 const TRIGGER_MAX_AGE_MS = 5 * 60 * 1000;
 const triggerLimiter = new NotifyLimiter(60_000);
@@ -6127,6 +6128,7 @@ async function handleTriggerCheck(worker, message) {
   const event = normalizeMessage(message);
   if (!event || event.t !== 'msg' || event.chat === 'status@broadcast') return;
   const trigger = matchTrigger(event.text, notifyTriggers());
+  if (trigger && await state.important?.store?.isPaused(worker.id, event.chat)) return;
   if (!trigger || !triggerLimiter.allow(`${worker.id}|${event.chat}`)) return;
   const group = event.chat.endsWith('@g.us');
   const senderPhone = displayPhoneFromJid(event.senderAlt || event.sender) || '';

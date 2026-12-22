@@ -902,6 +902,12 @@ export class ImportantWeb {
       json(res, 200, { ok: true });
       return;
     }
+    const allMediaDelete = rest.match(/^chats\/([^/]+)\/delete-all-media$/);
+    if (allMediaDelete && req.method === 'POST') {
+      const count = await this.store.removeAllMedia(workerId, decodeURIComponent(allMediaDelete[1]));
+      json(res, 200, { ok: true, count });
+      return;
+    }
     const gifSend = rest.match(/^chats\/([^/]+)\/send-gif$/);
     if (gifSend && req.method === 'POST') {
       if (!this.compose?.sendGif) { json(res, 501, { error: 'Kirim GIF tidak tersedia' }); return; }
@@ -949,6 +955,14 @@ export class ImportantWeb {
       const body = await readJson(req);
       const chat = await this.store.setLogging(workerId, decodeURIComponent(logging[1]), Boolean(body.enabled));
       json(res, 200, { ok: true, logging: !chat.paused });
+      return;
+    }
+    // Keep or skip the media files of one chat.
+    const mediaSaving = rest.match(/^chats\/([^/]+)\/media-saving$/);
+    if (mediaSaving && req.method === 'PUT') {
+      const body = await readJson(req);
+      const chat = await this.store.setMediaSaving(workerId, decodeURIComponent(mediaSaving[1]), Boolean(body.enabled));
+      json(res, 200, { ok: true, mediaSaving: !chat.mediaOff });
       return;
     }
     // Move one chat to or out of the Web UI archive.

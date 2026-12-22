@@ -244,6 +244,11 @@
 <dialog id="gallery" class="settings wide" aria-labelledby="gallery-title">
   <div class="settings-body">
     <div class="dialog-heading"><h2 id="gallery-title">Media chat</h2><button type="button" class="icon-btn" data-close="gallery" title="Tutup" aria-label="Tutup"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button></div>
+    <div class="gallery-controls">
+      <label class="switch" title="Simpan file media baru dari chat ini"><input id="media-saving" type="checkbox" class="toggle" checked><span id="media-saving-label">Simpan media</span></label>
+      <button id="delete-all-media" type="button" class="btn sm danger-ghost">Hapus semua</button>
+    </div>
+    <p id="media-saving-note" class="muted" hidden>Media baru di chat ini tidak disimpan. Stiker tetap masuk ke koleksi.</p>
     <div id="gallery-tabs" class="filter-tabs" role="group" aria-label="Jenis media">
       <button type="button" data-kind="">Semua</button><button type="button" data-kind="visual">Foto &amp; video</button>
       <button type="button" data-kind="sound">Audio</button><button type="button" data-kind="document">Dokumen</button>

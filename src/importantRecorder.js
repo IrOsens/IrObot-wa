@@ -306,12 +306,19 @@ export class ImportantRecorder {
     }
     if (event.pushName && event.sender !== 'me') await this.store.setContact(workerId, event.sender, event.pushName);
     if (event.media) {
-      if (event.media.size && event.media.size > this.maxMediaBytes) {
+      // Stickers the main account sends itself are not collected; a worker's are.
+      const collect = event.kind === 'sticker' && this.onSticker && !(event.fromMe && workerId === 'me');
+      // Media saving switched off for this chat: no file is kept, but stickers still reach the library.
+      const keep = !await this.store.isMediaOff?.(workerId, event.chat);
+      if (!keep) event.media.skipped = collect ? 'simpan media mati, hanya masuk koleksi' : 'simpan media mati';
+      if (!keep && !collect) {
+        // nothing to download
+      } else if (event.media.size && event.media.size > this.maxMediaBytes) {
         event.media.skipped = 'terlalu besar';
       } else {
         try {
           const downloaded = await this.downloadMedia(sock, message);
-          if (downloaded?.buffer) {
+          if (downloaded?.buffer && keep) {
             event.media.id = await this.store.saveMedia(workerId, event.ts, downloaded.buffer);
             event.media.mimetype = event.media.mimetype || downloaded.mimetype || '';
             event.media.size = event.media.size || downloaded.buffer.length;
@@ -319,9 +326,8 @@ export class ImportantRecorder {
               event.media.audioId = await this.store.saveMedia(workerId, event.ts, downloaded.audio.buffer);
               event.media.sound = true;
             }
-            // Stickers the main account sends itself are not collected; a worker's are.
-            if (event.kind === 'sticker' && this.onSticker && !(event.fromMe && workerId === 'me')) await this.handSticker(workerId, event, downloaded);
           }
+          if (downloaded?.buffer && collect) await this.handSticker(workerId, event, downloaded);
         } catch (error) {
           event.media.skipped = 'gagal diunduh';
           this.warn('Important media download failed', { worker: workerId, error: error.message });

@@ -411,6 +411,7 @@ audio { display: block; width: 260px; max-width: 100%; margin-bottom: 2px; }
 .result-item small, .feedback { color: var(--muted); }
 .feedback { display: flex; flex-direction: column; align-items: center; gap: 10px; text-align: center; }
 .feedback p { margin: 0; }
+.gallery-controls { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; }
 .media-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 150px), 1fr)); gap: 10px; }
 .media-grid:empty, .result-list:empty { display: none; }
 .media-tile { display: flex; flex-direction: column; gap: 6px; min-width: 0; padding: 8px; border-radius: 10px; background: var(--panel-2); overflow-wrap: anywhere; }

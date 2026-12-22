@@ -488,6 +488,16 @@ test('web UI requires the key and only serves important workers', async () => {
     assert.deepEqual(await off.json(), { ok: true, logging: false });
     assert.equal(await store.isPaused(7, chat), true);
 
+    const mediaSaving = (enabled) => fetch(`${workerApi}/${encodeURIComponent(chat)}/media-saving`, { method: 'PUT', headers: { ...headers, ...auth1 }, body: JSON.stringify({ enabled }) });
+    assert.deepEqual(await (await mediaSaving(false)).json(), { ok: true, mediaSaving: false });
+    assert.equal(await store.isMediaOff(7, chat), true);
+    assert.deepEqual(await (await mediaSaving(true)).json(), { ok: true, mediaSaving: true });
+    const deleteAll = (withAuth) => fetch(`${workerApi}/${encodeURIComponent(chat)}/delete-all-media`, { method: 'POST', headers: { ...headers, ...withAuth } });
+    assert.equal((await deleteAll({})).status, 401);
+    const deleted = await (await deleteAll(auth1)).json();
+    assert.ok(deleted.count > 0);
+    assert.deepEqual(await (await deleteAll(auth1)).json(), { ok: true, count: 0 });
+
     const setArchive = (jid, archived, withAuth = auth1) => fetch(`${workerApi}/${encodeURIComponent(jid)}/archive`, { method: 'PUT', headers: { ...headers, ...withAuth }, body: JSON.stringify({ archived }) });
     const archivedJids = async () => (await (await get(workerApi)).json()).chats.filter((item) => item.archived).map((item) => item.jid);
     assert.equal((await setArchive(oldChat, true, {})).status, 401);
@@ -562,6 +572,21 @@ test('an archived chat emptied by retention is unlisted but comes back archived'
   for (const chat of [kept, plain]) await store.append(7, { t: 'msg', id: 'B', chat, ts: Date.now(), kind: 'text', text: 'y' });
   const archived = Object.fromEntries((await store.chats(7)).map((chat) => [chat.jid, Boolean(chat.archived)]));
   assert.deepEqual(archived, { [kept]: true, [plain]: false });
+});
+
+test('retention keeps a chat with its log off: still off, still listed, without message text', async () => {
+  const { store } = await makeStore();
+  const old = Date.now() - 20 * 86_400_000;
+  const [off, noMedia] = ['1@s.whatsapp.net', '2@s.whatsapp.net'];
+  for (const chat of [off, noMedia]) await store.append(7, { t: 'msg', id: 'A', chat, ts: old, kind: 'text', text: 'rahasia', pushName: 'Ani' });
+  await store.setLogging(7, off, false);
+  await store.setMediaSaving(7, noMedia, false);
+  for (let pass = 0; pass < 2; pass += 1) await store.purgeOlderThan(7, 7);
+  const list = await store.chats(7);
+  assert.deepEqual(list.map((chat) => [chat.jid, chat.paused, chat.displayName, chat.lastTs]), [[off, true, 'Ani', old]]);
+  assert.equal(JSON.stringify(list).includes('rahasia'), false);
+  assert.equal(await store.isPaused(7, off), true);
+  assert.equal(await store.isMediaOff(7, noMedia), true);
 });
 
 test('recorder skips chats whose logging is switched off', async () => {
@@ -973,6 +998,51 @@ test('Web UI sticker library and saved previews: list, picture, favorite, send, 
   } finally {
     await web.stop();
   }
+});
+
+test('media saving off keeps the message without its file, and stickers still reach the library', async () => {
+  const { store } = await makeStore();
+  const downloads = [];
+  const got = [];
+  const recorder = new ImportantRecorder({
+    store,
+    fetchImpl: async () => ({ ok: false }),
+    downloadMedia: async (sock, message) => { downloads.push(message.key.id); return { buffer: Buffer.from('x') }; },
+    onSticker: (item) => { got.push(item); }
+  });
+  const chat = '628@s.whatsapp.net';
+  const make = (id, message) => ({ key: { remoteJid: chat, id, fromMe: false }, messageTimestamp: Math.floor(Date.now() / 1000), message });
+  await store.setMediaSaving(6, chat, false);
+  await recorder.record(6, null, { type: 'notify', messages: [make('IMG', { imageMessage: { caption: 'foto' } }), make('ST', { stickerMessage: {} })] });
+  assert.deepEqual(downloads, ['ST']);
+  assert.equal(got.length, 1);
+  const list = await store.messages(6, chat);
+  assert.deepEqual(list.map((item) => [item.id, item.media.id]), [['IMG', undefined], ['ST', undefined]]);
+  assert.match(list[0].media.skipped, /simpan media mati/);
+  assert.equal((await store.usageDetails(6)).media, 0);
+  await store.setMediaSaving(6, chat, true);
+  await recorder.record(6, null, { type: 'notify', messages: [make('IMG2', { imageMessage: {} })] });
+  assert.ok((await store.messages(6, chat)).find((item) => item.id === 'IMG2').media.id);
+});
+
+test('removeAllMedia clears one chat only, with one event', async () => {
+  const { store } = await makeStore();
+  const [chat, other] = ['628@s.whatsapp.net', '629@s.whatsapp.net'];
+  const ts = Date.now() - 60_000;
+  const files = [];
+  for (const [id, jid] of [['A', chat], ['B', chat], ['C', other]]) {
+    const mediaId = await store.saveMedia(4, ts, Buffer.from(id));
+    files.push(mediaId);
+    await store.append(4, { t: 'msg', id, chat: jid, ts, kind: 'image', media: { id: mediaId } });
+  }
+  const events = [];
+  store.on('event', ({ event }) => events.push(event));
+  assert.equal(await store.removeAllMedia(4, chat), 2);
+  assert.equal(await store.removeAllMedia(4, chat), 0);
+  assert.equal(events.length, 1);
+  assert.deepEqual(await Promise.all(files.map(async (id) => (await store.readMedia(4, id))?.toString() ?? null)), [null, null, 'C']);
+  const reread = new ImportantStore(store.root, store.vault);
+  assert.deepEqual((await reread.messages(4, chat)).map((item) => item.media.skipped), ['dihapus dari arsip', 'dihapus dari arsip']);
 });
 
 test('removeMedia deletes the files from the archive and marks the message', async () => {

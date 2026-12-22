@@ -359,6 +359,15 @@ export class ImportantStore extends EventEmitter {
     return this.updateChat(workerId, jid, { archived: archived ? true : undefined });
   }
 
+  // Per chat on/off switch for keeping media files. Off = messages are still recorded, without files.
+  async setMediaSaving(workerId, jid, enabled) {
+    return this.updateChat(workerId, jid, { mediaOff: enabled ? undefined : true });
+  }
+
+  async isMediaOff(workerId, jid) {
+    return Boolean((await this.state(workerId)).chats[jid]?.mediaOff);
+  }
+
   async isPaused(workerId, jid) {
     return Boolean((await this.state(workerId)).chats[jid]?.paused);
   }
@@ -413,6 +422,32 @@ export class ImportantStore extends EventEmitter {
     }
     await this.append(workerId, { t: 'mediadel', id: messageId, chat: chatJid, ts: Date.now() });
     return true;
+  }
+
+  // removeMedia for every message of one chat, announced as a single event. Resolves to how many
+  // messages lost their media. The sticker library has its own files and is not touched.
+  removeAllMedia(workerId, chatJid) {
+    return this.serial(workerId, async () => {
+      const list = await this.messages(workerId, chatJid, { limit: Infinity, matches: (item) => Boolean(item.media?.id) });
+      if (!list.length) return 0;
+      for (const { media } of list) {
+        for (const mediaId of [media.id, media.audioId]) {
+          const match = String(mediaId || '').match(MEDIA_ID_RE);
+          if (match) await fs.rm(this.dir(workerId, 'media', match[1], `${mediaId}.bin`), { force: true });
+        }
+      }
+      const ts = Date.now();
+      const day = wibDay(ts);
+      const events = list.map(({ id }) => ({ t: 'mediadel', id, chat: chatJid, ts }));
+      const file = this.dir(workerId, 'messages', `${day}.log`);
+      await fs.mkdir(path.dirname(file), { recursive: true });
+      await fs.appendFile(file, events.map((event) => `${this.vault.encryptJson(event).toString('base64')}\n`).join(''));
+      const value = await this.state(workerId);
+      const cached = value.days.get(day);
+      if (cached) for (const event of events) cached.push(event);
+      this.emit('event', { workerId: publicWorkerId(workerId), event: { t: 'mediadel', chat: chatJid, ts }, chat: value.chats[chatJid] || null });
+      return list.length;
+    });
   }
 
   async saveAvatar(workerId, jid, buffer) {
@@ -488,8 +523,12 @@ export class ImportantStore extends EventEmitter {
       for (const day of [...value.days.keys()]) if (day < cutoffDay) value.days.delete(day);
       for (const [jid, chat] of Object.entries(value.chats)) {
         if ((chat.lastTs || 0) >= cutoffTs) continue;
-        // An archived chat stays archived when it writes again; until then (no lastTs) it is not listed.
-        if (chat.archived) value.chats[jid] = { jid, isGroup: chat.isGroup, lastTs: 0, archived: true, paused: chat.paused };
+        // The chat's switches outlive its messages. One with its log off records nothing new, so it
+        // stays listed (name and time only, no message text) to be switched on again; an archived
+        // or media-off chat is unlisted (no lastTs) until it writes again.
+        const kept = { jid, isGroup: chat.isGroup, lastTs: 0, archived: chat.archived, mediaOff: chat.mediaOff };
+        if (chat.paused) value.chats[jid] = { ...kept, lastTs: chat.lastTs || 0, paused: true, name: chat.name, pushName: chat.pushName, phone: chat.phone };
+        else if (chat.archived || chat.mediaOff) value.chats[jid] = kept;
         else delete value.chats[jid];
         await fs.rm(this.dir(workerId, 'avatars', `${avatarIdFor(jid)}.bin`), { force: true });
       }

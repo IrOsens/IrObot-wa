@@ -4,7 +4,7 @@
 //
 // The same picture is stored once, however often and under whatever author/title it arrives: a
 // sticker is recognized by its fingerprint (picture data without the metadata, plus its sound).
-// Receiving it again only moves it back to the top. Files are encrypted with the Important vault,
+// Receiving it again leaves it where it is; only sending it from the Web UI moves it up. Files are encrypted with the Important vault,
 // like the rest of the archive.
 import { createHash, randomBytes } from 'node:crypto';
 import { EventEmitter } from 'node:events';
@@ -212,7 +212,8 @@ export class StickerLibrary extends EventEmitter {
   }
 
   // A received sticker, put at the top of that account's list. One that is already in the library
-  // (any account, any author/title) is not stored again. Resolves to null when it was not kept.
+  // (any account, any author/title) is not stored again and keeps its position: in the account's
+  // list if it is there, and in "all" always. Resolves to null when it was not kept.
   add(account, buffer, { animated = false, audio = null, audioSeconds = null, from = '', at = Date.now() } = {}) {
     if (!buffer?.length) return Promise.resolve(null);
     return this.serial(async (data) => {
@@ -237,16 +238,25 @@ export class StickerLibrary extends EventEmitter {
       }
       const key = accountKey(account);
       const list = data.accounts[key] || [];
-      const old = list.find((item) => item.id === id) || this.entryOf(data, id);
+      const present = list.find((item) => item.id === id);
+      if (present) {
+        if (animated && !present.animated) {
+          present.animated = true;
+          await this.saveAndClean(data, [], key);
+        }
+        return { entry: present, dropped: [] };
+      }
+      const known = this.lists(data).flat().filter((item) => item.id === id);
+      const old = known[0];
       const entry = {
         id,
         animated: Boolean(animated || old?.animated),
         sound: Boolean(audio?.length),
         audioSeconds: audioSeconds || old?.audioSeconds || undefined,
         from: from || old?.from || '',
-        at
+        at: known.length ? Math.max(...known.map((item) => item.at || 0)) : at
       };
-      const next = [entry, ...list.filter((item) => item.id !== id)];
+      const next = [entry, ...list];
       const dropped = next.splice(this.currentLimit()).map((item) => item.id);
       data.accounts[key] = next;
       await this.saveAndClean(data, dropped, key);

@@ -1184,7 +1184,54 @@ function selectGalleryTab(kind) {
     { empty: 'Belum ada media tersimpan untuk kategori ini.' });
 }
 
+function renderMediaSaving(on) {
+  $('media-saving').checked = on;
+  $('media-saving-label').textContent = on ? 'Media disimpan' : 'Media tidak disimpan';
+  $('media-saving-note').hidden = on;
+}
+
+$('media-saving').addEventListener('change', async (event) => {
+  const enabled = event.target.checked;
+  const jid = state.chatJid;
+  const workerId = state.workerId;
+  event.target.disabled = true;
+  renderMediaSaving(enabled);
+  try {
+    await api(`${chatPath(jid)}/media-saving`, { method: 'PUT', body: JSON.stringify({ enabled }) });
+    const chat = workerId === state.workerId && state.chats.find((item) => item.jid === jid);
+    if (chat) chat.mediaOff = enabled ? undefined : true;
+  } catch (error) {
+    if (workerId === state.workerId && jid === state.chatJid) renderMediaSaving(!enabled);
+    if (!error.unauth) toast(error.message, { error: true });
+  } finally {
+    event.target.disabled = false;
+  }
+});
+
+$('delete-all-media').addEventListener('click', async (event) => {
+  const remove = event.currentTarget;
+  const path = chatPath();
+  const ok = await confirmDialog({
+    title: 'Hapus semua media chat ini dari arsip?',
+    text: 'Semua foto, video, audio, dokumen, dan stiker di arsip chat ini (semua kategori) dihapus permanen dari server. Pesannya tetap ada, koleksi stiker tidak ikut terhapus, dan WhatsApp tidak berubah.',
+    action: 'Hapus semua',
+    danger: true
+  });
+  if (!ok) return;
+  remove.disabled = true;
+  try {
+    const { count } = await api(`${path}/delete-all-media`, { method: 'POST' });
+    toast(count ? `${count} media dihapus dari arsip.` : 'Tidak ada media tersimpan di chat ini.');
+    if ($('gallery').open && path === chatPath()) selectGalleryTab('');
+  } catch (error) {
+    if (!error.unauth) toast(error.message, { error: true });
+  } finally {
+    remove.disabled = false;
+  }
+});
+
 $('open-gallery').addEventListener('click', () => {
+  renderMediaSaving(!state.chats.find((item) => item.jid === state.chatJid)?.mediaOff);
   $('gallery').showModal();
   selectGalleryTab('');
 });
