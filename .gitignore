@@ -26,3 +26,6 @@ data/important/
 # Local auth/config migration leftovers
 .admin-auth-backup.*
 *.corrupt-*
+
+# Claude Code local state
+.claude/

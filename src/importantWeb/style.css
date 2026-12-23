@@ -616,6 +616,20 @@ audio { display: block; width: 260px; max-width: 100%; margin-bottom: 2px; }
 .assistant-options { display: grid; grid-template-columns: 1.4fr 1fr 1fr; gap: 8px; padding: 8px 12px; border-bottom: 1px solid var(--line); }
 .assistant-options label { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; color: var(--muted); font-size: 12.5px; }
 .assistant-options .field { min-height: 36px; padding: 4px 8px; font-size: 13.5px; }
+.assistant-refs { display: flex; align-items: flex-start; gap: 8px; padding: 8px 12px; border-bottom: 1px solid var(--line); }
+.assistant-extras { flex: 1; min-width: 0; display: flex; flex-wrap: wrap; gap: 6px; }
+.assistant-extras:empty::before { content: "Hanya chat yang dibuka"; color: var(--muted); font-size: 13px; line-height: 32px; }
+.assistant-extra { display: inline-flex; align-items: center; gap: 4px; max-width: 100%; padding: 4px 4px 4px 10px; border-radius: 16px; background: color-mix(in srgb, var(--accent) 18%, var(--panel)); font-size: 13px; }
+.assistant-extra span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.assistant-extra button { flex-shrink: 0; width: 22px; height: 22px; border: 0; border-radius: 50%; background: transparent; color: inherit; cursor: pointer; line-height: 1; }
+.assistant-extra button:hover { background: var(--hover); }
+.assistant-picker { display: flex; flex-direction: column; gap: 6px; padding: 8px 12px; border-bottom: 1px solid var(--line); background: var(--panel-2); }
+.assistant-picker[hidden] { display: none; }
+.assistant-picker-list { max-height: 220px; overflow-y: auto; display: flex; flex-direction: column; }
+.assistant-picker-list button { display: flex; justify-content: space-between; gap: 8px; padding: 8px 10px; border: 0; border-radius: 8px; background: transparent; color: var(--text); font-size: 14px; text-align: left; cursor: pointer; }
+.assistant-picker-list button:hover, .assistant-picker-list button:focus-visible { background: var(--hover); }
+.assistant-picker-list small, .assistant-picker-empty { color: var(--muted); font-size: 12.5px; }
+.assistant-picker-empty { padding: 8px 10px; }
 .assistant-log { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; display: flex; flex-direction: column; gap: 10px; padding: 12px; }
 .assistant-empty { color: var(--muted); font-size: 14px; line-height: 1.5; }
 .assistant-empty p { margin: 0 0 12px; }

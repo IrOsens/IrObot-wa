@@ -461,21 +461,34 @@ const assistant = createAssistant({
   openMessage: (target) => {
     if (!state.chatJid) return;
     if (!matchMedia('(min-width: 1100px)').matches) assistant.close();
+    const jid = target.chat || state.chatJid;
+    // A message of a referenced chat: that chat opens, the conversation with the AI stays.
+    if (jid !== state.chatJid) {
+      assistantKeep = { jid: state.chatJid, name: assistantChatName() };
+      openChat(jid, { anchor: { id: target.id, ts: target.ts, chat: jid } });
+      return;
+    }
     if (jumpTo(target.id)) return;
     openChat(state.chatJid, { anchor: { id: target.id, ts: target.ts, chat: state.chatJid } });
   },
-  chatName: () => {
-    const chat = state.chats.find((item) => item.jid === state.chatJid);
-    return chat ? chatTitle(chat) : '';
-  }
+  chatJid: () => state.chatJid,
+  listChats: () => state.chats.map((chat) => ({ jid: chat.jid, name: chatTitle(chat), group: chat.jid.endsWith('@g.us') })),
+  chatName: () => assistantChatName()
 });
+function assistantChatName() {
+  const chat = state.chats.find((item) => item.jid === state.chatJid);
+  return chat ? chatTitle(chat) : '';
+}
 let assistantKey = null;
+let assistantKeep = null; // the chat left by a jump from an AI answer
 // Its conversation belongs to one chat: opening another one (or none) starts over.
 function assistantChat(jid) {
   const key = jid ? `${state.workerId}|${jid}` : null;
   if (key === assistantKey) return;
   assistantKey = key;
-  assistant.chatChanged();
+  const from = key ? assistantKeep : null;
+  assistantKeep = null;
+  assistant.chatChanged({ from });
   if (!key) assistant.close();
 }
 

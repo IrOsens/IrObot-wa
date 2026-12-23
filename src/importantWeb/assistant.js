@@ -69,9 +69,10 @@ function refLabel(ts) {
   return fmtDay.format(date) === fmtDay.format(new Date()) ? time : `${fmtDay.format(date)} ${time}`;
 }
 
-// chatPath(): the open chat's API path, or null. chatName(): its title. openMessage({ id, ts }):
-// shows that message in the chat.
-export function createAssistant({ chatPath, chatName, openMessage }) {
+// chatPath(): the open chat's API path, or null. chatName(): its title. chatJid(): its jid.
+// listChats(): every chat of the account as { jid, name, group }, for the "+ Chat lain" picker.
+// openMessage({ id, ts, chat? }): shows that message (in its chat, when that is another one).
+export function createAssistant({ chatPath, chatName, chatJid, listChats, openMessage }) {
   const panel = $('assistant');
   const log = $('assistant-log');
   const input = $('assistant-input');
@@ -83,6 +84,13 @@ export function createAssistant({ chatPath, chatName, openMessage }) {
   let turns = []; // { role: 'user'|'assistant', text }
   let running = null; // AbortController of the request on its way
   let modelsLoaded = false;
+  let maxExtra = 5;
+  let extras = []; // other chats attached to the questions: { jid, name }
+  const extrasBox = $('assistant-extras');
+  const addButton = $('assistant-add-chat');
+  const picker = $('assistant-picker');
+  const pickerSearch = $('assistant-picker-search');
+  const pickerList = $('assistant-picker-list');
 
   rangeSelect.value = localStorage.getItem(RANGE_KEY) || '24h';
   if (!rangeSelect.value) rangeSelect.value = '24h';
@@ -100,7 +108,8 @@ export function createAssistant({ chatPath, chatName, openMessage }) {
     try {
       const response = await fetch(path.replace(/\/chats\/[^/]+$/, '/assistant'), { headers: { 'X-Requested-With': 'iw' } });
       if (!response.ok) throw new Error();
-      const { models, efforts } = await response.json();
+      const { models, efforts, maxExtraChats } = await response.json();
+      if (maxExtraChats) maxExtra = maxExtraChats;
       modelSelect.replaceChildren(...models.map((model) => new Option(model.name, model.id)));
       if (efforts?.length) {
         const chosen = effortSelect.value;
@@ -115,10 +124,64 @@ export function createAssistant({ chatPath, chatName, openMessage }) {
     if (saved && [...modelSelect.options].some((option) => option.value === saved)) modelSelect.value = saved;
   }
 
+  function renderExtras() {
+    extrasBox.replaceChildren(...extras.map((extra) => {
+      const chip = el('span', 'assistant-extra');
+      const remove = el('button', '', '×');
+      remove.type = 'button';
+      remove.title = `Lepas ${extra.name}`;
+      remove.setAttribute('aria-label', `Lepas ${extra.name}`);
+      remove.addEventListener('click', () => {
+        extras = extras.filter((item) => item.jid !== extra.jid);
+        renderExtras();
+      });
+      chip.append(el('span', '', extra.name), remove);
+      return chip;
+    }));
+    addButton.disabled = extras.length >= maxExtra;
+  }
+
+  function renderPicker() {
+    const query = pickerSearch.value.trim().toLowerCase();
+    const taken = new Set([chatJid(), ...extras.map((extra) => extra.jid)]);
+    const found = listChats().filter((chat) => !taken.has(chat.jid) && (!query || chat.name.toLowerCase().includes(query))).slice(0, 40);
+    pickerList.replaceChildren(...(found.length ? found.map((chat) => {
+      const item = el('button', '', chat.name);
+      item.type = 'button';
+      item.setAttribute('role', 'option');
+      item.append(el('small', '', chat.group ? 'Grup' : 'Kontak'));
+      item.addEventListener('click', () => {
+        if (extras.length < maxExtra) extras.push({ jid: chat.jid, name: chat.name });
+        renderExtras();
+        renderPicker();
+        if (extras.length >= maxExtra) togglePicker(false);
+      });
+      return item;
+    }) : [el('div', 'assistant-picker-empty', query ? 'Tidak ada chat yang cocok.' : 'Tidak ada chat lain.')]));
+  }
+
+  function togglePicker(show) {
+    picker.hidden = !show;
+    addButton.setAttribute('aria-expanded', String(show));
+    if (!show) return;
+    pickerSearch.value = '';
+    renderPicker();
+    pickerSearch.focus();
+  }
+  addButton.addEventListener('click', () => togglePicker(picker.hidden));
+  pickerSearch.addEventListener('input', renderPicker);
+  pickerSearch.addEventListener('keydown', (event) => {
+    if (event.key !== 'Escape') return;
+    event.preventDefault();
+    event.stopPropagation();
+    togglePicker(false);
+    addButton.focus();
+  });
+
   function renderEmpty() {
     if (turns.length || log.querySelector('.assistant-msg')) return;
     const box = el('div', 'assistant-empty');
-    box.append(el('p', '', `Tanya apa saja tentang chat ${chatName() || 'ini'}. AI hanya membaca log chat di rentang Konteks, tidak bisa mengirim atau mengubah apa pun. Klik jam berwarna biru di jawaban untuk membuka pesannya. Percakapan ini hilang saat halaman dimuat ulang.`));
+    box.append(el('p', '', `Tanya apa saja tentang chat ${chatName() || 'ini'}. Tambahkan grup atau kontak lain dengan "+ Chat lain" untuk membandingkan atau merujuknya. AI hanya membaca log chat di rentang Konteks, tidak bisa mengirim atau mengubah apa pun. Klik jam berwarna biru di jawaban untuk membuka pesannya. Percakapan ini hilang saat halaman dimuat ulang.`));
     const chips = el('div', 'assistant-chips');
     for (const text of SUGGESTIONS) {
       const chip = el('button', 'chip', text);
@@ -173,7 +236,7 @@ export function createAssistant({ chatPath, chatName, openMessage }) {
       const response = await fetch(`${path}/assistant`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'iw' },
-        body: JSON.stringify({ question: text, history, model: modelSelect.value, effort: effortSelect.value, range: rangeSelect.value }),
+        body: JSON.stringify({ question: text, history, model: modelSelect.value, effort: effortSelect.value, range: rangeSelect.value, extraChats: extras.map((extra) => extra.jid) }),
         signal: controller.signal
       });
       if (!response.ok) {
@@ -235,10 +298,13 @@ export function createAssistant({ chatPath, chatName, openMessage }) {
     }
   });
 
-  function reset() {
+  function reset({ keepExtras = false } = {}) {
     running?.abort();
     running = null;
     turns = [];
+    if (!keepExtras) extras = [];
+    renderExtras();
+    togglePicker(false);
     log.replaceChildren();
     busy(false);
     if (!panel.hidden) renderEmpty();
@@ -276,9 +342,21 @@ export function createAssistant({ chatPath, chatName, openMessage }) {
   });
 
   return {
-    // Another chat was opened (or the chat closed): its conversation is gone.
-    chatChanged() {
-      reset();
+    // Another chat was opened (or the chat closed): its conversation is gone. After a jump from an
+    // answer into a referenced chat (from = the chat just left) the conversation stays, and the
+    // chat left becomes a referenced one.
+    chatChanged({ from = null } = {}) {
+      if (!from) { reset(); return; }
+      const now = chatJid();
+      const kept = extras.filter((extra) => extra.jid !== now);
+      if (from.jid !== now && !kept.some((extra) => extra.jid === from.jid)) kept.unshift({ jid: from.jid, name: from.name });
+      running?.abort();
+      running = null;
+      busy(false);
+      extras = kept.slice(0, maxExtra);
+      renderExtras();
+      togglePicker(false);
+      if (!panel.hidden && log.querySelector('.assistant-msg')) log.append(el('div', 'assistant-note', `Chat yang dibuka sekarang: ${chatName() || 'chat ini'}. ${from.name} tetap dirujuk.`));
     },
     isOpen,
     close

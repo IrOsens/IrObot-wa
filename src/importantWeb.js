@@ -6,7 +6,8 @@ import { fileURLToPath } from 'node:url';
 import { fileTypeFromBuffer } from 'file-type';
 import { runTool } from './tools.js';
 import { isStickerId } from './stickerLibrary.js';
-import { ASSISTANT_EFFORTS, ASSISTANT_MAX_MESSAGES, ASSISTANT_MODELS, ASSISTANT_RANGES, ChatAssistant, buildPrompt, buildTranscript, createPeople, checkQuestion, effortFor, modelFor, rangeFor } from './chatAssistant.js';
+import { ASSISTANT_EFFORTS, ASSISTANT_MAX_EXTRA_CHATS, ASSISTANT_MAX_MESSAGES, ASSISTANT_MODELS, ASSISTANT_RANGES, ChatAssistant, MAX_TRANSCRIPT, buildPrompt, buildTranscript, createPeople, checkQuestion, effortFor, extraChatsFor, modelFor, rangeFor } from './chatAssistant.js';
+import { UserInputError } from './errors.js';
 
 const STATIC_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), 'importantWeb');
 const STATIC_FILES = {
@@ -318,25 +319,38 @@ export class ImportantWeb {
       effort = effortFor(body?.effort);
       const range = rangeFor(body?.range);
       const now = Date.now();
-      const [messages, contacts, chats, workers] = await Promise.all([
-        this.store.messages(workerId, jid, { since: now - range.ms, limit: ASSISTANT_MAX_MESSAGES }),
+      const extraJids = extraChatsFor(body?.extraChats, jid);
+      const [contacts, chats, workers] = await Promise.all([
         this.store.contacts(workerId),
         this.store.chats(workerId),
         this.workers.list()
       ]);
-      const chat = chats.find((item) => item.jid === jid);
       const worker = workers.find((item) => String(item.id) === String(workerId));
-      const used = messages.filter((message) => !message.deletedForMe || message.text);
-      const chatName = chat?.displayName || chat?.phone || jid.split('@')[0];
-      const people = createPeople(used, {
-        contacts,
-        isGroup: jid.endsWith('@g.us'),
-        chatName,
-        meName: worker?.pushName || worker?.name || 'Saya',
-        meIds: [worker?.phone].filter(Boolean)
-      });
-      const transcript = buildTranscript(used, { people, refs });
-      prompt = buildPrompt({ question, history: body?.history, transcript, chatName, rangeLabel: range.label, now });
+      const known = new Map(chats.map((item) => [item.jid, item]));
+      if (extraJids.some((extra) => !known.has(extra))) throw new UserInputError('Salah satu chat rujukan tidak ditemukan.');
+      // Every chat gets an equal share of the size budget; reference numbers run on across chats.
+      const share = Math.floor(MAX_TRANSCRIPT / (1 + extraJids.length));
+      const read = async (chatJid, fallbackName) => {
+        const chat = known.get(chatJid);
+        const messages = await this.store.messages(workerId, chatJid, { since: now - range.ms, limit: ASSISTANT_MAX_MESSAGES });
+        const used = messages.filter((message) => !message.deletedForMe || message.text);
+        const name = chat?.displayName || chat?.phone || fallbackName || chatJid.split('@')[0];
+        const people = createPeople(used, {
+          contacts,
+          isGroup: chatJid.endsWith('@g.us'),
+          chatName: name,
+          meName: worker?.pushName || worker?.name || 'Saya',
+          meIds: [worker?.phone].filter(Boolean)
+        });
+        const transcript = buildTranscript(used, { people, refs, offset: Object.keys(refs).length, chat: chatJid, maxChars: share });
+        return { name, transcript };
+      };
+      const main = await read(jid);
+      const extras = [];
+      for (const extra of extraJids) extras.push(await read(extra));
+      const chatName = main.name;
+      const transcript = main.transcript;
+      prompt = buildPrompt({ question, history: body?.history, transcript, chatName, rangeLabel: range.label, now, extras });
     } catch (error) {
       json(res, 400, { error: error.message || 'Permintaan tidak valid.' });
       return;
@@ -886,7 +900,7 @@ export class ImportantWeb {
       return;
     }
     if (rest === 'assistant' && req.method === 'GET') {
-      json(res, 200, { models: ASSISTANT_MODELS, efforts: ASSISTANT_EFFORTS, ranges: Object.keys(ASSISTANT_RANGES) });
+      json(res, 200, { models: ASSISTANT_MODELS, efforts: ASSISTANT_EFFORTS, ranges: Object.keys(ASSISTANT_RANGES), maxExtraChats: ASSISTANT_MAX_EXTRA_CHATS });
       return;
     }
     const assistantRoute = rest.match(/^chats\/([^/]+)\/assistant$/);

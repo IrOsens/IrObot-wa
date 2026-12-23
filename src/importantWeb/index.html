@@ -144,9 +144,17 @@
               <option value="all">Semua (tanpa batas)</option>
             </select></label>
           </div>
+          <div class="assistant-refs">
+            <div id="assistant-extras" class="assistant-extras" aria-label="Chat yang dirujuk"></div>
+            <button id="assistant-add-chat" type="button" class="btn ghost sm" aria-expanded="false" aria-controls="assistant-picker" title="Sertakan grup atau kontak lain agar AI bisa membandingkan atau merujuknya">+ Chat lain</button>
+          </div>
+          <div id="assistant-picker" class="assistant-picker" hidden>
+            <input id="assistant-picker-search" class="field" type="search" placeholder="Cari grup atau kontak…" aria-label="Cari chat untuk dirujuk" autocomplete="off">
+            <div id="assistant-picker-list" class="assistant-picker-list" role="listbox"></div>
+          </div>
           <div id="assistant-log" class="assistant-log" role="log" aria-live="polite"></div>
           <form id="assistant-form" class="assistant-form" autocomplete="off">
-            <textarea id="assistant-input" rows="2" placeholder="Tanya tentang chat ini…" aria-label="Pertanyaan untuk AI" maxlength="4000"></textarea>
+            <textarea id="assistant-input" rows="2" placeholder="Tanya tentang chat ini (atau chat lain yang ditambahkan)…" aria-label="Pertanyaan untuk AI" maxlength="4000"></textarea>
             <div class="assistant-actions">
               <button id="assistant-clear" type="button" class="btn ghost sm">Bersihkan</button>
               <button id="assistant-send" class="btn sm">Tanya</button>
