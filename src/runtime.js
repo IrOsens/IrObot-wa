@@ -116,3 +116,30 @@ export const workerRuntimes = new Map();
 export function runAsOwner(fn) {
   return workerScope.exit(fn);
 }
+
+// Starts or stops the schedulers to match the bot's on/off state.
+export function applyBotRuntimeState() {
+  if (!isBotEnabled()) {
+    state.scheduler?.stop();
+    state.reminderScheduler?.stop();
+    state.backupScheduler?.stop();
+    return;
+  }
+  if (state.sock) {
+    state.scheduler?.start();
+    state.reminderScheduler?.start();
+  }
+  state.backupScheduler?.start();
+}
+
+// The connected worker with the "second" service (lowest id), if any.
+export function secondRuntime() {
+  const workers = (ownerState.workerStore?.list() || [])
+    .filter((worker) => worker.service === 'second' && worker.status !== 'logged_out')
+    .sort((a, b) => a.id - b.id);
+  for (const worker of workers) {
+    const runtime = workerRuntimes.get(worker.id);
+    if (runtime?.scope?.state?.connected && runtime.scope.state.sock) return runtime;
+  }
+  return null;
+}
