@@ -421,6 +421,17 @@ test('web UI requires the key and only serves important workers', async () => {
     assert.equal(chats.chats[0].jid, chat);
     const messages = await (await fetch(`${base}/api/w/7/chats/${encodeURIComponent(chat)}/messages`, { headers: auth1 })).json();
     assert.equal(messages.messages[0].id, 'M');
+    const stats = await (await fetch(`${base}/api/w/7/chats/${encodeURIComponent(chat)}/stats?range=24h`, { headers: auth1 })).json();
+    assert.equal(stats.total, 1);
+    assert.equal(stats.kinds.document, 1);
+    const badRange = await fetch(`${base}/api/w/7/chats/${encodeURIComponent(chat)}/stats?range=99y`, { headers: auth1 });
+    assert.equal(badRange.status, 400);
+    // A referenced chat that is not in this account is refused before anything is sent to the AI.
+    const ask = (extraChats) => fetch(`${base}/api/w/7/chats/${encodeURIComponent(chat)}/assistant`, { method: 'POST', headers: { ...auth1, 'X-Requested-With': 'iw', 'Content-Type': 'application/json' }, body: JSON.stringify({ question: 'hai', extraChats }) });
+    const unknown = await ask(['nobody@g.us']);
+    assert.equal(unknown.status, 400);
+    assert.match((await unknown.json()).error, /tidak ditemukan/);
+    assert.equal((await ask('nobody@g.us')).status, 400, 'not a list');
     const media = await fetch(`${base}/api/w/7/media/${mediaId}`, { headers: { ...auth1, range: 'bytes=0-4' } });
     assert.equal(media.status, 206);
     assert.equal(await media.text(), 'hello');

@@ -128,7 +128,7 @@ import {
 import { GifSearch } from './gifSearch.js';
 import { downloadAnime, handleJokes, handleWaifu } from './commands/fun.js';
 import { claimGameMessage, claimGameReaction, handleGame, handleKbbi, hasGame, stopHostedGames } from './commands/game.js';
-import { collectDashboardStatus, handleServerInfo, runAuthBackup } from './commands/system.js';
+import { cleanTempFiles, collectDashboardStatus, handleServerInfo, runAuthBackup } from './commands/system.js';
 import {
   TEXT_RESULT_COMMANDS, WEB_SESSION_INPUT, WEB_UPLOAD_MAX_BYTES, buildSyntheticMessage, contentForUpload, isWebSynthetic, keyFromEvent,
   newSyntheticId, protoFromEvent, uploadNode
@@ -5348,6 +5348,10 @@ async function dashboardAction(action) {
   if (action === 'backup-data') {
     const files = await runConfiguredBackup();
     return `Backup data selesai: ${files.join(', ')}.`;
+  }
+  if (action === 'clean-temp') {
+    const removed = await cleanTempFiles();
+    return removed ? `${removed} file sementara lama dihapus.` : 'Tidak ada file sementara lama.';
   }
   if (action === 'pause' || action === 'resume') {
     await ownerState.botState.setEnabled(action === 'resume');

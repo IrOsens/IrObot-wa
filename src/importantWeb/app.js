@@ -1,6 +1,7 @@
 import { $, ICONS, api, bindLogin, button, confirmDialog, el, formatBytes, icon, iconButton, onUnauthorized, openMenu, toast } from './ui.js';
 import { createStickerPanel } from './sticker-ui.js';
 import { createAssistant } from './assistant.js';
+import { createStats } from './stats.js';
 
 const state = {
   workers: [],
@@ -451,7 +452,9 @@ $('chat-tools').addEventListener('keydown', (event) => {
   $('chat-tools-toggle').focus();
 });
 // Media and Ekspor open a dialog: the menu closes behind them.
-for (const id of ['open-gallery', 'export-chat']) $(id).addEventListener('click', () => toggleChatTools(false));
+for (const id of ['open-gallery', 'open-stats', 'export-chat']) $(id).addEventListener('click', () => toggleChatTools(false));
+
+createStats({ chatPath: () => (state.chatJid ? chatPath() : null) });
 
 // ---------- AI assistant (read-only, src/importantWeb/assistant.js) ----------
 const assistant = createAssistant({

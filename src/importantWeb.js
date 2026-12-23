@@ -8,6 +8,7 @@ import { runTool } from './tools.js';
 import { isStickerId } from './stickerLibrary.js';
 import { ASSISTANT_EFFORTS, ASSISTANT_MAX_EXTRA_CHATS, ASSISTANT_MAX_MESSAGES, ASSISTANT_MODELS, ASSISTANT_RANGES, ChatAssistant, MAX_TRANSCRIPT, buildPrompt, buildTranscript, createPeople, checkQuestion, effortFor, extraChatsFor, modelFor, rangeFor } from './chatAssistant.js';
 import { UserInputError } from './errors.js';
+import { computeChatStats } from './chatStats.js';
 
 const STATIC_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), 'importantWeb');
 const STATIC_FILES = {
@@ -26,6 +27,7 @@ const STATIC_FILES = {
   '/stickers.js': ['stickers.js', 'text/javascript; charset=utf-8'],
   '/sticker-ui.js': ['sticker-ui.js', 'text/javascript; charset=utf-8'],
   '/assistant.js': ['assistant.js', 'text/javascript; charset=utf-8'],
+  '/stats.js': ['stats.js', 'text/javascript; charset=utf-8'],
   '/stickers.css': ['stickers.css', 'text/css; charset=utf-8'],
   '/ui.js': ['ui.js', 'text/javascript; charset=utf-8'],
   '/pwa.js': ['pwa.js', 'text/javascript; charset=utf-8'],
@@ -906,6 +908,32 @@ export class ImportantWeb {
     const assistantRoute = rest.match(/^chats\/([^/]+)\/assistant$/);
     if (assistantRoute && req.method === 'POST') {
       await this.answerAssistant(req, res, token, workerId, decodeURIComponent(assistantRoute[1]));
+      return;
+    }
+    const statsRoute = rest.match(/^chats\/([^/]+)\/stats$/);
+    if (statsRoute && req.method === 'GET') {
+      try {
+        const chatJid = decodeURIComponent(statsRoute[1]);
+        const range = rangeFor(url.searchParams.get('range') || '7d');
+        const [messages, contacts, chats, workers] = await Promise.all([
+          this.store.messages(workerId, chatJid, { since: Date.now() - range.ms, limit: 50_000 }),
+          this.store.contacts(workerId),
+          this.store.chats(workerId),
+          this.workers.list()
+        ]);
+        const chat = chats.find((item) => item.jid === chatJid);
+        const worker = workers.find((item) => String(item.id) === String(workerId));
+        const people = createPeople(messages, {
+          contacts,
+          isGroup: chatJid.endsWith('@g.us'),
+          chatName: chat?.displayName || chat?.phone || '',
+          meName: worker?.pushName || worker?.name || 'Saya',
+          meIds: [worker?.phone].filter(Boolean)
+        });
+        json(res, 200, { range: range.key, ...computeChatStats(messages, { people }) });
+      } catch (error) {
+        json(res, 400, { error: error.message || 'Gagal menghitung statistik.' });
+      }
       return;
     }
     const mediaDelete = rest.match(/^chats\/([^/]+)\/delete-media$/);

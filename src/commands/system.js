@@ -4,7 +4,8 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { AUTH_BACKUP_KEEP, createAuthBackup, listAuthBackups } from '../authBackup.js';
-import { APP_CONFIG, IMPORTANT_ROOT, LOG_DIR, ROOT_DIR } from '../config.js';
+import { ANTICALL_MEDIA_DIR, APP_CONFIG, DATA_DIR, IMPORTANT_ROOT, LOG_DIR, ROOT_DIR, TEMP_DIR } from '../config.js';
+import { cleanLeftovers, createStorageUsage } from '../housekeeping.js';
 import { UserInputError } from '../errors.js';
 import { logger } from '../logger.js';
 import { sendText } from '../messaging.js';
@@ -138,6 +139,23 @@ function dashboardDisks() {
   return entries.filter(([, target]) => target && !seen.has(target) && seen.add(target));
 }
 
+// What takes room in the bot's own folders (the dashboard's "Isi penyimpanan").
+const storageUsage = createStorageUsage(() => [
+  ['Log chat (important)', state.important?.store?.root || IMPORTANT_ROOT],
+  ['Pesan tersimpan', path.join(DATA_DIR, 'saved-messages')],
+  ['Media task', path.join(DATA_DIR, 'task-media')],
+  ['Rekaman telepon', ANTICALL_MEDIA_DIR],
+  ['File sementara', TEMP_DIR, { cleanable: true }],
+  ['Log bot', LOG_DIR]
+]);
+
+// Temp leftovers older than an hour (jobs that crashed); what a running job uses is newer.
+export async function cleanTempFiles() {
+  const removed = await cleanLeftovers([TEMP_DIR], 60 * 60 * 1000);
+  await storageUsage({ force: true });
+  return removed;
+}
+
 export async function collectDashboardStatus() {
   const now = Date.now();
   const mem = process.memoryUsage();
@@ -171,6 +189,7 @@ export async function collectDashboardStatus() {
       totalMem: os.totalmem(), freeMem: os.freemem(), hostUptime: os.uptime()
     },
     disks,
+    storage: await storageUsage().catch(() => []),
     accounts,
     backups: { data: ownerState.lastDataBackup || null, auth: authBackup },
     errors: { pending: ownerState.errorReporter?.items?.length || 0, recent: recentErrors },

@@ -2,10 +2,10 @@
 // Service worker for the home-screen app. Pages and assets are fetched from the network first so
 // an update is live on the next open; the cached copy is only used when the server cannot be reached.
 // /api/ is never cached: chat data stays on the server.
-const CACHE = 'irobot-shell-v6';
+const CACHE = 'irobot-shell-v7';
 const SHELL = [
   '/', '/status', '/saved', '/stickers', '/style.css', '/stickers.css', '/ui.js', '/sticker-ui.js',
-  '/app.js', '/assistant.js', '/status.js', '/saved.js', '/stickers.js', '/pwa.js', '/icon.svg', '/icon-192.png'
+  '/app.js', '/assistant.js', '/stats.js', '/status.js', '/saved.js', '/stickers.js', '/pwa.js', '/icon.svg', '/icon-192.png'
 ];
 
 self.addEventListener('install', (event) => {

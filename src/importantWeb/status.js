@@ -32,7 +32,7 @@ function kv(id, rows) {
   }
 }
 
-function meter(label, detail, percent, sub) {
+function meter(label, detail, percent, sub, plain = false) {
   const row = el('div', 'meter');
   const head = el('div', 'meter-head');
   head.append(el('strong', '', label), el('span', '', detail));
@@ -42,7 +42,7 @@ function meter(label, detail, percent, sub) {
   track.setAttribute('aria-valuemin', '0');
   track.setAttribute('aria-valuemax', '100');
   track.setAttribute('aria-valuenow', String(percent));
-  const fill = el('span', percent >= 90 ? 'bad' : percent >= 80 ? 'warn' : '');
+  const fill = el('span', plain ? '' : percent >= 90 ? 'bad' : percent >= 80 ? 'warn' : '');
   fill.style.width = `${Math.max(2, percent)}%`;
   track.append(fill);
   row.append(head, track);
@@ -65,6 +65,11 @@ function findIssues(data) {
     if (percent >= 90) issues.push(['bad', `Disk ${disk.label} ${percent}% penuh, sisa ${formatBytes(disk.free)}.`]);
     else if (percent >= 80) issues.push(['warn', `Disk ${disk.label} ${percent}% penuh.`]);
   }
+  const storage = data.storage || [];
+  const biggest = Math.max(1, ...storage.map((item) => item.bytes));
+  $('storage').replaceChildren(...storage.map((item) => meter(item.label, `${formatBytes(item.bytes)} · ${item.files} file`, Math.round((item.bytes / biggest) * 100), item.path, true)));
+  $('clean-temp').hidden = !storage.some((item) => item.cleanable);
+
   const auth = data.backups.auth;
   if (!auth?.last) issues.push(['warn', 'Belum ada backup sesi WhatsApp. Tekan Backup sesi sekarang.']);
   else if (data.now - auth.last.at > 36 * HOUR) issues.push(['warn', `Backup sesi terakhir ${fmtWhen(auth.last.at)}, lebih dari sehari lalu.`]);
@@ -188,6 +193,7 @@ $('toggle-bot').addEventListener('click', async () => {
   action(pausing ? 'pause' : 'resume', $('toggle-bot'));
 });
 $('refresh').addEventListener('click', () => load());
+$('clean-temp').addEventListener('click', (event) => action('clean-temp', event.currentTarget));
 $('backup-auth').addEventListener('click', (event) => action('backup-auth', event.currentTarget));
 $('backup-data').addEventListener('click', (event) => action('backup-data', event.currentTarget));
 

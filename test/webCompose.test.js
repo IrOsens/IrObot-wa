@@ -134,9 +134,10 @@ test('plain web text is sent for real, as a reply when asked', async () => {
 
 test('dashboard status collects every section without a live connection', async () => {
   const status = await collectDashboardStatus();
-  for (const key of ['bot', 'system', 'disks', 'accounts', 'backups', 'errors', 'tools']) assert.ok(key in status, key);
+  for (const key of ['bot', 'system', 'disks', 'storage', 'accounts', 'backups', 'errors', 'tools']) assert.ok(key in status, key);
   assert.equal(status.accounts[0].id, 'me');
   assert.ok(status.disks.length >= 1);
+  assert.ok(status.storage.some((item) => item.label === 'File sementara' && item.cleanable));
   assert.equal(typeof status.bot.uptime, 'number');
 });
 
