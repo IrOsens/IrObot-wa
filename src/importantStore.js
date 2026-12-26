@@ -117,13 +117,16 @@ export class ImportantStore extends EventEmitter {
   async state(workerId) {
     const key = workerKey(workerId);
     if (this.workers.has(key)) return this.workers.get(key);
-    const value = { chats: {}, contacts: {}, days: new Map(), saveTimer: null };
+    const value = { chats: {}, contacts: {}, days: new Map(), saveTimer: null, unverified: false };
     try {
       const saved = this.vault.decryptJson(await fs.readFile(this.dir(workerId, 'chats.enc')));
       value.chats = saved.chats || {};
       value.contacts = saved.contacts || {};
     } catch (error) {
       if (error.code !== 'ENOENT') this.emit('warn', { workerId, error: error.message });
+      // No index read: the disk may simply not be mounted yet. saveIndex merges with whatever
+      // is on disk by then instead of replacing it.
+      value.unverified = true;
     }
     this.workers.set(key, value);
     return value;
@@ -134,10 +137,21 @@ export class ImportantStore extends EventEmitter {
     clearTimeout(value.saveTimer);
     value.saveTimer = null;
     const file = this.dir(workerId, 'chats.enc');
+    if (value.unverified) {
+      try {
+        const onDisk = this.vault.decryptJson(await fs.readFile(file));
+        value.chats = { ...(onDisk.chats || {}), ...value.chats };
+        value.contacts = { ...(onDisk.contacts || {}), ...value.contacts };
+        value.unverified = false;
+      } catch (error) {
+        if (error.code !== 'ENOENT') throw error; // unreadable index on disk: do not replace it
+      }
+    }
     await fs.mkdir(path.dirname(file), { recursive: true });
     const temp = `${file}.${process.pid}.tmp`;
     await fs.writeFile(temp, this.vault.encryptJson({ chats: value.chats, contacts: value.contacts }));
     await fs.rename(temp, file);
+    value.unverified = false;
   }
 
   scheduleIndexSave(workerId, value) {

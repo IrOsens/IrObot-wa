@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { authBackupName, authBackupSources, createAuthBackup, listAuthBackups } from '../src/authBackup.js';
+import { authBackupName, authBackupSources, copyAuthBackup, createAuthBackup, listAuthBackups } from '../src/authBackup.js';
 import { runTool } from '../src/tools.js';
 
 async function project() {
@@ -39,4 +39,16 @@ test('createAuthBackup writes a tar.gz with every session and keeps only the new
   assert.match(stdout, /auth\/creds\.json/);
   assert.match(stdout, /workers\/2\/auth\/creds\.json/);
   assert.equal((await fs.readdir(dir)).some((name) => name.endsWith('.tmp')), false);
+});
+
+test('copyAuthBackup puts a second copy in another folder and prunes it too', async () => {
+  const root = await project();
+  const dir = path.join(root, 'out');
+  const second = path.join(root, 'disk2', 'auth');
+  for (let i = 0; i < 3; i += 1) {
+    const result = await createAuthBackup({ rootDir: root, dir, keep: 5, now: new Date(Date.UTC(2026, 0, 1 + i)) });
+    await copyAuthBackup({ file: result.file, dir: second, keep: 2 });
+  }
+  assert.deepEqual((await listAuthBackups(second)).map((item) => item.name), ['auth-20260102-0700.tar.gz', 'auth-20260103-0700.tar.gz']);
+  assert.equal((await listAuthBackups(dir)).length, 3);
 });

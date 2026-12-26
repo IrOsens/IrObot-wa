@@ -29,7 +29,11 @@
 
 <section id="app" class="app" hidden>
   <header class="appbar">
-    <div class="appbar-title"><h1>Log chat</h1><p class="appbar-sub"><span id="live" role="status"></span><span id="last-live"></span></p></div>
+    <div class="account-switch">
+      <button id="account-btn" type="button" class="account-btn" aria-haspopup="true" aria-expanded="false" aria-controls="account-menu" aria-label="Ganti akun" title="Ganti akun"></button>
+      <div id="account-menu" class="account-menu" role="menu" aria-label="Akun" hidden></div>
+    </div>
+    <div class="appbar-title"><h1 id="app-title">Log chat</h1><p class="appbar-sub"><span id="live" role="status"></span><span id="last-live"></span></p></div>
     <nav class="top-nav" aria-label="Navigasi">
       <a href="/" class="nav-item" aria-current="page"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M7.9 20A9 9 0 1 0 4 16.1L2 22Z"/></svg><span>Log chat</span></a>
       <a href="/saved" class="nav-item"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="m19 21-7-4-7 4V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v16z"/></svg><span>Tersimpan</span></a>
@@ -37,14 +41,10 @@
       <a href="/status" class="nav-item"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 3v16a2 2 0 0 0 2 2h16"/><path d="M18 17V9M13 17V5M8 17v-3"/></svg><span>Dashboard</span></a>
     </nav>
     <button id="reconnect" type="button" class="icon-btn" title="Hubungkan ulang" aria-label="Hubungkan ulang" hidden><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12a9 9 0 0 1 15.7-6L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-15.7 6L3 16"/><path d="M8 16H3v5"/></svg></button>
+    <button id="privacy" type="button" class="icon-btn" title="Sembunyikan daftar chat" aria-label="Sembunyikan daftar chat" aria-pressed="false"></button>
     <button id="open-settings" type="button" class="icon-btn" title="Pengaturan" aria-label="Pengaturan"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 7h-9M14 17H5"/><circle cx="17" cy="17" r="3"/><circle cx="7" cy="7" r="3"/></svg></button>
     <button id="logout" type="button" class="icon-btn" title="Keluar" aria-label="Keluar"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><path d="m16 17 5-5-5-5M21 12H9"/></svg></button>
   </header>
-  <div class="worker-bar">
-    <nav id="tabs" class="tabs" aria-label="Akun"></nav>
-    <button id="toggle-tabs" type="button" class="icon-btn" aria-controls="tabs" aria-expanded="true" aria-label="Sembunyikan worker" title="Sembunyikan worker"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="m15 18-6-6 6-6"/></svg></button>
-  </div>
-
   <div class="layout">
     <aside class="sidebar">
       <div class="search">
@@ -153,6 +153,7 @@
             <input id="assistant-picker-search" class="field" type="search" placeholder="Cari grup atau kontak…" aria-label="Cari chat untuk dirujuk" autocomplete="off">
             <div id="assistant-picker-list" class="assistant-picker-list" role="listbox"></div>
           </div>
+          <div id="assistant-focus" class="assistant-focus" hidden></div>
           <div id="assistant-log" class="assistant-log" role="log" aria-live="polite"></div>
           <form id="assistant-form" class="assistant-form" autocomplete="off">
             <textarea id="assistant-input" rows="2" placeholder="Tanya tentang chat ini (atau chat lain yang ditambahkan)…" aria-label="Pertanyaan untuk AI" maxlength="4000"></textarea>
@@ -186,7 +187,7 @@
 
     <section data-section="account" class="group" aria-labelledby="account-title">
       <h2 id="account-title"><span id="settings-account"></span><span class="pill ok scope">hanya akun ini</span></h2>
-      <p class="group-desc">Untuk mengatur akun lain, buka dulu tab akunnya di bagian atas Log chat.</p>
+      <p class="group-desc">Untuk mengatur akun lain, pilih dulu akunnya lewat ikon akun di kiri judul Log chat.</p>
       <div class="rows">
         <label class="set-row">
           <span class="row-text"><strong>Auto-hapus 7 hari</strong><small id="retention-help"></small></span>

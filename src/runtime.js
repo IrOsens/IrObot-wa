@@ -55,7 +55,6 @@ export const ownerState = {
   reactionActions: new ReactionActionStore(),
   runtimeConfig: null,
   changedMessages: null,
-  statusSave: null,
   commandAccess: null,
   botState: null,
   anticall: null,
@@ -102,7 +101,7 @@ export function isBotEnabled() {
 // tab 'me'.
 export function isSystemGroupJid(jid) {
   if (!jid || !jid.endsWith('@g.us')) return false;
-  for (const key of ['dest.errors', 'dest.logs', 'dest.changedmsg', 'dest.saved', 'dest.backup']) {
+  for (const key of ['dest.errors', 'dest.logs', 'dest.changedmsg', 'dest.backup']) {
     let dest;
     try { dest = state.runtimeConfig?.get?.(key); } catch { dest = null; }
     const dj = typeof dest === 'string' ? dest : dest?.jid;

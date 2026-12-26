@@ -9,17 +9,16 @@ export const CONFIG_KEY_DEFS = {
   'storage.root': { type: 'localPath', label: 'Root penyimpanan lokal opsional' },
   'dest.logs': { type: 'destination', label: 'Tujuan mirror logs' },
   'dest.changedmsg': { type: 'destination', label: 'Tujuan pesan terhapus/diedit' },
-  'dest.saved': { type: 'destination', label: 'Tujuan save status WhatsApp' },
   'dest.backup': { type: 'destination', label: 'Tujuan backup data' },
   'backup.autoDaily': { type: 'boolean', label: 'Backup otomatis harian' },
   'backup.dailyTimeWib': { type: 'time', label: 'Jam backup otomatis WIB' },
-  'backup.authDir': { type: 'localPath', label: 'Folder backup sesi WhatsApp' },
+  'backup.root': { type: 'localPath', label: 'Folder induk backup (berisi backup/ dan auth-backup/)' },
+  'backup.root2': { type: 'localPath', label: 'Folder induk backup kedua, opsional (kosong = mati)' },
   'backup.partSizeMb': { type: 'positiveNumber', label: 'Ukuran part backup MB' },
   'changedmsg.enabled': { type: 'boolean', label: 'Changed-message logging' },
   'changedmsg.indexMaxItems': { type: 'positiveInteger', label: 'Jumlah index changedmsg' },
   'changedmsg.maxMediaMb': { type: 'positiveNumber', label: 'Batas media changedmsg MB' },
-  'statussave.enabled': { type: 'boolean', label: 'Auto-save status WhatsApp' },
-  'statussave.maxMediaMb': { type: 'positiveNumber', label: 'Batas media statussave MB' },
+  'web.publicUrl': { type: 'text', label: 'Alamat Web UI di link notifikasi (kosong = nama host:port)' },
   'stickers.maxPerAccount': { type: 'optionalInteger', label: 'Maksimal stiker per akun (off = unlimited)' }
 };
 
@@ -27,9 +26,54 @@ const DESTINATION_ALIASES = {
   'dest.errors': ['destinations', 'errors'],
   'dest.logs': ['destinations', 'logs'],
   'dest.changedmsg': ['destinations', 'changedmsg'],
-  'dest.saved': ['destinations', 'saved'],
   'dest.backup': ['destinations', 'backup']
 };
+
+export const BACKUP_DATA_FOLDER = 'backup';
+export const BACKUP_AUTH_FOLDER = 'auth-backup';
+
+// Uses the data and session folders under `root` when they exist, creates the missing ones.
+export async function ensureBackupFolders(root) {
+  const result = { root, dataDir: path.join(root, BACKUP_DATA_FOLDER), authDir: path.join(root, BACKUP_AUTH_FOLDER), existing: [], created: [] };
+  for (const [name, dir] of [[BACKUP_DATA_FOLDER, result.dataDir], [BACKUP_AUTH_FOLDER, result.authDir]]) {
+    const exists = await fs.stat(dir).then((info) => info.isDirectory(), () => false);
+    if (!exists) await fs.mkdir(dir, { recursive: true });
+    (exists ? result.existing : result.created).push(name);
+  }
+  return result;
+}
+
+// Read-only look at what ensureBackupFolders would do, for the Web UI form.
+export async function inspectBackupFolders(root) {
+  if (!root) return null;
+  const check = async (name) => ({ name, exists: await fs.stat(path.join(root, name)).then((info) => info.isDirectory(), () => false) });
+  return { root, folders: [await check(BACKUP_DATA_FOLDER), await check(BACKUP_AUTH_FOLDER)] };
+}
+
+// Old settings (one folder per kind) become the two roots when they follow the <root>/backup and
+// <root>/auth-backup naming; anything else stays and keeps working. Returns true when it changed.
+export function migrateBackupRoots(data) {
+  const backup = data.backup ||= {};
+  const rootOf = (dir, name) => (dir && path.basename(dir) === name ? path.dirname(dir) : '');
+  let changed = false;
+  if (!backup.root) {
+    const current = data.storage?.features?.backup;
+    const root = rootOf(current?.mode === 'local' ? current.path : '', BACKUP_DATA_FOLDER) || rootOf(backup.authDir, BACKUP_AUTH_FOLDER);
+    if (root) { backup.root = root; changed = true; }
+  }
+  if (!backup.root2) {
+    const root = rootOf(backup.dataDir2, BACKUP_DATA_FOLDER) || rootOf(backup.authDir2, BACKUP_AUTH_FOLDER);
+    if (root) { backup.root2 = root; changed = true; }
+  }
+  const drop = (field, root, name) => {
+    if (backup[field] === undefined) return;
+    if (!backup[field] || (root && backup[field] === path.join(root, name))) { delete backup[field]; changed = true; }
+  };
+  drop('authDir', backup.root, BACKUP_AUTH_FOLDER);
+  drop('dataDir2', backup.root2, BACKUP_DATA_FOLDER);
+  drop('authDir2', backup.root2, BACKUP_AUTH_FOLDER);
+  return changed;
+}
 
 export class RuntimeConfigStore {
   constructor(filePath = CONFIG_FILE) {
@@ -42,6 +86,7 @@ export class RuntimeConfigStore {
     try {
       const parsed = JSON.parse(await fs.readFile(this.filePath, 'utf8'));
       this.data = deepMerge(DEFAULT_APP_CONFIG, parsed);
+      if (migrateBackupRoots(this.data)) await this.save();
     } catch {
       this.data = structuredClone(DEFAULT_APP_CONFIG);
       await this.save();
@@ -72,13 +117,16 @@ export class RuntimeConfigStore {
     return this.mutate(async () => {
       const def = assertKnownKey(key);
       let value;
-      if (key === 'backup.authDir') {
-        // Empty = back to the default, <storage.root>/auth-backup.
+      if (['backup.root', 'backup.root2'].includes(key)) {
+        // Empty = not set (root) or off (root2); the subfolders are created, never duplicated.
         value = String(rawValue ?? '').trim();
         if (value) {
           this.assertOutsideData(value);
           value = await prepareLocalPath(value);
+          await ensureBackupFolders(value);
         }
+        // The old per-folder settings are replaced by the root.
+        for (const legacy of key === 'backup.root' ? ['authDir'] : ['dataDir2', 'authDir2']) delete this.data.backup?.[legacy];
       } else value = def.type === 'localPath' ? await prepareLocalPath(rawValue) : normalizeConfigValue(def, rawValue);
       setPath(this.data, keyPath(key), value);
       return value;
@@ -104,6 +152,8 @@ export class RuntimeConfigStore {
   storageTarget(feature) {
     if (!STORAGE_FEATURES.includes(feature)) throw new UserInputError('Fitur penyimpanan tidak dikenal.');
     const current = this.data.storage?.features?.[feature];
+    const root = feature === 'backup' ? this.backupRoot() : '';
+    if (root && current?.mode !== 'group') return { mode: 'local', path: path.join(root, BACKUP_DATA_FOLDER) };
     if (current?.mode === 'local') return { mode: 'local', path: current.path };
     return { mode: 'group', destination: this.destination(destinationAlias(feature)) };
   }
@@ -111,9 +161,17 @@ export class RuntimeConfigStore {
   setStorage(feature, mode, value) {
     return this.mutate(async () => {
       if (!STORAGE_FEATURES.includes(feature) || !['local', 'group'].includes(mode)) throw new UserInputError('Pilih fitur dan mode group/local melalui ,setup.');
-      const local = value || (this.data.storage?.root && path.join(this.data.storage.root, feature));
-      if (mode === 'local' && feature === 'backup' && local) this.assertOutsideData(local);
+      // For backup the path is the parent folder: <path>/backup and <path>/auth-backup are used.
+      const backupParent = mode === 'local' && feature === 'backup';
+      const local = value || (this.data.storage?.root && (backupParent ? this.data.storage.root : path.join(this.data.storage.root, feature)));
+      if (backupParent && local) this.assertOutsideData(local);
       const target = mode === 'local' ? { mode, path: await prepareLocalPath(local) } : { mode };
+      if (backupParent) {
+        await ensureBackupFolders(target.path);
+        setPath(this.data, ['backup', 'root'], target.path);
+        delete this.data.backup?.authDir;
+        target.path = path.join(target.path, BACKUP_DATA_FOLDER);
+      }
       if (mode === 'group') setPath(this.data, ['destinations', destinationAlias(feature)], normalizeDestinationConfig(value));
       setPath(this.data, ['storage', 'features', feature], target);
       return this.storageTarget(feature);
@@ -128,6 +186,34 @@ export class RuntimeConfigStore {
     return Math.max(1024 * 1024, Math.floor(numberOr(this.data.backup?.partSizeMb, 45) * 1024 * 1024));
   }
 
+  // Parent folder of the backups: <root>/backup (data) and <root>/auth-backup (sessions).
+  backupRoot() {
+    return String(this.data.backup?.root || '').trim();
+  }
+
+  // Folder for the WhatsApp session archives; an old custom authDir still wins until the root is set.
+  backupAuthDir() {
+    const legacy = String(this.data.backup?.authDir || '').trim();
+    if (legacy) return legacy;
+    const root = this.backupRoot() || String(this.data.storage?.root || '').trim();
+    return root ? path.join(root, BACKUP_AUTH_FOLDER) : '';
+  }
+
+  // Optional second disk: empty = off.
+  backupRoot2() {
+    return String(this.data.backup?.root2 || '').trim();
+  }
+
+  backupDataDir2() {
+    const root = this.backupRoot2();
+    return String(this.data.backup?.dataDir2 || '').trim() || (root ? path.join(root, BACKUP_DATA_FOLDER) : '');
+  }
+
+  backupAuthDir2() {
+    const root = this.backupRoot2();
+    return String(this.data.backup?.authDir2 || '').trim() || (root ? path.join(root, BACKUP_AUTH_FOLDER) : '');
+  }
+
   isBackupAutoDaily() {
     return this.data.backup?.autoDaily !== false;
   }
@@ -136,18 +222,15 @@ export class RuntimeConfigStore {
     return String(this.data.backup?.dailyTimeWib || '00:00');
   }
 
+  webPublicUrl() {
+    return String(this.data.web?.publicUrl || '').trim();
+  }
+
   changedmsgSettings() {
     return {
       enabled: this.data.changedmsg?.enabled !== false,
       indexMaxItems: Math.max(1, Math.floor(numberOr(this.data.changedmsg?.indexMaxItems, 1000))),
       maxMediaBytes: Math.max(1, Math.floor(numberOr(this.data.changedmsg?.maxMediaMb, 25) * 1024 * 1024))
-    };
-  }
-
-  statussaveSettings() {
-    return {
-      enabled: this.data.statussave?.enabled !== false,
-      maxMediaBytes: Math.max(1, Math.floor(numberOr(this.data.statussave?.maxMediaMb, 25) * 1024 * 1024))
     };
   }
 

@@ -32,7 +32,6 @@ export const WEBHOOK_FILE = path.join(DATA_DIR, 'webhook.json');
 export const BOT_STATE_FILE = path.join(DATA_DIR, 'bot-state.json');
 export const TYPING_STATE_FILE = path.join(DATA_DIR, 'typing-state.json');
 export const CHANGED_MESSAGES_FILE = path.join(DATA_DIR, 'changed-messages.json');
-export const STATUS_SAVE_FILE = path.join(DATA_DIR, 'status-save.json');
 export const NOTES_FILE = path.join(DATA_DIR, 'notes.json');
 export const LINKS_FILE = path.join(DATA_DIR, 'links.json');
 export const REMINDERS_FILE = path.join(DATA_DIR, 'reminders.json');
@@ -66,18 +65,20 @@ export const DEFAULT_APP_CONFIG = {
   sessions: {
     restoreTimeoutMs: 30 * 60 * 1000
   },
+  web: { publicUrl: '' },
   backup: {
     partSizeMb: 45,
     autoDaily: true,
     dailyTimeWib: '00:00',
-    // Where daily WhatsApp-session (auth) archives go. Empty = <storage.root>/auth-backup.
-    authDir: '',
+    // One folder holds both: <root>/backup (data) and <root>/auth-backup (WhatsApp sessions).
+    // Existing subfolders are reused, missing ones are created. root2 = optional second disk.
+    root: '',
+    root2: '',
     authKeep: 14
   },
   destinations: {
     logs: 'logs',
     changedmsg: 'changedmsg',
-    saved: 'saved',
     backup: 'backup',
     errors: 'errormsg'
   },
@@ -85,10 +86,6 @@ export const DEFAULT_APP_CONFIG = {
   changedmsg: {
     enabled: true,
     indexMaxItems: 1000,
-    maxMediaMb: 25
-  },
-  statussave: {
-    enabled: true,
     maxMediaMb: 25
   },
   // Web UI sticker library: newest stickers kept per account. null = unlimited.
@@ -165,7 +162,6 @@ export async function ensureRuntimeDirs() {
     ensureJsonFile(BOT_STATE_FILE, { enabled: true, updatedAt: null }),
     ensureJsonFile(TYPING_STATE_FILE, { targets: [], updatedAt: null }),
     ensureJsonFile(CHANGED_MESSAGES_FILE, { allowedChats: [], nextAllowedId: 1, index: [], updatedAt: null }),
-    ensureJsonFile(STATUS_SAVE_FILE, { nextId: 1, items: [], updatedAt: null }),
     ensureJsonFile(ANTICALL_FILE, { enabled: false, entries: [], updatedAt: null }),
     ensureJsonFile(TASKS_FILE, { numbered: true, tasks: [] }),
     ensureJsonFile(SAVED_MESSAGES_FILE, { nextId: 1, items: [] }),

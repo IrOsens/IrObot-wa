@@ -113,8 +113,8 @@ input.toggle:disabled { opacity: .45; cursor: not-allowed; }
 .appbar-title { flex: 0 1 250px; min-width: 0; }
 .appbar-title h1 { margin: 0; font-size: 19px; font-weight: 600; line-height: 1.25; }
 .appbar-sub { margin: 0; font-size: 12.5px; opacity: .92; font-variant-numeric: tabular-nums; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.appbar :focus-visible, .worker-bar :focus-visible { outline-color: #fff; }
-.appbar .icon-btn:hover, .worker-bar .icon-btn:hover { background: rgba(255,255,255,.16); }
+.appbar :focus-visible { outline-color: #fff; }
+.appbar .icon-btn:hover { background: rgba(255,255,255,.16); }
 .nav-item { color: inherit; text-decoration: none; }
 .top-nav { display: flex; gap: 4px; margin-right: auto; }
 .top-nav .nav-item { display: inline-flex; align-items: center; gap: 8px; min-height: 40px; padding: 8px 14px; border-radius: 20px; font-weight: 500; }
@@ -205,19 +205,22 @@ dialog.viewer { width: min(1000px, 96vw); max-height: 94dvh; padding: 8px; borde
 .app { height: 100vh; height: 100dvh; display: flex; flex-direction: column; }
 /* The tabs take only the room they need, so the hide arrow sits right after the last tab; with many
    tabs (or on a phone) they fill the row and scroll sideways, and the arrow stays at the edge. */
-.worker-bar { flex-shrink: 0; display: flex; align-items: center; gap: 4px; padding: 0 12px 8px; color: #fff; background: var(--green); }
-.tabs { display: flex; align-items: center; gap: 6px; flex: 0 1 auto; min-width: 0; overflow-x: auto; scrollbar-width: none; overscroll-behavior-x: contain; }
-.tabs::-webkit-scrollbar { display: none; }
-.tabs.workers-hidden .tab:not([data-worker="me"]):not(.active) { display: none; }
-.tab { flex-shrink: 0; display: flex; align-items: center; gap: 8px; height: 40px; padding: 0 14px 0 5px; border: 0; border-radius: 20px; color: #fff; background: rgba(0,0,0,.14); text-align: left; white-space: nowrap; }
-.tab:hover { background: rgba(0,0,0,.24); }
-.tab.active { color: #0b3d33; background: #fff; }
-.tab:focus-visible { outline-offset: -2px; }
-.tab.active:focus-visible { outline-color: var(--green); }
-.tab .avatar { width: 30px; height: 30px; font-size: 12px; }
+.account-switch { position: relative; flex-shrink: 0; margin-right: 8px; }
+.account-btn { display: block; padding: 2px; border: 2px solid rgba(255,255,255,.55); border-radius: 50%; background: transparent; line-height: 0; }
+.account-btn:hover { border-color: #fff; }
+.account-btn .avatar { width: 34px; height: 34px; font-size: 13px; }
+.account-menu { position: absolute; z-index: 20; top: calc(100% + 8px); left: 0; display: grid; gap: 2px; min-width: 240px; max-width: min(320px, 92vw); max-height: 70dvh; overflow-y: auto; padding: 6px; border-radius: 12px; color: var(--ink, inherit); background: var(--panel); box-shadow: var(--shadow-lg); }
+.account-menu[hidden] { display: none; }
+.account-item { display: flex; align-items: center; gap: 10px; padding: 6px 10px 6px 6px; border: 0; border-radius: 10px; color: inherit; background: transparent; text-align: left; }
+.account-item:hover { background: rgba(127,127,127,.14); }
+.account-item.active { background: rgba(37,211,102,.18); }
+.account-item .avatar { width: 34px; height: 34px; font-size: 13px; }
+.account-item .tab-name { flex: 1; min-width: 0; }
+.account-item .tab-name strong, .account-item .tab-name small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.account-item .tab-name small { color: var(--muted); }
 .tab-name { display: grid; line-height: 1.2; }
 .tab-name strong { font-weight: 500; }
-.tab-name small { font-size: 11px; color: #45605a; font-variant-numeric: tabular-nums; }
+.tab-name small { font-size: 11px; font-variant-numeric: tabular-nums; }
 .dot { flex-shrink: 0; width: 8px; height: 8px; border-radius: 50%; background: #a9b7b3; }
 .dot.online { background: var(--accent); }
 .layout { flex: 1; display: grid; grid-template-columns: minmax(290px, 30%) minmax(0, 1fr); min-height: 0; }
@@ -447,18 +450,35 @@ audio { display: block; width: 260px; max-width: 100%; margin-bottom: 2px; }
 
 /* ===== Dashboard (/status) ===== */
 /* One band that answers "is the bot OK?", then the detail. */
-.verdict { padding: 8px 20px 28px; color: #fff; background: var(--green); transition: background-color .3s; }
+.verdict { padding: 2px 20px 14px; color: #fff; background: var(--green); transition: background-color .3s; }
 .verdict.warn, .page:has(.verdict.warn) .appbar { background: #9a4a05; }
 .verdict.bad, .page:has(.verdict.bad) .appbar { background: #b3261e; }
-.verdict-inner { display: flex; align-items: flex-start; gap: 16px; width: min(1080px, 100%); margin: 0 auto; }
-.verdict-icon { flex-shrink: 0; display: grid; place-items: center; width: 52px; height: 52px; border-radius: 50%; background: rgba(255,255,255,.18); }
-.verdict-icon .i { width: 28px; height: 28px; stroke-width: 2.4; }
-#verdict-title { margin: 2px 0 4px; font-size: clamp(21px, 5vw, 28px); font-weight: 650; line-height: 1.15; letter-spacing: -.01em; }
-#verdict-sub { margin: 0; font-size: 14.5px; opacity: .95; }
-.verdict-issues { display: flex; flex-direction: column; gap: 6px; margin: 12px 0 0; padding: 0; list-style: none; }
+.verdict-inner { display: flex; align-items: center; gap: 10px; width: min(1080px, 100%); margin: 0 auto; }
+.verdict-icon { flex-shrink: 0; display: grid; place-items: center; width: 30px; height: 30px; border-radius: 50%; background: rgba(255,255,255,.18); }
+.verdict-icon .i { width: 18px; height: 18px; stroke-width: 2.6; }
+.verdict-text { flex: 1; min-width: 0; display: flex; align-items: baseline; flex-wrap: wrap; column-gap: 12px; }
+#verdict-title { margin: 0; font-size: 16px; font-weight: 650; line-height: 1.3; }
+#verdict-sub { margin: 0; font-size: 12.5px; opacity: .9; font-variant-numeric: tabular-nums; }
+.verdict-hide { flex-shrink: 0; width: 32px; height: 32px; }
+.verdict-hide .i { width: 18px; height: 18px; }
+.verdict-issues { display: flex; flex-wrap: wrap; gap: 6px; width: min(1080px, 100%); margin: 8px auto 0; padding: 0; list-style: none; }
 .verdict-issues:empty { display: none; }
-.verdict-issues li { padding: 8px 12px; border-radius: 10px; background: rgba(0,0,0,.2); font-size: 14px; }
+.verdict-issues li { display: flex; align-items: center; gap: 4px; max-width: 100%; padding: 3px 4px 3px 10px; border-radius: 14px; background: rgba(0,0,0,.2); font-size: 12.5px; line-height: 1.35; }
 .verdict-issues li.bad { background: rgba(0,0,0,.34); font-weight: 600; }
+.verdict-x { flex-shrink: 0; display: grid; place-items: center; width: 22px; height: 22px; padding: 0; border: 0; border-radius: 50%; color: inherit; background: transparent; opacity: .8; }
+.verdict-x:hover { opacity: 1; background: rgba(255,255,255,.2); }
+.verdict-x .i { width: 14px; height: 14px; }
+.verdict :focus-visible { outline-color: #fff; }
+.field-hint { display: block; margin-top: 6px; font-size: 12.5px; font-weight: 400; line-height: 1.4; color: var(--muted); }
+.field-hint.ok { color: var(--ink-accent); }
+.field-hint.warn { color: var(--warn); }
+.field-hint[hidden] { display: none; }
+.fields-grid label small { display: block; margin: 2px 0 6px; font-weight: 400; color: var(--muted); }
+.fields-grid label small code { font-size: 12px; }
+.dash .group > h2 { margin-bottom: 8px; }
+.dash .rows { box-shadow: var(--shadow-sm, 0 1px 2px rgba(0,0,0,.04)); }
+.kv-row { align-items: baseline; }
+.kv dt { flex-shrink: 0; }
 .dash { columns: 2 380px; column-gap: 24px; }
 .dash .group { break-inside: avoid; }
 .dash .group.span { column-span: all; }
@@ -568,11 +588,10 @@ audio { display: block; width: 260px; max-width: 100%; margin-bottom: 2px; }
 
   /* One pane at a time; an open chat gets the whole screen unless the connection is lost. */
   .layout { grid-template-columns: minmax(0, 1fr); }
-  .chat, .app.chat-open .sidebar, .app.chat-open .bottom-nav, .app.chat-open .worker-bar { display: none; }
+  .chat, .app.chat-open .sidebar, .app.chat-open .bottom-nav { display: none; }
   .app.chat-open .chat { display: flex; }
   .app.chat-open .appbar:not(:has(#reconnect:not([hidden]))) { display: none; }
   .sidebar { border-right: 0; }
-  .worker-bar { padding: 0 6px 8px 12px; }
   .back { display: grid; }
   .chat-header { column-gap: 10px; min-height: 56px; padding: max(6px, var(--safe-top)) 4px 6px; }
   .chat-header .back { margin-right: -6px; }
@@ -589,9 +608,9 @@ audio { display: block; width: 260px; max-width: 100%; margin-bottom: 2px; }
   .composer { padding-inline: 6px; }
   .compose-form { gap: 0; }
   .compose-form .compose-attach { min-width: 40px; padding: 6px; }
-  .verdict { padding: 4px 16px 22px; }
-  .verdict-inner { gap: 12px; }
-  .verdict-icon { width: 44px; height: 44px; }
+  .verdict { padding: 2px 12px 12px; }
+  .verdict-text { flex-direction: column; row-gap: 0; }
+  .verdict-issues li { font-size: 12px; }
   .dash { columns: 1; }
   .saved-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .saved-tile img, .saved-tile video { height: 120px; }
@@ -620,6 +639,12 @@ audio { display: block; width: 260px; max-width: 100%; margin-bottom: 2px; }
 .assistant-extras { flex: 1; min-width: 0; display: flex; flex-wrap: wrap; gap: 6px; }
 .assistant-extras:empty::before { content: "Hanya chat yang dibuka"; color: var(--muted); font-size: 13px; line-height: 32px; }
 .assistant-extra { display: inline-flex; align-items: center; gap: 4px; max-width: 100%; padding: 4px 4px 4px 10px; border-radius: 16px; background: color-mix(in srgb, var(--accent) 18%, var(--panel)); font-size: 13px; }
+.assistant-focus { display: flex; align-items: stretch; gap: 4px; margin: 0 12px 8px; padding: 6px 4px 6px 10px; border-left: 3px solid var(--accent); border-radius: 8px; background: color-mix(in srgb, var(--accent) 12%, var(--panel)); }
+.assistant-focus[hidden] { display: none; }
+.assistant-focus-text { flex: 1; min-width: 0; display: grid; gap: 1px; padding: 0; border: 0; background: transparent; color: inherit; text-align: left; font: inherit; cursor: pointer; }
+.assistant-focus-text small { color: var(--muted); font-size: 12px; }
+.assistant-focus-text span { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; overflow-wrap: anywhere; font-size: 13px; }
+.assistant-focus > button:not(.assistant-focus-text) { flex-shrink: 0; align-self: start; width: 24px; height: 24px; border: 0; border-radius: 50%; background: transparent; color: inherit; cursor: pointer; line-height: 1; }
 .assistant-extra span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .assistant-extra button { flex-shrink: 0; width: 22px; height: 22px; border: 0; border-radius: 50%; background: transparent; color: inherit; cursor: pointer; line-height: 1; }
 .assistant-extra button:hover { background: var(--hover); }
@@ -673,3 +698,18 @@ audio { display: block; width: 260px; max-width: 100%; margin-bottom: 2px; }
 .hbar .label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .hbar .track { height: 8px; background: color-mix(in srgb, var(--accent) 16%, transparent); border-radius: 4px; overflow: hidden; }
 .hbar .track i { display: block; height: 100%; background: var(--accent); }
+
+/* ===== Dashboard: AI models ===== */
+.ai-models { display: grid; gap: 4px; margin-bottom: 8px; }
+.ai-model { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.ai-model span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ai-vision { padding: 1px 7px; border-radius: 10px; background: color-mix(in srgb, var(--accent) 22%, var(--panel)); font-size: 11px; }
+
+/* ===== Privacy blur (eye icon) ===== */
+.chat-list li, .msg, .sticker-panel :is(img, canvas, video), .chat-header .avatar, .quoted { transition: filter .15s; }
+.blur-list .chat-list li { filter: blur(7px); }
+.blur-chat .msg, .blur-chat .sticker-panel :is(img, canvas, video), .blur-chat .chat-header .avatar, .blur-chat .quoted { filter: blur(8px); }
+/* Hover (or a tap on touch) shows one item; in the first mode the chat list stays hidden. */
+.blur-chat .chat-list li:hover, .blur-chat .msg:hover, .blur-chat .sticker-panel :is(img, canvas, video):hover, .blur-chat .chat-header .avatar:hover, .blur-chat .quoted:hover,
+.blur-list .peek, .blur-chat .peek { filter: none; }
+@media (prefers-reduced-motion: reduce) { .chat-list li, .msg { transition: none; } }

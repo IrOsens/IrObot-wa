@@ -40,12 +40,13 @@
   <section id="verdict" class="verdict" aria-live="polite">
     <div class="verdict-inner">
       <span id="verdict-icon" class="verdict-icon" aria-hidden="true"></span>
-      <div>
+      <div class="verdict-text">
         <h2 id="verdict-title">Memuat status…</h2>
         <p id="verdict-sub"></p>
-        <ul id="verdict-issues" class="verdict-issues"></ul>
       </div>
+      <button id="verdict-hide" type="button" class="icon-btn verdict-hide" title="Sembunyikan semua peringatan" aria-label="Sembunyikan semua peringatan" hidden></button>
     </div>
+    <ul id="verdict-issues" class="verdict-issues"></ul>
   </section>
   <div class="page-wrap">
     <main class="dash">
@@ -91,14 +92,17 @@
             <label class="full">Tujuan backup data
               <select id="backup-mode" class="field"><option value="local">Folder di server</option><option value="group">Grup WhatsApp</option></select>
             </label>
-            <label id="backup-path-row" class="full">Folder backup data <small>Path absolut di server, dibuat otomatis kalau belum ada.</small>
-              <input id="backup-path" class="field" spellcheck="false">
+            <label id="backup-root-row" class="full">Folder backup <small>Satu path induk. Di dalamnya dipakai <code>backup/</code> (data) dan <code>auth-backup/</code> (sesi WhatsApp): kalau sudah ada dipakai, kalau belum dibuat.</small>
+              <input id="backup-root" class="field" spellcheck="false" placeholder="/home/iro/hdd35/services/Irobot-wa">
+              <span id="backup-check" class="field-hint" hidden></span>
             </label>
-            <label class="full">Folder backup sesi WhatsApp <small>Kosongkan untuk folder bawaan. Arsip lama tidak ikut dipindah.</small>
-              <input id="backup-auth-dir" class="field" spellcheck="false">
+            <label class="full">Folder backup kedua <small>Opsional, disk lain, aturannya sama. Salinan dibuat setelah backup utama berhasil. Kosongkan untuk mematikan.</small>
+              <input id="backup-root2" class="field" spellcheck="false" placeholder="/mnt/disk2/Irobot-wa">
+              <span id="backup-check2" class="field-hint" hidden></span>
             </label>
+            <p id="backup-legacy" class="field-hint full" hidden></p>
             <p id="backup-error" class="error full" role="alert" hidden></p>
-            <div class="group-actions full"><button id="backup-save" class="btn ghost">Simpan folder</button></div>
+            <div class="group-actions full"><button id="backup-save" class="btn">Simpan folder</button></div>
           </form>
           <div class="group-actions pad">
             <button id="backup-data" type="button" class="btn">Backup data sekarang</button>
@@ -111,6 +115,23 @@
         <h2>Konfigurasi bot</h2>
         <p class="group-desc">Nilai sederhana bisa diubah di sini. Tujuan grup dan penyimpanan diatur lewat <code>,setup</code> di WhatsApp.</p>
         <div id="config-list" class="rows"></div>
+      </section>
+
+      <section id="ai-providers" class="group span">
+        <h2>Model AI <small id="ai-count"></small></h2>
+        <p class="group-desc">Asisten AI (panel di Log chat dan <code>,ai</code>) memakai Claude. Hubungkan server Ollama untuk menambah model lain. Model yang aktif muncul di pilihan model asisten.</p>
+        <div class="rows pad"><label>Model bawaan <small>Dipakai <code>,ai</code> di WhatsApp.</small> <select id="ai-default" class="field"></select></label></div>
+        <div id="ai-list" class="rows"></div>
+        <div class="group-actions"><button id="ai-add" type="button" class="btn">Tambah koneksi Ollama</button></div>
+        <form id="ai-form" class="rows" autocomplete="off" hidden>
+          <div class="fields-grid pad">
+            <label>Nama <input id="ai-name" class="field" maxlength="60" placeholder="mis. PC GPU"></label>
+            <label>Alamat <input id="ai-url" class="field" spellcheck="false" placeholder="http://192.168.1.10:11434"></label>
+            <label class="full">API key <small>Opsional, untuk Ollama di balik proxy.</small> <input id="ai-key" class="field" type="password" spellcheck="false"></label>
+            <p id="ai-error" class="error full" role="alert" hidden></p>
+            <div class="group-actions full"><button id="ai-cancel" type="button" class="btn ghost">Batal</button><button id="ai-save" class="btn">Hubungkan</button></div>
+          </div>
+        </form>
       </section>
 
       <section class="group">

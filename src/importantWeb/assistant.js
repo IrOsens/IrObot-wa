@@ -86,6 +86,8 @@ export function createAssistant({ chatPath, chatName, chatJid, listChats, openMe
   let modelsLoaded = false;
   let maxExtra = 5;
   let extras = []; // other chats attached to the questions: { jid, name }
+  let focus = null; // the message replied to in the chat: the main context of the questions { id, name, text }
+  const focusBox = $('assistant-focus');
   const extrasBox = $('assistant-extras');
   const addButton = $('assistant-add-chat');
   const picker = $('assistant-picker');
@@ -100,6 +102,25 @@ export function createAssistant({ chatPath, chatName, chatJid, listChats, openMe
   effortSelect.addEventListener('change', () => localStorage.setItem(EFFORT_KEY, effortSelect.value));
   rangeSelect.addEventListener('change', () => localStorage.setItem(RANGE_KEY, rangeSelect.value));
   modelSelect.addEventListener('change', () => localStorage.setItem(MODEL_KEY, modelSelect.value));
+
+  // The message the owner is replying to in the chat becomes the main context of the question; it
+  // is shown here as a quote that can be dismissed (the reply in the composer stays).
+  function renderFocus() {
+    focusBox.hidden = !focus;
+    if (!focus) { focusBox.replaceChildren(); return; }
+    const remove = el('button', '', '×');
+    remove.type = 'button';
+    remove.title = 'Jangan jadikan konteks utama';
+    remove.setAttribute('aria-label', 'Hapus konteks utama');
+    remove.addEventListener('click', () => { focus = null; renderFocus(); });
+    const jump = el('button', 'assistant-focus-text');
+    jump.type = 'button';
+    jump.title = 'Buka pesan ini di chat';
+    jump.append(el('small', '', `Konteks utama · ${focus.name}`), el('span', '', focus.text));
+    const target = { id: focus.id, ts: focus.ts };
+    jump.addEventListener('click', () => openMessage(target));
+    focusBox.replaceChildren(jump, remove);
+  }
 
   async function loadModels() {
     if (modelsLoaded) return;
@@ -236,7 +257,7 @@ export function createAssistant({ chatPath, chatName, chatJid, listChats, openMe
       const response = await fetch(`${path}/assistant`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'iw' },
-        body: JSON.stringify({ question: text, history, model: modelSelect.value, effort: effortSelect.value, range: rangeSelect.value, extraChats: extras.map((extra) => extra.jid) }),
+        body: JSON.stringify({ question: text, history, model: modelSelect.value, effort: effortSelect.value, range: rangeSelect.value, extraChats: extras.map((extra) => extra.jid), ...(focus ? { focus: { id: focus.id } } : {}) }),
         signal: controller.signal
       });
       if (!response.ok) {
@@ -303,6 +324,8 @@ export function createAssistant({ chatPath, chatName, chatJid, listChats, openMe
     running = null;
     turns = [];
     if (!keepExtras) extras = [];
+    focus = null;
+    renderFocus();
     renderExtras();
     togglePicker(false);
     log.replaceChildren();
@@ -357,6 +380,11 @@ export function createAssistant({ chatPath, chatName, chatJid, listChats, openMe
       renderExtras();
       togglePicker(false);
       if (!panel.hidden && log.querySelector('.assistant-msg')) log.append(el('div', 'assistant-note', `Chat yang dibuka sekarang: ${chatName() || 'chat ini'}. ${from.name} tetap dirujuk.`));
+    },
+    // The reply in the chat's composer was set (message) or cleared (null).
+    setFocus(message) {
+      focus = message ? { id: message.id, ts: message.ts, name: message.name, text: message.text } : null;
+      renderFocus();
     },
     isOpen,
     close

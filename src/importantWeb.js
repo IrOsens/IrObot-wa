@@ -6,7 +6,8 @@ import { fileURLToPath } from 'node:url';
 import { fileTypeFromBuffer } from 'file-type';
 import { runTool } from './tools.js';
 import { isStickerId } from './stickerLibrary.js';
-import { ASSISTANT_EFFORTS, ASSISTANT_MAX_EXTRA_CHATS, ASSISTANT_MAX_MESSAGES, ASSISTANT_MODELS, ASSISTANT_RANGES, ChatAssistant, MAX_TRANSCRIPT, buildPrompt, buildTranscript, createPeople, checkQuestion, effortFor, extraChatsFor, modelFor, rangeFor } from './chatAssistant.js';
+import { ASSISTANT_EFFORTS, ASSISTANT_MAX_EXTRA_CHATS, ASSISTANT_MAX_MESSAGES, ASSISTANT_RANGES, defaultAssistantModel, listAssistantModels, ChatAssistant, MAX_TRANSCRIPT, buildPrompt, buildTranscript, createPeople, checkQuestion, effortFor, extraChatsFor, modelFor, rangeFor } from './chatAssistant.js';
+import { aiProviders } from './aiProviders.js';
 import { UserInputError } from './errors.js';
 import { computeChatStats } from './chatStats.js';
 
@@ -28,6 +29,7 @@ const STATIC_FILES = {
   '/sticker-ui.js': ['sticker-ui.js', 'text/javascript; charset=utf-8'],
   '/assistant.js': ['assistant.js', 'text/javascript; charset=utf-8'],
   '/stats.js': ['stats.js', 'text/javascript; charset=utf-8'],
+  '/merge.js': ['merge.js', 'text/javascript; charset=utf-8'],
   '/stickers.css': ['stickers.css', 'text/css; charset=utf-8'],
   '/ui.js': ['ui.js', 'text/javascript; charset=utf-8'],
   '/pwa.js': ['pwa.js', 'text/javascript; charset=utf-8'],
@@ -183,7 +185,8 @@ async function sendBinary(req, res, buffer, { fileName = '', download = false } 
 // The Web UI for workers with the "important" service. Listens only on the private VPN
 // addresses (Tailscale and NetBird), never on the LAN or public interfaces.
 export class ImportantWeb {
-  constructor({ auth, store, workers, config = null, control = null, saved = null, compose = null, status = null, stickers = null, gifs = null, webhooks = null, backup = null, port = 8790, host = '', logger = null, resolveHost = vpnHosts, exportSticker = null, assistant = null }) {
+  constructor({ auth, store, workers, config = null, control = null, saved = null, compose = null, status = null, stickers = null, gifs = null, webhooks = null, backup = null, port = 8790, host = '', logger = null, resolveHost = vpnHosts, exportSticker = null, assistant = null, ai = aiProviders }) {
+    this.ai = ai;
     this.exportSticker = exportSticker;
     this.assistant = assistant || new ChatAssistant();
     this.auth = auth;
@@ -308,11 +311,87 @@ export class ImportantWeb {
 
   // The read-only assistant (src/chatAssistant.js): the chat log of the chosen range goes to
   // Claude, the answer streams back as NDJSON lines { type: 'text', text } … { type: 'done' }.
+  // The message the owner is replying to: its text goes to the prompt as the main context. Only
+  // for an image, sticker or video with stored media (and a model that can see) one first frame
+  // is attached; the chat log itself never carries media.
+  async assistantFocus(workerId, jid, focus, { contacts, worker, model }) {
+    const id = typeof focus?.id === 'string' ? focus.id.slice(0, 200) : '';
+    if (!id) return null;
+    const [message] = await this.store.messages(workerId, jid, { limit: 1, matches: (item) => item.id === id });
+    if (!message) throw new UserInputError('Pesan yang dibalas tidak ditemukan.');
+    const people = createPeople([message], { contacts, isGroup: jid.endsWith('@g.us'), chatName: '', meName: worker?.pushName || worker?.name || 'Saya', meIds: [worker?.phone].filter(Boolean) });
+    const result = { message: { who: people.of(message), ts: message.ts, kind: message.kind, text: message.text, note: '' }, images: [] };
+    if (!['image', 'sticker', 'video', 'gif'].includes(message.kind) || !message.media?.id) return result;
+    const providers = this.assistant.providers || aiProviders;
+    try {
+      if (!await providers.supportsImages(model)) { result.message.note = '(gambar tidak disertakan: model ini tidak bisa membaca gambar)'; return result; }
+      const buffer = await this.store.readMedia(workerId, message.media.id);
+      if (!buffer) { result.message.note = '(media tidak tersimpan)'; return result; }
+      const { firstFrameJpeg } = await import('./frameImage.js');
+      const frame = await firstFrameJpeg(buffer, message.media.mimetype || '');
+      result.images = [{ mediaType: 'image/jpeg', base64: frame.toString('base64') }];
+      result.message.note = message.kind === 'image' ? '(gambar terlampir)' : '(frame pertama terlampir)';
+    } catch (error) {
+      this.log('warn', 'Assistant focus media failed', { workerId, error: error.message });
+      result.message.note = '(gambar tidak bisa dilampirkan)';
+    }
+    return result;
+  }
+
+  // Dashboard: Ollama connections and which of their models the assistants may use.
+  //   GET /api/ai-providers                              the connections, their models, the default
+  //   POST /api/ai-providers {name, baseUrl, apiKey}     add one (and read its models)
+  //   DELETE /api/ai-providers/<id>
+  //   POST /api/ai-providers/<id>/refresh                test the connection and re-read the models
+  //   POST /api/ai-providers/<id>/models {name}          add a model by hand
+  //   PUT /api/ai-providers/<id>/models {name, enabled}  switch a model on or off
+  //   PUT /api/ai-providers/default {model}
+  async handleAiProviders(req, res, parts) {
+    try {
+      const [first, second] = parts;
+      if (!first && req.method === 'GET') { json(res, 200, this.ai.view()); return; }
+      if (!first && req.method === 'POST') {
+        const body = await readJson(req);
+        const id = await this.ai.add({ name: body?.name, baseUrl: body?.baseUrl, apiKey: body?.apiKey });
+        let warning = '';
+        try { await this.ai.refresh(id); } catch (error) { warning = error.message; }
+        json(res, 200, { ...this.ai.view(), warning });
+        return;
+      }
+      if (first === 'default' && req.method === 'PUT') {
+        await this.ai.setDefault((await readJson(req))?.model);
+        json(res, 200, this.ai.view());
+        return;
+      }
+      if (first && !second && req.method === 'DELETE') { await this.ai.remove(first); json(res, 200, this.ai.view()); return; }
+      if (first && second === 'refresh' && req.method === 'POST') {
+        const count = await this.ai.refresh(first);
+        json(res, 200, { ...this.ai.view(), message: `Terhubung. ${count} model ditemukan.` });
+        return;
+      }
+      if (first && second === 'models' && req.method === 'POST') {
+        await this.ai.addModel(first, (await readJson(req))?.name);
+        json(res, 200, this.ai.view());
+        return;
+      }
+      if (first && second === 'models' && req.method === 'PUT') {
+        const body = await readJson(req);
+        await this.ai.setModelEnabled(first, String(body?.name || ''), body?.enabled);
+        json(res, 200, this.ai.view());
+        return;
+      }
+      json(res, 404, { error: 'Tidak ditemukan' });
+    } catch (error) {
+      json(res, 400, { error: error.message || 'Gagal.' });
+    }
+  }
+
   async answerAssistant(req, res, token, workerId, jid) {
     let body;
     let prompt;
     let model;
     let effort;
+    let images = [];
     const refs = {};
     try {
       body = await readJson(req);
@@ -352,7 +431,9 @@ export class ImportantWeb {
       for (const extra of extraJids) extras.push(await read(extra));
       const chatName = main.name;
       const transcript = main.transcript;
-      prompt = buildPrompt({ question, history: body?.history, transcript, chatName, rangeLabel: range.label, now, extras });
+      const focus = await this.assistantFocus(workerId, jid, body?.focus, { contacts, worker, model });
+      images = focus?.images || [];
+      prompt = buildPrompt({ question, history: body?.history, transcript, chatName, rangeLabel: range.label, now, extras, focus: focus?.message || null });
     } catch (error) {
       json(res, 400, { error: error.message || 'Permintaan tidak valid.' });
       return;
@@ -370,7 +451,7 @@ export class ImportantWeb {
     try {
       // Which message each [#n] of the answer points to, for the links in the page.
       write({ type: 'refs', refs });
-      await this.assistant.ask({ session: token, model, effort, prompt, signal: controller.signal, onText: (text) => write({ type: 'text', text }) });
+      await this.assistant.ask({ session: token, model, effort, prompt, images, signal: controller.signal, onText: (text) => write({ type: 'text', text }) });
       write({ type: 'done' });
     } catch (error) {
       if (controller.signal.aborted) return;
@@ -548,6 +629,10 @@ export class ImportantWeb {
       } catch (error) {
         json(res, 400, { error: error.message });
       }
+      return;
+    }
+    if (pathname === '/api/ai-providers' || pathname.startsWith('/api/ai-providers/')) {
+      await this.handleAiProviders(req, res, pathname.slice('/api/ai-providers'.length).split('/').filter(Boolean).map(decodeURIComponent));
       return;
     }
     if (pathname === '/api/triggers') {
@@ -902,7 +987,7 @@ export class ImportantWeb {
       return;
     }
     if (rest === 'assistant' && req.method === 'GET') {
-      json(res, 200, { models: ASSISTANT_MODELS, efforts: ASSISTANT_EFFORTS, ranges: Object.keys(ASSISTANT_RANGES), maxExtraChats: ASSISTANT_MAX_EXTRA_CHATS });
+      json(res, 200, { models: await listAssistantModels(), defaultModel: defaultAssistantModel(), efforts: ASSISTANT_EFFORTS, ranges: Object.keys(ASSISTANT_RANGES), maxExtraChats: ASSISTANT_MAX_EXTRA_CHATS });
       return;
     }
     const assistantRoute = rest.match(/^chats\/([^/]+)\/assistant$/);

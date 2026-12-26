@@ -40,20 +40,27 @@ export function matchTrigger(text, triggers) {
   return null;
 }
 
-const fmtWhen = new Intl.DateTimeFormat('id-ID', { timeZone: 'Asia/Jakarta', day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false });
+// Address of the Web UI as the phone reaches it (LAN, Tailscale, NetBird, MagicDNS ...): the
+// configured one, else this machine's host name and the Web UI port.
+export function webBaseUrl(configured, hostname, port) {
+  const text = String(configured || '').trim().replace(/\/+$/, '');
+  if (text) return /^https?:\/\//i.test(text) ? text : `http://${text}`;
+  return `http://${hostname || 'localhost'}:${port}`;
+}
 
-// The WhatsApp message the second worker sends for a match.
-export function formatTriggerAlert({ trigger, worker, sender, group = '', ts = Date.now(), preview = '' }) {
-  const label = (name, phone) => (name ? `${name}${phone && phone !== name ? ` (${phone})` : ''}` : phone || '');
-  const workerLabel = [label(worker?.name, worker?.phone), worker?.id != null ? `#${worker.id}` : ''].filter(Boolean).join(' · ');
-  const lines = [
-    `🔔 Trigger "${trigger}"`,
-    `Worker: ${workerLabel || '-'}`,
-    `Dari: ${label(sender?.name, sender?.phone) || '-'}${group ? ` di grup ${group}` : ''}`,
-    `Jam: ${fmtWhen.format(new Date(ts)).replace(/\./g, ':')} WIB`
-  ];
-  const body = String(preview || '').replace(/\s+/g, ' ').trim();
-  if (body) lines.push('', body.length > 300 ? `${body.slice(0, 299)}…` : body);
+// Link that opens the message in the Web UI.
+export function messageLink(base, { workerId, chat, id, ts }) {
+  const params = new URLSearchParams({ w: String(workerId), chat: String(chat) });
+  if (id) params.set('msg', String(id));
+  if (id && ts) params.set('t', String(ts));
+  return `${base}/?${params}`;
+}
+
+// The WhatsApp message the second worker sends for a match: only the trigger, the worker and a
+// link to the message in the Web UI. No names, numbers or message text.
+export function formatTriggerAlert({ trigger, worker, link = '' }) {
+  const lines = [`🔔 Trigger "${trigger}"`, `Worker ${worker?.id != null ? `#${worker.id}` : '-'}`];
+  if (link) lines.push(link);
   return lines.join('\n');
 }
 

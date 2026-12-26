@@ -35,7 +35,7 @@ Jika PowerShell Windows memblokir `npm` karena execution policy:
 npm.cmd run setup
 ```
 
-Setup dan startup bot akan membuat folder runtime, `.env`, `data/config.json`, dan file JSON awal seperti `bot-state`, `command-access`, `changed-messages`, `status-save`, `tasks`, `notes`, `links`, `reminders`, dan `wol` jika hilang.
+Setup dan startup bot akan membuat folder runtime, `.env`, `data/config.json`, dan file JSON awal seperti `bot-state`, `command-access`, `changed-messages`, `tasks`, `notes`, `links`, `reminders`, dan `wol` jika hilang.
 
 Penting:
 
@@ -149,8 +149,8 @@ Pakai `npm run service:install -- --as-root` kalau memang ingin tetap root. Saat
 - Save: `,save`, `,save update`, `,load`, `,load <id|judul>`, `,load del <id|judul>`, `,load rename <id|judul> <judul-baru>`
 - Note/link: `,note list|add|get|del|rename`, `,link list|add|get|del|rename`
 - Game: `,game kata [-easy|-normal|-hard]`, `,game join|keluar|ready|stop`, `,kbbi <kata>`
-- Hiburan: `,waifu [genre]` dan pintasan per genre (`,hug`, `,pat`, `,slap`, ...), `,waifu -list`, `,waifu nsfw on|off`, `,jokes`, `,jokes today`
-- Utility: `,info`, `,typing`, `,status`, `,status bot`, `,health`, `,serverinfo`, `,services`, `,wol`, `,backup`, `,backup auth`, `,restore`, `,clear`, `,update`, `,pull`, `,restartbot`, `,allow`, `,admin`, `,pause`, `,resume`, `,anticall`, `,changedmsg`, `,statussave`, `,config`, `,webhook`, `,log`, `,net`, `,button`
+- Hiburan: `,waifu [genre]` dan pintasan per genre (`,hug`, `,pat`, `,slap`, ...), `,waifu -list`, `,waifu nsfw on|off`, `,jokes`, `,jokes today`, `,ai <pertanyaan>` (balas gambar/stiker untuk dianalisis; admin: `,ai on|off|status`)
+- Utility: `,info`, `,typing`, `,status`, `,status bot`, `,health`, `,serverinfo`, `,services`, `,wol`, `,backup`, `,backup auth`, `,restore`, `,clear`, `,update`, `,pull`, `,restartbot`, `,allow`, `,admin`, `,pause`, `,resume`, `,anticall`, `,changedmsg`, `,config`, `,webhook`, `,log`, `,net`, `,button`
 - Worker: `,jadibot`, `,jadibot -kode`, `,worker list|info|session|exit|service|default|key`, `,cinta`
 - Session: `,end`, `,cancel`, `,confirm`
 
@@ -164,6 +164,8 @@ View-once/media:
 - Legacy `,rs` tetap didukung.
 - Jika owner membalas media view-once dengan pesan biasa, bot otomatis mengirim medianya ke grup target `IrOBot`. Owner juga bisa memberi reaksi emoji apa pun pada pesan view-once yang sama untuk meneruskannya (sekali per pesan). Reaksi pada pesan biasa tidak diteruskan.
 - Teks balasan dipakai sebagai caption baru jika media mendukung caption; balasan berupa command tidak memicu pengiriman otomatis.
+
+`,ai` menjawab dari log teks chat (rentang dari kalimat: seharian, N jam, N hari; default 24 jam). Admin selalu boleh; user lain hanya di chat yang `,ai on`. AI hanya menulis teks, tidak menjalankan command.
 
 Gambar anime dan jokes (`,waifu`, `,hug`, `,jokes`):
 
@@ -219,7 +221,7 @@ Operasional:
 - `,help` dinamis: publik hanya melihat command publik, admin tambahan melihat command yang boleh dia pakai, owner melihat semuanya. `,help <command|prefix>` menampilkan detail atau kandidat command.
 - `,admin list|add|del <nomor|id>` mengelola admin tambahan. Hanya owner/session WhatsApp yang bisa menjalankannya.
 - Admin tambahan hanya aktif saat akses publik chat/all terbuka, dan tetap tidak bisa memakai command server/security seperti `,admin`, `,pause`, `,worker`, `,backup`, `,restore`, `,update`, dan `,restartbot`.
-- `,pause` mem-pause command, session, scheduler, backup otomatis, changedmsg, statussave, dan anticall akun utama; hanya owner bisa `,resume`. Worker tetap berjalan saat akun utama di-pause.
+- `,pause` mem-pause command, session, scheduler, backup otomatis, changedmsg, dan anticall akun utama; hanya owner bisa `,resume`. Worker tetap berjalan saat akun utama di-pause.
 - `,status bot` menampilkan status fitur bot, destination, scheduler, dan warning jika nama grup duplikat atau destination tidak valid.
 - Semua destination grup disimpan sebagai JID + nama saat disimpan. Jika nama grup sama lebih dari satu, bot menolak auto-pilih dan meminta JID.
 
@@ -327,11 +329,10 @@ Konfirmasi:
 
 Changed message, logs, dan status:
 
-- Default destination: grup/target `logs`, `changedmsg`, dan `saved`. Bisa diganti ke grup atau nomor lewat `,config set dest.logs|dest.changedmsg|dest.saved <target>`.
+- Default destination: grup/target `logs` dan `changedmsg`. Bisa diganti ke grup atau nomor lewat `,config set dest.logs|dest.changedmsg <target>`.
 - `,changedmsg list|allow|del <id|nama-grup|jid>` mengatur grup yang dipantau untuk pesan terhapus/diedit. Direct message dipantau default.
 - Pesan dari chat terpantau dimirror ke `logs`; saat pesan dihapus atau diedit, laporan dikirim ke `changedmsg`.
 - Index changedmsg menyimpan metadata/text dan referensi arsip. Media diamankan di tujuan `logs` aktif, berupa salinan WhatsApp atau file lokal.
-- `,statussave list|add|del <nomor|id>` mengatur nomor auto-save status. Tujuan aktif dipilih melalui `,setup statussave`; default instalasi adalah grup `saved`.
 - `,config` menampilkan key aman yang bisa diubah; `,config get <key>` dan `,config set <key> <value>` untuk membaca/mengubah.
 
 Utility tambahan:
@@ -432,7 +433,7 @@ Service `important`:
 - **Navigasi**: Log chat, Tersimpan, Stiker, dan Dashboard ada di header (desktop) atau bar bawah (HP); halaman selain log chat punya tombol kembali ke log chat.
 - **Dashboard `/status`**: pita di atas langsung menyimpulkan kondisi bot (normal / perlu dicek, beserta daftar masalahnya: akun offline, disk hampir penuh, backup sesi belum ada atau lebih dari sehari, error di log satu jam terakhir). Di bawahnya: status bot, memori/load, disk (project, storage root, arsip Important), backup data & auth terakhir, konfigurasi bot, tool sistem, semua akun WhatsApp online/offline, dan error/peringatan terbaru dari log hari ini. Refresh tiap 10 detik. Bagian **Isi penyimpanan bot** menunjukkan ukuran log chat, pesan tersimpan, media task, rekaman telepon, file sementara, dan log bot, plus tombol **Bersihkan file sementara** (hanya sisa job yang lebih dari satu jam; data yang kamu simpan tidak disentuh). Tombol: backup auth sekarang, pause/resume, restart.
 - **Statistik chat** (menu alat di header chat): pesan per hari dan per jam (WIB), yang paling aktif, jenis pesan, dan jumlah pesan diedit/dihapus untuk rentang 24 jam sampai semua.
-- **Folder backup**: di Dashboard → Backup pilih tujuan backup data (folder di server atau grup WhatsApp) dan folder backup sesi (`backup.authDir`; kosong = bawaan). Folder harus di luar `data/`; arsip lama tidak dipindah.
+- **Folder backup**: di Dashboard → Backup isi satu folder induk (mis. `/home/iro/hdd35/services/Irobot-wa`). Di dalamnya dipakai `backup/` untuk data dan `auth-backup/` untuk sesi WhatsApp; kalau sudah ada dipakai, kalau belum dibuat. Folder harus di luar `data/`; arsip lama tidak dipindah. Opsional: **folder induk kedua** (`backup.root2`, mis. disk lain) dengan subfolder yang sama; salinan dibuat setelah backup utama berhasil, dan kalau salinan kedua gagal backup utama tetap sukses (kegagalan dicatat di log dan Dashboard). Nilai lama `backup.authDir`/`dataDir2`/`authDir2` dikonversi otomatis bila namanya mengikuti pola itu.
 - **Pesan diedit**: teks asli tetap di tempatnya, hasil edit muncul sebagai bubble baru di bawah pada jam editnya. Edit yang tidak bisa didekripsi diberi keterangan.
 - **Hapus untuk semua orang**: tombol tempat sampah di samping pesan sendiri (maks. ±2 hari, batas WhatsApp). Arsip web tetap menyimpannya dengan label deleted.
 - **Mode hapus untuk saya**: pesan yang dikirim saat mode ini aktif tetap terlihat di web dengan bubble oranye, dan masih bisa dihapus untuk semua orang.
@@ -487,7 +488,7 @@ Mirip webhook Discord: service lain melakukan `POST` ke sebuah link rahasia, lal
 
 ## Backup sesi WhatsApp (auth)
 
-`,backup auth` membuat `auth-YYYYMMDD-HHmm.tar.gz` berisi `auth/`, `auth/` semua worker aktif, dan `data/workers.json` di `<storage.root>/auth-backup` (sekarang `/home/iro/hdd35/services/Irobot-wa/auth-backup`). Berjalan otomatis tiap hari bersama backup harian, menyimpan 14 arsip terbaru. Ubah lewat `backup.authDir` dan `backup.authKeep` di `data/config.json`. Restore: hentikan bot, ekstrak arsip di folder project (`tar -xzf auth-….tar.gz`), lalu nyalakan lagi.
+`,backup auth` membuat `auth-YYYYMMDD-HHmm.tar.gz` berisi `auth/`, `auth/` semua worker aktif, dan `data/workers.json` di `<backup.root>/auth-backup` (sekarang `/home/iro/hdd35/services/Irobot-wa/auth-backup`). Berjalan otomatis tiap hari bersama backup harian, menyimpan 14 arsip terbaru. Ubah lewat `backup.root` dan `backup.authKeep` di `data/config.json`. Restore: hentikan bot, ekstrak arsip di folder project (`tar -xzf auth-….tar.gz`), lalu nyalakan lagi.
 
 ## Fitur yang Bergantung Tool Sistem
 
@@ -514,15 +515,13 @@ Jangan upload `auth/`, `.env`, `logs/`, `temp/`, atau file runtime `data/*.json`
 
 ```text
 ,setup root /home/iro/hdd35/services/Irobot-wa
-,setup statussave local
-,setup statussave group saved
 ,setup backup local /mnt/backup/irobot
 ,setup logs local
 ,setup changedmsg local
 ,setup errors group <JID-grup-errormsg>
 ```
 
-Pilihan lokal tersedia untuk `statussave`, `backup`, `logs`, dan `changedmsg`. Tanpa path, folder diturunkan dari root + nama fitur. Instalasi baru dan konfigurasi lama tetap memakai grup sampai tujuan lokal dipilih. `dest.saved` tetap menjadi alias tujuan grup statussave; mengubahnya lewat `,config set` juga mengaktifkan mode grup. Mode lokal tidak otomatis kembali ke grup saat gagal. Arsip lama tidak dipindah/dihapus ketika tujuan diganti.
+Pilihan lokal tersedia untuk `backup`, `logs`, dan `changedmsg`. Tanpa path, folder diturunkan dari root + nama fitur. Instalasi baru dan konfigurasi lama tetap memakai grup sampai tujuan lokal dipilih. Mode lokal tidak otomatis kembali ke grup saat gagal. Arsip lama tidak dipindah/dihapus ketika tujuan diganti.
 
 Setup terminal menanyakan root lokal secara opsional. Untuk non-interaktif gunakan `npm run setup -- --storage-root=/path/server`. Folder dibuat dan akses tulis diperiksa sebelum tujuan baru disimpan. Tujuan backup lokal harus di luar `data/` supaya backup tidak memasukkan arsipnya sendiri.
 
@@ -532,44 +531,8 @@ Untuk server yang menjalankan bot sebagai root, aktivasi status lokal dan restar
 sudo /home/iro/.local/bin/node scripts/activate-storage.mjs /home/iro/hdd35/services/Irobot-wa
 ```
 
-Perintah ini membuat backup konfigurasi, membuat folder `statussave`, mengaktifkan mode lokal statussave, dan restart service yang dikonfigurasi. Tujuan fitur lain dipertahankan.
+Perintah ini membuat backup konfigurasi, mengisi `storage.root`, dan restart service yang dikonfigurasi. Tujuan fitur lain dipertahankan.
 
-Arsip status: `<path>/<nama-kontak-atau-nomor>/YYYY-MM-DD/`. Tanggal dan nama waktu menggunakan WIB. Nama kontak tersimpan diprioritaskan, nama sama diberi nomor pembeda, dan folder kontak tidak berubah ketika kontak berganti nama. Teks disimpan sebagai TXT dan metadata sebagai JSON; media disimpan dengan format aslinya. Logs lokal memakai struktur chat/tanggal; laporan changedmsg menyertakan referensi arsip sumber. Backup lokal menghasilkan ZIP atau part ZIP seperti mode grup.
-
-## Statussave: otomatis simpan, tampilkan lewat WhatsApp
-
-Alur utama: **tambahkan nomor sekali → status baru otomatis tersimpan → lihat isinya melalui `list <nomor>`**.
-
-```text
-,statussave
-,statussave add 08123456789
-,statussave list
-,statussave list 08123456789
-,statussave show 08123456789
-,statussave on
-,statussave off
-,statussave setup
-```
-
-- `,statussave` menampilkan ringkasan auto-save, tujuan, dan cara penggunaan. `list` tanpa nomor menampilkan nomor yang dipantau; `list <nomor>` / `show <nomor>` mengirim **seluruh isi status aktif** kontak tersebut ke chat command.
-- `add` cukup sekali. Nomor yang sudah terdaftar mendapat konfirmasi bahwa pemantauan sudah ada. Status aktif yang sudah diterima dan status baru berikutnya disimpan otomatis selama fitur aktif; tidak perlu `dump` manual.
-- `off` menghentikan arsip otomatis, sementara cache dan fungsi melihat status tetap tersedia selama bot aktif. `on` memproses kembali status aktif dari watchlist yang belum tersimpan. Tujuan arsip tetap memakai konfigurasi grup/lokal yang dipilih.
-- Status ditampilkan dari paling lama ke terbaru. Gambar/video menyertakan caption asli; teks dikirim sebagai teks, dan caption audio/tipe lain dikirim sebagai pesan pendamping jika tersedia.
-- Menampilkan status tidak mengubah tujuan arsip atau penanda sudah tersimpan. Kamu bisa meminta tampilan berulang kali. Media lokal yang cocok dipakai kembali, atau diunduh jika belum tersedia. Status lama/kedaluwarsa tidak ikut ditampilkan.
-- Jika satu status gagal, bot melanjutkan status lainnya dan menampilkan jumlah berhasil/gagal. Error teknis tetap menuju grup error.
-- Auto-save mencocokkan nomor dan identitas LID/PN Baileys. Metadata aktif disimpan di `data/status-inbox.json`, bertahan setelah restart, dan dibersihkan setelah status kedaluwarsa/terhapus. Arsip permanen tidak ikut dihapus.
-- Bot hanya dapat menampilkan status yang diterimanya. Status terlihat di ponsel belum tentu sudah diterima sesi Baileys.
-
-Command lanjutan tetap tersedia:
-
-```text
-,statussave active [kontak] [-page 2]
-,statussave dump <id-status>
-,statussave dump all <kontak>
-,statussave del <nomor|id>
-```
-
-`active` adalah daftar metadata, maksimal 10 status per halaman. `dump` menyimpan ke tujuan arsip aktif dan melewati status yang sudah tersimpan di tujuan itu. Reply status lalu `,statussave dump` juga didukung bila payload tersedia; jika waktu publikasinya tidak tersedia, arsip mencatat waktu penerimaan. ID status berbeda dari ID watchlist. `fetchStatus` bukan API untuk mengambil koleksi story WhatsApp.
 
 ## Listening dan pesan berulang
 
@@ -601,7 +564,7 @@ Laporan menyertakan ID kejadian, waktu, sumber, dan detail diagnostik dengan rah
 
 ## Help dan stiker teks
 
-`,help` menampilkan ringkasan kategori; `,help Media` menampilkan deskripsi singkat; `,help statussave` atau `,help task` menampilkan format lengkap. Command tetap disaring berdasarkan akses pengguna.
+`,help` menampilkan ringkasan kategori; `,help Media` menampilkan deskripsi singkat; `,help task` menampilkan format lengkap. Command tetap disaring berdasarkan akses pengguna.
 
 ```text
 ,stext Halo dunia

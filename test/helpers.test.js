@@ -34,7 +34,6 @@ import { detectTools, runTool } from '../src/tools.js';
 import { AnticallStore, formatAnticallStatus } from '../src/anticall.js';
 import { RuntimeConfigStore } from '../src/runtimeConfig.js';
 import { ChangedMessageStore, messageIndexKey } from '../src/changedMessages.js';
-import { StatusSaveStore } from '../src/statusSave.js';
 import { listOpenServices, parseSsOutput } from '../src/services.js';
 import { deleteSaved, SaveRecorder, parseSaveUpdate, sendRecentSaved } from '../src/saved.js';
 import {
@@ -1078,25 +1077,6 @@ test('ChangedMessageStore stores group JID allowlist and reloads small index', a
     await reloaded.markDeleted(key);
     assert.ok(reloaded.findByKey(key).deletedAt);
     assert.equal(JSON.stringify(reloaded.snapshot()).includes('buffer'), false);
-  } finally {
-    await fs.rm(file, { force: true });
-  }
-});
-
-test('StatusSaveStore normalizes watched status numbers and renumbers delete', async () => {
-  const tempRoot = path.join(process.cwd(), 'temp');
-  await fs.mkdir(tempRoot, { recursive: true });
-  const file = path.join(tempRoot, `status-save-${Date.now()}.json`);
-  const store = new StatusSaveStore(file);
-  try {
-    await store.load();
-    const first = await store.add('08123431212');
-    assert.equal(first.jid, '628123431212@s.whatsapp.net');
-    await store.add('+62 123-1234-1234');
-    assert.equal(store.isWatched('6212312341234@s.whatsapp.net'), true);
-    const deleted = await store.delete('1');
-    assert.equal(deleted.id, 1);
-    assert.deepEqual(store.list().map((item) => [item.id, item.title]), [[1, '6212312341234']]);
   } finally {
     await fs.rm(file, { force: true });
   }

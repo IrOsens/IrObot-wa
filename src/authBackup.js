@@ -70,3 +70,19 @@ export async function createAuthBackup({ rootDir, dir, keep = AUTH_BACKUP_KEEP, 
   const removed = await pruneAuthBackups(dir, keep);
   return { name, file: target, size: stat.size, sources, removed };
 }
+
+// A second copy of an auth archive in another folder (another disk): same name, same pruning.
+export async function copyAuthBackup({ file, dir, keep = AUTH_BACKUP_KEEP }) {
+  await fs.mkdir(dir, { recursive: true });
+  const target = path.join(dir, path.basename(file));
+  const temp = `${target}.${process.pid}.tmp`;
+  try {
+    await fs.copyFile(file, temp);
+    await fs.rename(temp, target);
+  } catch (error) {
+    await fs.rm(temp, { force: true }).catch(() => {});
+    throw error;
+  }
+  await pruneAuthBackups(dir, keep);
+  return target;
+}

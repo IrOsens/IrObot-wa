@@ -34,7 +34,7 @@ export const okText = (heading, ...lines) => card({ icon: ICON.ok, title: headin
 export const warnText = (heading, ...lines) => card({ icon: ICON.warn, title: heading, lines });
 export const failText = (heading, ...lines) => card({ icon: ICON.fail, title: heading, lines });
 
-const SUBWORDS = 'list|add|del|get|rename|info|session|exit|service|default|key|reset|on|off|here|all|new|except|root|group|local|up|down|save|update|change|wake|stop|pause|resume|record|loop|repeat|every|count|forever|kode|bot|true|false|split|clear|show|set|status|mode|-a|--name|--split|--max-size|--target-size|statussave|backup|logs|changedmsg|errors';
+const SUBWORDS = 'list|add|del|get|rename|info|session|exit|service|default|key|reset|on|off|here|all|new|except|root|group|local|up|down|save|update|change|wake|stop|pause|resume|record|loop|repeat|every|count|forever|kode|bot|true|false|split|clear|show|set|status|mode|-a|--name|--split|--max-size|--target-size|backup|logs|changedmsg|errors';
 const ARG = String.raw`(?:<[^>\n]+>|\[[^\]\n]+\]|"[^"\n]+"|[\w.#/-]*[=|][\w.#/|%=-]*|\d[\w.:/-]*|(?:${SUBWORDS})(?![\w-]))`;
 const INLINE_CMD = new RegExp(String.raw`(^|[\s(“"'/])(,[a-z][a-z0-9]*(?: ${ARG})*)(?=$|[\s.,;:!?)”"'/])`, 'gm');
 const LEAD_ICON = /^(\p{Extended_Pictographic}|[*_>•`])/u;

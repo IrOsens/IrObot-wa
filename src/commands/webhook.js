@@ -2,6 +2,7 @@
 import { WebhookConfigStore, WebhookServer } from '../webhook.js';
 import { applyBotRuntimeState, ownUserJid, ownerState, runAsOwner, secondRuntime, state, workerRuntimes, workerScope } from '../runtime.js';
 import { WEBHOOK_PORT } from '../config.js';
+import { inspectBackupFolders } from '../runtimeConfig.js';
 import { logger } from '../logger.js';
 import { vpnHosts } from '../importantWeb.js';
 import { TAILSCALE_HOSTNAME } from '../services.js';
@@ -9,7 +10,6 @@ import { generateMessageIDV2 } from 'baileys';
 import { sendBotMessage, sendText } from '../messaging.js';
 import { UserInputError } from '../errors.js';
 import { normalizePhoneNumber } from '../phone.js';
-import path from 'node:path';
 
 // Discord-style webhooks: another service POSTs text to a private link and the bot relays it to
 // WhatsApp. Managed on the Web UI dashboard (sending account and target per webhook); ,webhook on
@@ -150,25 +150,32 @@ export const webhookAdmin = {
 };
 
 // ---------- Web UI backup settings ----------
-export function backupSettings() {
-  const target = state.runtimeConfig.storageTarget('backup');
-  const group = state.runtimeConfig.destination('backup');
-  const root = state.runtimeConfig.get('storage.root') || '';
+export async function backupSettings() {
+  const config = state.runtimeConfig;
+  const target = config.storageTarget('backup');
+  const group = config.destination('backup');
+  const root = config.backupRoot();
+  const root2 = config.backupRoot2();
   return {
     mode: target.mode,
-    path: target.mode === 'local' ? target.path || '' : '',
-    defaultPath: root ? path.join(root, 'backup') : '',
+    root,
+    root2,
+    // What saving would do: which of <root>/backup and <root>/auth-backup exist already.
+    check: await inspectBackupFolders(root),
+    check2: await inspectBackupFolders(root2),
     group: group && typeof group === 'object' ? group.savedName || group.jid : String(group || ''),
-    authDir: state.runtimeConfig.get('backup.authDir') || '',
-    defaultAuthDir: root ? path.join(root, 'auth-backup') : ''
+    // Old per-folder settings that do not follow the <root>/backup naming and are still in use.
+    legacy: [config.data.backup?.authDir, config.data.backup?.dataDir2, config.data.backup?.authDir2].filter(Boolean)
   };
 }
 
-export async function setBackupSettings({ mode, path: folder, authDir } = {}) {
-  if (authDir !== undefined) await state.runtimeConfig.set('backup.authDir', String(authDir));
-  if (mode === 'local') await state.runtimeConfig.setStorage('backup', 'local', String(folder || '').trim());
+export async function setBackupSettings({ mode, root, root2 } = {}) {
+  const config = state.runtimeConfig;
+  if (root2 !== undefined) await config.set('backup.root2', String(root2));
+  if (mode === 'local') await config.setStorage('backup', 'local', String(root ?? config.backupRoot()).trim());
   else if (mode === 'group') {
-    if (state.runtimeConfig.storageTarget('backup').mode !== 'group') await state.runtimeConfig.setStorage('backup', 'group', state.runtimeConfig.destination('backup'));
+    if (root !== undefined) await config.set('backup.root', String(root));
+    if (config.storageTarget('backup').mode !== 'group') await config.setStorage('backup', 'group', config.destination('backup'));
   }
   else if (mode !== undefined) throw new UserInputError('Pilih tujuan backup: folder server atau grup WhatsApp.');
   state.setupNotices.delete('backup');

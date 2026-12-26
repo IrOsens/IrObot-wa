@@ -1,6 +1,5 @@
 import { readCommandFlags } from './commandFlags.js';
 import { mediaRangeLength, parseMediaRange, withTrimmedMedia } from './mediaRange.js';
-import { presentStatus, statusCaption } from './statusViewer.js';
 import { pathToFileURL } from 'node:url';
 import { UserInputError, SetupRequiredError } from './errors.js';
 import { STORAGE_FEATURES, destinationAlias, atomicJson, prepareLocalPath, pruneOldEntries } from './storage.js';
@@ -59,7 +58,7 @@ import {
 } from './config.js';
 import { cleanupOldLogs, logger, setErrorSink } from './logger.js';
 import { detectTools, fileExists, formatBytes, formatDuration, getDiskInfo, getLoadAverageText, runTool, runToolWithInput } from './tools.js';
-import { firstUrl, getMessageText, parseCommand, extractQuotedMessage, unwrapMessage } from './text.js';
+import { firstUrl, getMessageText, parseCommand, extractQuotedMessage } from './text.js';
 import {
   cleanupFiles,
   downloadMessageMedia,
@@ -89,7 +88,7 @@ import { StimpaSessions } from './stimpa.js';
 import { instagramPostUrl, isSocialUrl, parseStartTime, startTimeFromArgs, SOCIAL_DOWNLOAD_MAX_BYTES, withInstagramStickerMedia, withSocialAudio, withSocialClip, withSocialDownload } from './socialAudio.js';
 import { canUseImportantMediaLink, ImportantStore, ImportantVault, parseImportantMediaLink } from './importantStore.js';
 import { IMPORTANT_MAX_MEDIA_BYTES, ImportantRecorder, normalizeMessage } from './importantRecorder.js';
-import { NotifyLimiter, formatTriggerAlert, matchTrigger } from './notifications.js';
+import { NotifyLimiter, formatTriggerAlert, matchTrigger, messageLink, webBaseUrl } from './notifications.js';
 import { ImportantAuth } from './importantAuth.js';
 import { ImportantWeb } from './importantWeb.js';
 import { } from './webhook.js';
@@ -114,7 +113,7 @@ import {
 import { handleLinkCommand, handleNoteCommand, listLinks, listNotes } from './notes.js';
 import { ReminderScheduler, parseDurationMs, createReminder, formatCountdown, listReminders } from './reminders.js';
 import { handleWolCommand, listWol } from './wol.js';
-import { DailyBackupScheduler, sendDataBackupToWhatsApp, createDataBackupFiles } from './backup.js';
+import { DailyBackupScheduler, sendDataBackupToWhatsApp, createDataBackupFiles, writeBackupFiles } from './backup.js';
 import { AUTH_BACKUP_KEEP } from './authBackup.js';
 import { StickerLibrary } from './stickerLibrary.js';
 import { ChatDirectory, ViewOnceCache, normalizeLookupText, sameActor } from './chatDirectory.js';
@@ -148,7 +147,6 @@ import {
   timestampMs,
   truncateText
 } from './changedMessages.js';
-import { StatusSaveStore } from './statusSave.js';
 import {
   isDirectChatJid,
   displayPhoneFromJid,
@@ -163,6 +161,8 @@ import { WorkerConnection, waWebVersion, watchOfflineBatches } from './workerCon
 import { CintaRecorder, absoluteEntries, relativeEntries, removeStoredMedia } from './cintaRecorder.js';
 import { cintaLogFor, formatCintaLog } from './cintaLog.js';
 import { handleNet } from './commands/network.js';
+import { handleAi } from './commands/ai.js';
+import { ChatAssistant } from './chatAssistant.js';
 import { setupWebhook, deliverWebhookMessage, webhookAdmin, backupSettings, setBackupSettings, handleWebhookCommand } from './commands/webhook.js';
 import { adminWorkerSession, wait, ownerAccountJids, isOwnerAccountJid, notifyOwner, handleJadibot, maybeHandleJadibotReaction, maybeHandleJadibotTextApproval, cleanupJadibotState, bindJadibot, setAdminWorkerSession } from './commands/jadibot.js';
 import {
@@ -283,7 +283,8 @@ const HELP_SECTIONS = [
     title: 'Hiburan',
     items: [
       { name: 'waifu', text: ',waifu    Gambar/GIF anime acak per genre (,hug, ,pat, ,slap, ... ; ,waifu -list)' },
-      { name: 'jokes', text: ',jokes    Jokes bapak-bapak' }
+      { name: 'jokes', text: ',jokes    Jokes bapak-bapak' },
+      { name: 'ai', text: ',ai       Tanya AI soal chat ini / balas gambar' }
     ]
   },
   {
@@ -324,7 +325,6 @@ const HELP_SECTIONS = [
       { name: 'restartbot', text: ',restartbot Restart bot' },
       { name: 'anticall', text: ',anticall Kelola anti-call' },
       { name: 'changedmsg', text: ',changedmsg Pantau pesan edit/hapus' },
-      { name: 'statussave', text: ',statussave Simpan status WA' },
       { name: 'clear', text: ',clear    Bersihkan temp' },
       { name: 'button', text: ',button   Tes tombol command' },
       { name: 'typing', text: ',typing   Tampilkan typing terus-menerus' }
@@ -374,9 +374,16 @@ const HELP_DETAILS = {
     'NSFW: ,waifu -nsfw [-genre <genre>] atau ,s -waifu <genre> -nsfw. Owner dan admin bot selalu bisa memakainya. Untuk yang lain mati secara default di setiap chat; owner atau admin bot membukanya dengan ,waifu nsfw on dan menutupnya dengan ,waifu nsfw off.',
     'Sumber: nekos.best dan purrbot.site.'
   ],
+  ai: [
+    'Format: ,ai <pertanyaan>',
+    'Contoh: ,ai ringkaskan pesan ini seharian | ,ai siapa yang paling banyak bicara 3 jam terakhir',
+    'AI membaca log teks chat ini (rentang dari kalimatmu: seharian, N jam, N hari; default 24 jam). Media tidak ikut dibaca.',
+    'Balas gambar/stiker/video dengan ,ai <pertanyaan> untuk menganalisisnya (stiker/video bergerak: frame pertama saja).',
+    'AI hanya menulis teks, tidak bisa menjalankan command. Admin: ,ai on / ,ai off mengizinkan semua orang di chat ini; ,ai status melihat chat yang aktif.'
+  ],
   jokes: ['Format: ,jokes', 'Mengirim gambar jokes bapak-bapak acak. ,jokes today untuk jokes hari ini.', 'Sumber: jokesbapak2.reinaldyrafli.com.'],
   kbbi: ['Format: ,kbbi <kata>', 'Menampilkan kelas kata, arti, dan contoh dari KBBI. Contoh: ,kbbi gembira'],
-  setup: ['Format: ,setup [statussave|backup|logs|changedmsg|errors]', ',setup root <path-server>', ',setup <fitur> group <nama-grup|jid>', ',setup <fitur> local [path]', 'Satu tujuan aktif per fitur. Error teknis selalu memakai grup.'],
+  setup: ['Format: ,setup [backup|logs|changedmsg|errors]', ',setup root <path-server>', ',setup <fitur> group <nama-grup|jid>', ',setup <fitur> local [path]', 'Satu tujuan aktif per fitur. Error teknis selalu memakai grup.'],
   stext: ['Format: ,stext [-align justify|left|right|center] [-q 1-99] <teks>', 'Default rata kiri dengan jarak huruf normal; alias: kiri, kanan, tengah, kiri-kanan.', 'Stiker 512×512, Arial hitam, panel putih membulat, low quality sedikit buram. Ukuran font otomatis menyesuaikan isi.', '-q 1-99 menurunkan bitrate stiker (99 bagus, 1 hancur).', 'Contoh: ,stext -align center Halo dunia'],
   help: ['Format: ,help <command>', 'Opsi memakai -nama nilai atau -nama untuk sakelar. Kutip nilai berspasi.', 'Contoh: ,help s, ,help dl.'],
   s: [
@@ -416,7 +423,7 @@ const HELP_DETAILS = {
   smeme: ['Format: ,smeme -up <teks atas> -bottom <teks bawah>', 'Bisa salah satu saja: ,smeme -up <teks> atau ,smeme -bottom <teks> (format lama up/down tetap jalan).', 'Kualitas: tambah -q 1-99 (atau angka di akhir) untuk menurunkan bitrate gambar dan audio; 99 bagus, 1 hancur.', 'Audio stiker beraudio tetap ikut.'],
   resend: ['Format: ,resend', 'Legacy: ,rs', 'Reply media/view-once. Sticker statis dikirim sebagai PNG, sticker bergerak sebagai GIF.', 'Sticker beraudio dikirim sebagai video MP4 dengan audionya.'],
   qr: ['Format langsung: ,qr [-style square|dot|rounded] [-bg warna|#RRGGBB] <pesan>', 'Format sesi: ,qr [-style square|dot|rounded] [-bg warna|#RRGGBB], lalu kirim pesan terpisah dan akhiri dengan ,end.', 'Background: white, black, red, blue, green, yellow, purple, orange. Default -style square dan -bg white.', 'Lampirkan gambar/GIF pada pesan untuk menjadikannya ikon tengah QR. Caption tetap menjadi isi QR.'],
-  status: ['Format: ,status atau ,status bot', ',status menampilkan server ringkas. ,status bot menampilkan destination, scheduler, changedmsg, statussave, dan warning nama grup duplikat.'],
+  status: ['Format: ,status atau ,status bot', ',status menampilkan server ringkas. ,status bot menampilkan destination, scheduler, changedmsg, dan warning nama grup duplikat.'],
   serverinfo: ['Format: ,serverinfo', 'Menampilkan spesifikasi server lengkap: OS, CPU, RAM, disk, network, Node.js, dan proses bot.'],
   topdf: ['Format: ,topdf [-name "nama"] [-split] [-max-size 1MB | -target-size 2MB]', '-max-size: batas maksimum; -target-size: ukuran tepat, maksimal 100MB.', 'Target tepat dapat menambahkan padding tanpa meningkatkan kualitas. Kompresi PDF dapat mengubah teks menjadi gambar.', 'Nama berspasi wajib dikutip dalam mode flag. Jangan campur flag dengan format lama.', 'Legacy: ,topdf nama max 1MB, ,topdf split nama, dan ,topdf nama,1MB tetap didukung.', 'Kirim/reply media setelah sesi dimulai. Selesai pakai ,end. Batal pakai ,cancel.'],
   tovideo: ['Kirim/reply gambar, video, atau stiker: ,tovideo [-duration 3s] [-speed 0.25-4|-slow 1-4] [-format mp4|gif] [-q 1-100].', '-speed 2 mempercepat 2×; -slow 2 memperlambat 2× (video dan audio sumber). Tanpa duration, panjang hasil video menyesuaikan kecepatan; -duration ... tetap menentukan panjang hasil.', 'Potong template video dengan -start 5 dan/atau -end 12.', 'Jika mulai dari stiker, kirim gambar/video template yang sudah menampilkan stiker itu di dalam sesi.', 'Tanpa duration, gambar dibuat 5 detik dan video mengikuti durasi aslinya. Durasi dapat diubah selama sesi.', 'Audio stiker beraudio otomatis jadi musik jika belum ada audio lain.', 'Sesi menerima stiker WhatsApp, audio, atau teks: -duration 2m, -speed 2, -slow 2, -sync, -mute, -unmute, -vvol 50%, -mvol 50%, -q 80, -format gif.', 'Selesai: ,end atau ✅/👍/❤️ pada pesan sesi. Batal: ,cancel atau ❌/👎/❎.', 'Stiker harus terlihat pada sumber agar posisi, ukuran, dan rotasinya bisa dicocokkan. GIF WhatsApp tidak bersuara.'],
@@ -444,19 +451,12 @@ const HELP_DETAILS = {
   typing: ['Format: ,typing <nomor|nama-grup|jid>', 'Format: ,typing stop', 'Bisa aktif di beberapa target sekaligus. Status typing diperbarui terus dan dipulihkan setelah reconnect/restart sampai dihentikan manual.'],
   changedmsg: ['Format: ,changedmsg list|allow|del <id|nama-grup|jid>', 'DM dipantau default. Grup harus di-allow. Nama grup duplikat ditolak; pakai JID agar aman.'],
   config: ['Format: ,config, ,config get <key>, ,config set <key> <value>', 'Destination key menerima nama grup, JID, atau nomor. Grup disimpan sebagai JID + nama.'],
-  statussave: ['Tambahkan nomor sekali: ,statussave add <nomor>. Status baru tersimpan otomatis ke tujuan aktif.',
-    ',statussave — ringkasan auto-save dan tujuan', ',statussave list — daftar nomor dipantau',
-    ',statussave list <nomor> atau ,statussave show <nomor> — tampilkan seluruh isi status aktif beserta caption asli di chat ini',
-    ',statussave on / off — aktifkan/nonaktifkan auto-save', ',statussave del <nomor|id> — hapus nomor pemantauan',
-    ',statussave setup — pilih tujuan grup atau server',
-    'Lanjutan: ,statussave active [kontak] [-page <nomor>] untuk daftar metadata; ,statussave dump <id-status>|all <kontak> untuk arsip manual.',
-    'Menampilkan status tidak mengubah tujuan arsip. Hanya status aktif yang diterima bot yang tersedia.'],
-  backup: ['Format: ,backup', 'Backup data/ ke satu tujuan aktif. Pilih grup/server dengan ,setup backup.', ',backup auth: arsipkan sesi login WhatsApp (auth owner + semua worker) ke <storage.root>/auth-backup. Otomatis tiap hari bersama backup harian, simpan 14 terakhir.'],
+  backup: ['Format: ,backup', 'Backup data/ ke satu tujuan aktif. Pilih grup/server dengan ,setup backup.', ',backup auth: arsipkan sesi login WhatsApp (auth owner + semua worker) ke <backup.root>/auth-backup. Otomatis tiap hari bersama backup harian, simpan 14 terakhir.'],
   restore: ['Format: ,restore atau ,restore save', ',restore memulihkan seluruh data/. ,restore save hanya memulihkan koleksi save.', 'Kirim ZIP/semua part, lalu ,end. Pada restore save pilih semua atau beberapa save dengan angka; 0 kembali. Pilih timpa/gabung lalu ,confirm.'],
   anticall: ['Listening: ,anticall new, kirim teks/media/VN/lokasi, lalu ,end atau ✅/👍/❤️. Batal: ,cancel atau ❌/👎/❎.', 'Format: ,anticall', 'Format: ,anticall new|on|off', 'Format: ,anticall except list|add|del <nomor|id>'],
   allow: ['Format: ,allow here on|off', 'Format: ,allow all on|off', 'Legacy true|false tetap didukung.', 'Di worker hanya ,allow here on|off, maksimal 2 chat. Satu grup hanya bisa dibuka satu worker; allow here bot admin selalu didahulukan.'],
   admin: ['Format: ,admin list', 'Format: ,admin add <nomor>', 'Format: ,admin del <nomor|id>'],
-  pause: ['Format: ,pause', 'Mem-pause command, session, scheduler, backup otomatis, changedmsg, statussave, dan anticall akun utama. Worker tetap berjalan.'],
+  pause: ['Format: ,pause', 'Mem-pause command, session, scheduler, backup otomatis, changedmsg, dan anticall akun utama. Worker tetap berjalan.'],
   resume: ['Format: ,resume', 'Mengaktifkan lagi bot setelah ,pause.'],
   worker: [
     'Format: ,worker atau ,worker list',
@@ -655,6 +655,26 @@ function canShowHelpItem(commandName, jid, context) {
   return Boolean(state.commandAccess?.canUseAs(commandName, jid, context?.actorJid, { owner: context?.isOwner }));
 }
 
+// ,ai (src/commands/ai.js): main account only; workers never list it as a public command.
+let chatAssistant = null;
+async function handleAiCommand(message, command, context) {
+  if (workerScope.getStore()) throw new UserInputError('Command ini hanya untuk akun utama.');
+  const jid = message.key.remoteJid;
+  chatAssistant ||= new ChatAssistant();
+  const own = ownUserJid();
+  await handleAi(message, command, context, {
+    access: state.commandAccess,
+    store: state.important?.store,
+    assistant: chatAssistant,
+    sock: state.sock,
+    tools: state.tools,
+    chatName: (chat) => state.chatDirectory.nameFor(chat) || (chat.endsWith('@g.us') ? '' : displayPhoneFromJid(chat)),
+    ownName: state.sock?.user?.name || 'Saya',
+    ownIds: [own, state.sock?.user?.lid].filter((id) => id && id !== 'me'),
+    send: (text, options = {}) => sendBotMessage(jid, { text: options.plain ? text : botText(text) }, { quoted: message })
+  });
+}
+
 async function handleStatus(jid) {
   const mem = process.memoryUsage();
   const disk = await getDiskInfo(ROOT_DIR);
@@ -681,9 +701,7 @@ async function handleStatusBot(jid) {
   const botState = state.botState?.snapshot() || { enabled: true };
   const access = state.commandAccess?.snapshot() || { all: false, chatCount: 0, adminCount: 0 };
   const changed = state.changedMessages?.snapshot() || { allowedCount: 0, indexCount: 0 };
-  const statusSave = state.statusSave?.snapshot() || { count: 0 };
   const changedSettings = state.runtimeConfig?.changedmsgSettings?.() || { enabled: true };
-  const statusSettings = state.runtimeConfig?.statussaveSettings?.() || { enabled: true };
   const warnings = await botStatusWarnings();
   await sendText(jid, [
     `${BOT_NAME} bot status:`,
@@ -692,11 +710,9 @@ async function handleStatusBot(jid) {
     `Schedulers: task=${state.scheduler?.isRunning?.() ? 'running' : 'stopped'}, remind=${state.reminderScheduler?.isRunning?.() ? 'running' : 'stopped'}, backup=${state.backupScheduler?.isRunning?.() ? 'running' : 'stopped'}`,
     `Dest logs: ${formatDestinationLine('logs')}`,
     `Dest changedmsg: ${formatDestinationLine('changedmsg')}`,
-    `Dest saved: ${formatDestinationLine('saved')}`,
     `Dest backup: ${formatDestinationLine('backup')}`,
     `Dest errors: ${formatDestinationLine('errors')}`,
     `Changedmsg: ${changedSettings.enabled ? 'aktif' : 'nonaktif'}, group allowlist=${changed.allowedCount || 0}, index=${changed.indexCount || 0}`,
-    `Statussave: ${statusSettings.enabled ? 'aktif' : 'nonaktif'}, nomor=${statusSave.count || 0}`,
     warnings.length ? '' : null,
     warnings.length ? 'Warning:' : null,
     ...warnings.map((warning) => `- ${warning}`)
@@ -709,9 +725,9 @@ async function botStatusWarnings() {
     warnings.push(`Nama grup "${duplicate.name}" duplikat: ${duplicate.jids.map(shortJid).join(', ')}`);
   }
 
-  for (const name of ['logs', 'changedmsg', 'saved', 'backup']) {
+  for (const name of ['logs', 'changedmsg', 'backup']) {
     try {
-      if (state.runtimeConfig.storageTarget(name === 'saved' ? 'statussave' : name).mode === 'local') continue;
+      if (state.runtimeConfig.storageTarget(name).mode === 'local') continue;
       const destination = resolveConfiguredDestination(name);
       if (destination.jid.endsWith('@g.us') && !state.chatDirectory.hasJid(destination.jid)) {
         warnings.push(`Destination ${name} belum ada di cache grup: ${shortJid(destination.jid)}`);
@@ -726,7 +742,6 @@ async function botStatusWarnings() {
   }
 
   const changedSettings = state.runtimeConfig?.changedmsgSettings?.() || { enabled: false };
-  const statusSettings = state.runtimeConfig?.statussaveSettings?.() || { enabled: false };
   if (changedSettings.enabled) {
     for (const name of ['logs', 'changedmsg']) {
       try {
@@ -734,13 +749,6 @@ async function botStatusWarnings() {
       } catch {
         warnings.push(`Changedmsg aktif tapi dest.${name} belum valid.`);
       }
-    }
-  }
-  if (statusSettings.enabled) {
-    try {
-      storageTarget('statussave');
-    } catch {
-      warnings.push('Statussave aktif tapi dest.saved belum valid.');
     }
   }
   return [...new Set(warnings)];
@@ -961,7 +969,7 @@ function destinationJid(name) {
 
 function formatDestinationLine(name) {
   try {
-    if (name !== 'errors') { const target = state.runtimeConfig.storageTarget(name === 'saved' ? 'statussave' : name); if (target.mode === 'local') return `${name}: local ${target.path}`; }
+    if (name !== 'errors') { const target = state.runtimeConfig.storageTarget(name); if (target.mode === 'local') return `${name}: local ${target.path}`; }
     const destination = resolveConfiguredDestination(name);
     const currentName = state.chatDirectory.nameFor(destination.jid);
     const renameWarning = currentName && destination.savedName && currentName !== destination.savedName
@@ -994,7 +1002,7 @@ function formatStoredChatItem(item) {
 
 async function hydrateConfiguredDestinations() {
   if (!state.runtimeConfig) return;
-  for (const key of ['dest.logs', 'dest.changedmsg', 'dest.saved', 'dest.backup']) {
+  for (const key of ['dest.logs', 'dest.changedmsg', 'dest.backup']) {
     const current = state.runtimeConfig.get(key);
     if (!current || typeof current !== 'string') continue;
     const result = state.chatDirectory.resolve(current);
@@ -1776,7 +1784,7 @@ async function setupMenu(jid, feature = '') {
     }
     return sendText(jid, lines.join('\n'));
   }
-  if (![...STORAGE_FEATURES, 'errors'].includes(feature)) throw new UserInputError('Fitur setup: statussave, backup, logs, changedmsg, errors.');
+  if (![...STORAGE_FEATURES, 'errors'].includes(feature)) throw new UserInputError('Fitur setup: backup, logs, changedmsg, errors.');
   return sendText(jid, [`*Setup ${feature}*`, 'Pilih satu tujuan aktif:', `• Grup: ,setup ${feature} group <nama-grup|jid>`, feature !== 'errors' ? `• Server: ,setup ${feature} local [path-absolut]\nTanpa path memakai root lokal/${feature}.` : 'Tujuan error: grup errormsg dalam community dev.', 'Tujuan lama tetap aktif sampai pilihan baru berhasil disimpan.'].filter(Boolean).join('\n'));
 }
 
@@ -1830,146 +1838,39 @@ async function handleFailure(error, { jid, text, messageId } = {}) {
   await logger.error('Operation failed', { jid, messageId, command: parseCommand(text || '')?.name, error: error.message, stack: error.stack });
 }
 
-async function archiveStatus(item, reply = null) {
-  const target = storageTarget('statussave');
-  const options = {
-    sock: state.sock, targetKey: target.key,
-    maxMediaBytes: state.runtimeConfig.statussaveSettings().maxMediaBytes,
-    write: async (entry, message, media) => {
-      const name = state.contactNames.get(entry.author) || '';
-      const text = statusCaption(message);
-      const caption = ['Status WhatsApp', `Kontak: ${name || displayPhoneFromJid(entry.author)}`, `Nomor: ${displayPhoneFromJid(entry.author)}`, `${entry.timestampSource === 'reply-received' ? 'Waktu diterima (waktu publikasi tidak tersedia)' : 'Waktu'}: ${formatWib(new Date(entry.timestamp).toISOString())}`, text].filter(Boolean).join('\n');
-      if (target.mode === 'local') {
-        return await state.localArchive.write(target.path, { identity: entry.author, name, timestamp: entry.timestamp, id: message.key.id, text,
-          media, metadata: { type: messageTypeName(message), caption, sourceKey: message.key, timestampSource: entry.timestampSource || 'published' } });
-      } else if (media) {
-        if (media.type === 'audioMessage' || media.type === 'stickerMessage') await sendText(target.jid, caption);
-        await sendDownloadedMedia(target.jid, media, { caption });
-      } else await sendText(target.jid, caption);
-    }
-  };
-  return reply ? state.statusInbox.archiveReply(reply, options) : state.statusInbox.archive(item.id, options);
-}
-
+// Status updates are only recorded in the status inbox; nothing saves them automatically.
 async function maybeSaveStatusMessage(message) {
-  try {
-    const item = await state.statusInbox.receive(message, state.sock);
-    if (item && state.runtimeConfig.statussaveSettings().enabled && state.statusSave.isWatched(item.author)) await archiveStatus(item);
-  } catch (error) { await handleFailure(error); }
+  try { await state.statusInbox.receive(message, state.sock); } catch (error) { await handleFailure(error); }
   return true;
 }
 
-async function resumeStatusAutoSave(author = null) {
-  if (!isBotEnabled() || !state.runtimeConfig.statussaveSettings().enabled) return;
-  for (const item of state.statusInbox.list(author)) {
-    if (!state.statusSave.isWatched(item.author)) continue;
-    try { await archiveStatus(item); } catch (error) { await handleFailure(error); }
-  }
-}
-
-async function showStatusContact(jid, input) {
-  if (!input) throw new UserInputError('Format: ,statussave list <nomor> atau ,statussave show <nomor>.');
-  const author = resolveStatusContact(input);
-  const items = state.statusInbox.list(author).sort((a, b) => a.timestamp - b.timestamp);
-  if (!items.length) return sendText(jid, botText('Belum ada status aktif nomor ini yang diterima bot.'));
-  const name = state.contactNames.get(author) || displayPhoneFromJid(author);
-  await sendText(jid, botText(`*Status ${name}*\n${items.length} status aktif, dari paling lama ke terbaru.`));
-  const target = state.runtimeConfig.storageTarget('statussave');
-  const counts = { success: 0, expired: 0, failed: 0 };
-  for (const item of items) {
-    try {
-      const current = state.statusInbox.list(author).find((candidate) => candidate.id === item.id);
-      const result = await presentStatus(current, {
-        sock: state.sock, localRoot: target.mode === 'local' ? target.path : undefined,
-        maxMediaBytes: state.runtimeConfig.statussaveSettings().maxMediaBytes,
-        sendText: (text) => sendText(jid, text),
-        sendMedia: (media, caption) => sendDownloadedMedia(jid, media, { caption })
-      });
-      counts[result]++;
-    } catch (error) { counts.failed++; await handleFailure(error); }
-  }
-  await sendText(jid, botText(`Status ditampilkan: ${counts.success} berhasil, ${counts.expired} kedaluwarsa/terhapus, ${counts.failed} gagal.`));
-}
-
-function resolveStatusContact(input) {
-  const watched = state.statusSave.list().find((item) => String(item.id) === String(input));
-  if (watched) return watched.jid;
-  return resolveDestinationInput(input).jid;
-}
-
-async function handleStatusBrowse(message, command) {
-  const jid = message.key.remoteJid;
-  let [action, ...args] = command.args;
-  if (action === 'active') {
-    const { flags, positional } = readCommandFlags(command.rawArgs, {
-      values: ['page'], legacyEquals: ['page'], strict: true
-    });
-    if (flags.page !== undefined && !/^\d+$/.test(flags.page)) throw new UserInputError('Gunakan -page dengan nomor halaman.');
-    let page = Math.max(1, Number(flags.page ?? 1));
-    args = positional.slice(1).map(({ value }) => value);
-    const author = args.length ? resolveStatusContact(args.join(' ')) : null;
-    const items = state.statusInbox.list(author).sort((a, b) => a.author.localeCompare(b.author) || a.timestamp - b.timestamp);
-    let target; try { target = storageTarget('statussave'); } catch { /* not set up yet */ }
-    const pages = Math.max(1, Math.ceil(items.length / 10));
-    page = Math.min(page, pages);
-    const lines = [`*Status aktif • ${page}/${pages}*`];
-    for (const item of items.slice((page - 1) * 10, page * 10)) {
-      const msg = reviveValue(item.message);
-      lines.push(`\n#${item.id} • ${state.contactNames.get(item.author) || displayPhoneFromJid(item.author)}`, `${messageTypeName(msg)} • ${formatWib(new Date(item.timestamp).toISOString())}`, target && item.saved.includes(target.key) ? 'Sudah tersimpan' : 'Belum tersimpan');
-    }
-    if (!items.length) lines.push('Belum ada status aktif yang diterima bot.');
-    lines.push('\n,statussave dump <id-status>', ',statussave dump all <nomor|nama-kontak>', ',statussave active [kontak] -page 2');
-    return sendText(jid, lines.join('\n'));
-  }
-  storageTarget('statussave');
-  let items;
-  if (!args.length) {
-    const quoted = extractQuotedMessage(message);
-    if (!quoted?.message) throw new UserInputError('Reply status atau gunakan ,statussave dump <id-status>|all <kontak>.');
-    quoted.key.remoteJid = 'status@broadcast';
-    const existing = state.statusInbox.list().find((item) => reviveValue(item.message).key.id === quoted.key.id && (!quoted.key.participant || reviveValue(item.message).key.participant === quoted.key.participant));
-    // A reply without publication time is archived separately, never advertised as an active status.
-    if (!existing) {
-      const content = unwrapMessage(message.message);
-      const context = Object.values(content || {}).find((node) => node?.contextInfo?.quotedMessage)?.contextInfo;
-      if (context?.remoteJid !== 'status@broadcast') throw new UserInputError('Reply ini tidak dikenali sebagai status. Gunakan ,statussave active dan pilih ID status.');
-      const result = await archiveStatus(null, quoted);
-      return sendText(jid, result === 'saved' ? 'Status reply sudah tersimpan.' : 'Status dari reply tersimpan. Waktu publikasi/kedaluwarsa tidak tersedia dari reply.');
-    }
-    items = [existing];
-  } else if (args[0] === 'all') {
-    if (args.length < 2) throw new UserInputError('Format: ,statussave dump all <nomor|nama-kontak>.');
-    items = state.statusInbox.list(resolveStatusContact(args.slice(1).join(' ')));
-  } else {
-    const item = state.statusInbox.list().find((entry) => entry.id === Number(args[0]));
-    items = item ? [item] : [];
-  }
-  if (!items.length) return sendText(jid, botText('Status aktif tidak tersedia atau sudah kedaluwarsa. Bot hanya dapat dump status yang diterimanya.'));
-  const counts = { success: 0, saved: 0, expired: 0, failed: 0 };
-  for (const item of items) {
-    try { counts[await archiveStatus(item)]++; }
-    catch (error) { counts.failed++; await handleFailure(error); }
-  }
-  await sendText(jid, botText(`Dump selesai: ${counts.success} berhasil, ${counts.saved} sudah tersimpan, ${counts.expired} kedaluwarsa, ${counts.failed} gagal.`));
-}
-
 async function runConfiguredBackup() {
-  const files = await runConfiguredBackupFiles();
-  ownerState.lastDataBackup = { at: Date.now(), files };
-  return files;
+  const { names, second } = await runConfiguredBackupFiles();
+  ownerState.lastDataBackup = { at: Date.now(), files: names, second };
+  return names;
 }
 
+// The main destination first; the optional second folder only after it succeeded, and a failure
+// there is logged and reported but does not fail the backup.
 async function runConfiguredBackupFiles() {
   const target = storageTarget('backup');
-  if (target.mode === 'group') return sendDataBackupToWhatsApp(botSender(), target.jid, { partSizeBytes: state.runtimeConfig.backupPartSizeBytes() });
   const files = await createDataBackupFiles(state.runtimeConfig.backupPartSizeBytes());
-  await fs.mkdir(target.path, { recursive: true });
-  for (const file of files) {
-    const dest = path.join(target.path, file.fileName);
-    await fs.writeFile(`${dest}.tmp`, file.buffer);
-    await fs.rename(`${dest}.tmp`, dest);
+  let names;
+  if (target.mode === 'group') names = await sendDataBackupToWhatsApp(botSender(), target.jid, { files });
+  else {
+    await writeBackupFiles(target.path, files);
+    names = files.map((file) => file.fileName);
   }
-  return files.map((file) => file.fileName);
+  const dir = state.runtimeConfig.backupDataDir2();
+  let second = null;
+  if (dir) {
+    try { await writeBackupFiles(dir, files); second = { dir, ok: true }; }
+    catch (error) {
+      second = { dir, ok: false, error: error.message };
+      await logger.error('Second data backup failed', { dir, error: error.message });
+    }
+  }
+  return { names, second };
 }
 
 async function writeChangedReport(messageKey, text, kind) {
@@ -3155,7 +3056,7 @@ async function handleClear(jid) {
 async function handleBackup(jid, command = { args: [] }) {
   if ((command.args[0] || '').toLowerCase() === 'auth') {
     const result = await runAuthBackup();
-    await sendText(jid, botText(`Backup auth selesai: ${result.name} (${formatBytes(result.size)})\nFolder: ${path.dirname(result.file)}\nSimpan ${Math.max(1, Number(APP_CONFIG.backup?.authKeep) || AUTH_BACKUP_KEEP)} terakhir.`));
+    await sendText(jid, botText(`Backup auth selesai: ${result.name} (${formatBytes(result.size)})\nFolder: ${path.dirname(result.file)}\nSimpan ${Math.max(1, Number(APP_CONFIG.backup?.authKeep) || AUTH_BACKUP_KEEP)} terakhir.${result.second ? (result.second.ok ? `\nSalinan kedua: ${result.second.dir}` : `\nSalinan kedua GAGAL: ${result.second.error}`) : ''}`));
     return;
   }
   storageTarget('backup');
@@ -3337,7 +3238,7 @@ async function handleConfigCommand(message, command, context) {
     let saved;
     if (def.type === 'destination') {
       saved = await state.runtimeConfig.setDestination(key, resolveDestinationInput(value, context.actorJid, { requireGroup: key === 'dest.errors' }));
-      const feature = key === 'dest.saved' ? 'statussave' : key.slice(5);
+      const feature = key.slice(5);
       if (STORAGE_FEATURES.includes(feature)) await state.runtimeConfig.setStorage(feature, 'group', saved);
     } else {
       saved = await state.runtimeConfig.set(key, value);
@@ -3393,78 +3294,6 @@ async function sendChangedMsgAllowList(jid, actorJid) {
     deleteItem: async (item) => {
       const deleted = await state.changedMessages.deleteAllowed(item.id);
       return `Changedmsg allowlist #${deleted.id} ${deleted.savedName} dihapus.`;
-    }
-  });
-}
-
-async function handleStatusSaveCommand(message, command, context) {
-  if (!context.isOwner) throw new UserInputError('Command ,statussave hanya bisa dipakai nomor yang terhubung ke session bot.');
-  const jid = message.key.remoteJid;
-  const action = (command.args[0] || '').toLowerCase();
-  if (!action) {
-    const enabled = state.runtimeConfig.statussaveSettings().enabled;
-    return sendText(jid, [`*Statussave • ${enabled ? 'otomatis aktif' : 'otomatis nonaktif'}*`,
-      `Tujuan: ${formatDestinationLine('saved')}`, `Nomor dipantau: ${state.statusSave.list().length}`,
-      '', '1. Tambahkan sekali: ,statussave add <nomor>',
-      '2. Status berikutnya tersimpan otomatis ke tujuan di atas.',
-      '3. Lihat seluruh status aktif di chat ini: ,statussave list <nomor>',
-      '', ',statussave list — daftar nomor', ',statussave on / off — atur auto-save',
-      ',statussave setup — ubah tujuan', 'Detail/command lanjutan: ,help statussave'].join('\n'));
-  }
-  if (action === 'on' || action === 'off') {
-    await state.runtimeConfig.set('statussave.enabled', action === 'on');
-    await sendText(jid, botText(`Penyimpanan status otomatis ${action === 'on' ? 'diaktifkan' : 'dinonaktifkan'}. Tujuan: ${formatDestinationLine('saved')}`));
-    if (action === 'on') await resumeStatusAutoSave();
-    return;
-  }
-  if (action === 'show' || (action === 'list' && command.args.length > 1)) return showStatusContact(jid, command.args.slice(1).join(' '));
-  if (action === 'active' || action === 'dump') return handleStatusBrowse(message, command);
-  if (action === 'setup') return handleSetup(message, { args: ['statussave', ...command.args.slice(1)] }, context);
-  if (action === 'list') {
-    await sendStatusSaveList(jid, context.actorJid);
-    return;
-  }
-  if (action === 'add') {
-    const input = command.args.slice(1).join(' ').trim();
-    if (!input) throw new UserInputError('Format: ,statussave add <nomor>');
-    const phoneJid = normalizePhoneToWhatsAppJid(input);
-    const existing = state.statusSave.list().find((item) => sameJid(item.jid, phoneJid));
-    const item = existing || await state.statusSave.add(input, context.actorJid);
-    invalidateListKind('statussave');
-    const enabled = state.runtimeConfig.statussaveSettings().enabled;
-    await sendText(jid, [`Nomor ${item.title} ${existing ? 'sudah terdaftar' : 'ditambahkan'}.`,
-      `Auto-save: ${enabled ? 'aktif; status baru tersimpan tanpa save manual' : 'nonaktif; ketik ,statussave on untuk mengaktifkan'}.`,
-      `Tujuan: ${formatDestinationLine('saved')}`, `Lihat isinya di WhatsApp: ,statussave list ${item.title}`].join('\n'));
-    try { storageTarget('statussave'); } catch { await setupMenu(jid, 'statussave'); }
-    await resumeStatusAutoSave(item.jid);
-    return;
-  }
-  if (action === 'del' || action === 'delete') {
-    const query = command.args.slice(1).join(' ').trim();
-    if (!query) throw new UserInputError('Format: ,statussave del <nomor|id>');
-    await requestConfirmation(jid, context.actorJid, {
-      title: `Hapus statussave "${query}"`,
-      description: 'Status WhatsApp dari nomor ini tidak lagi disimpan otomatis.',
-      execute: async () => {
-        const item = await state.statusSave.delete(query);
-        invalidateListKind('statussave');
-        await sendText(jid, botText(`Statussave #${item.id} ${item.title} dihapus.`));
-      }
-    });
-    return;
-  }
-  throw new UserInputError('Format: ,statussave add|list|show|del <nomor|id>, atau ,statussave on|off');
-}
-
-async function sendStatusSaveList(jid, actorJid) {
-  await sendReactionList(jid, actorJid, 'statussave', state.statusSave.list(), {
-    emptyText: 'Belum ada nomor statussave.',
-    formatItem: (item) => `#${item.id} - ${item.title} (${shortJid(item.jid)})`,
-    deleteTitle: (item) => `Hapus statussave #${item.id}`,
-    deleteDescription: 'Status WhatsApp dari nomor ini tidak lagi disimpan otomatis.',
-    deleteItem: async (item) => {
-      const deleted = await state.statusSave.delete(item.id);
-      return `Statussave #${deleted.id} ${deleted.title} dihapus.`;
     }
   });
 }
@@ -3637,6 +3466,9 @@ async function runCommand(message, command, context) {
     case 'jokes':
       await handleJokes(message, command);
       break;
+    case 'ai':
+      await handleAiCommand(message, command, context);
+      break;
     case 'kbbi':
       await handleKbbi(jid, command);
       break;
@@ -3806,9 +3638,6 @@ async function runCommand(message, command, context) {
       break;
     case 'changedmsg':
       await handleChangedMsgCommand(message, command, context);
-      break;
-    case 'statussave':
-      await handleStatusSaveCommand(message, command, context);
       break;
     case 'restore':
       await handleRestoreStart(message, command, context.actorJid);
@@ -4346,7 +4175,6 @@ async function connect() {
       await loadGroups(sock);
       await hydrateConfiguredDestinations();
       await resolveErrorGroup();
-      await resumeStatusAutoSave();
       await state.errorReporter.flush();
       state.typing?.attach(sock);
       applyBotRuntimeState();
@@ -4469,6 +4297,24 @@ async function handleWorkerOpen(runtime, sock) {
     name: sock.user?.name || worker.name
   });
   if (!worker.hasProfilePicture) await saveWorkerProfilePicture(worker, sock);
+}
+
+// The main account's own picture: fetched from WhatsApp (empty when its privacy hides it) and
+// kept in data/me-profile.jpg, refreshed at most every 6 hours.
+const MAIN_AVATAR_FILE = path.join(ROOT_DIR, 'data', 'me-profile.jpg');
+const MAIN_AVATAR_REFRESH_MS = 6 * 60 * 60 * 1000;
+let mainAvatarCheckedAt = 0;
+async function mainAvatar() {
+  const jid = state.sock && ownUserJid();
+  if (jid && Date.now() - mainAvatarCheckedAt > MAIN_AVATAR_REFRESH_MS) {
+    mainAvatarCheckedAt = Date.now();
+    try {
+      const url = await state.sock.profilePictureUrl(jid, 'image');
+      const response = url ? await fetch(url) : null;
+      if (response?.ok) await fs.writeFile(MAIN_AVATAR_FILE, Buffer.from(await response.arrayBuffer()));
+    } catch { /* no picture, or hidden by privacy */ }
+  }
+  return fs.readFile(MAIN_AVATAR_FILE).catch(() => null);
 }
 
 async function saveWorkerProfilePicture(worker, sock) {
@@ -5219,7 +5065,7 @@ async function setupImportant() {
           pushName: state.sock?.user?.name || state.sock?.user?.notify || '',
           phone: (ownUserJid() || '').split('@')[0] || '',
           status: state.connected ? 'online' : 'offline',
-          hasAvatar: false,
+          hasAvatar: Boolean(ownUserJid()),
           self: true
         },
         ...importantWorkers().map((worker) => ({
@@ -5235,7 +5081,7 @@ async function setupImportant() {
         ...[...importantWorkers(), ...stickerWorkers()].sort((a, b) => a.id - b.id).map((worker) => ({ id: worker.id, name: worker.name || '' }))
       ],
       avatar: async (id) => {
-        if (id === 'me') return null;
+        if (id === 'me') return mainAvatar();
         const worker = state.workerStore.get(id);
         return worker ? fs.readFile(state.workerStore.profilePath(worker)).catch(() => null) : null;
       },
@@ -5343,11 +5189,12 @@ async function runImportantRetention() {
 async function dashboardAction(action) {
   if (action === 'backup-auth') {
     const result = await runAuthBackup();
-    return `Backup auth dibuat: ${result.name} (${formatBytes(result.size)}).`;
+    return `Backup auth dibuat: ${result.name} (${formatBytes(result.size)}).${result.second ? (result.second.ok ? ` Salinan kedua: ${result.second.dir}.` : ` Salinan kedua GAGAL: ${result.second.error}`) : ''}`;
   }
   if (action === 'backup-data') {
     const files = await runConfiguredBackup();
-    return `Backup data selesai: ${files.join(', ')}.`;
+    const second = ownerState.lastDataBackup?.second;
+    return `Backup data selesai: ${files.join(', ')}.${second ? (second.ok ? ` Salinan kedua: ${second.dir}.` : ` Salinan kedua GAGAL: ${second.error}`) : ''}`;
   }
   if (action === 'clean-temp') {
     const removed = await cleanTempFiles();
@@ -5402,27 +5249,15 @@ async function handleTriggerCheck(worker, message) {
   const trigger = matchTrigger(event.text, notifyTriggers());
   if (trigger && await state.important?.store?.isPaused(worker.id, event.chat)) return;
   if (!trigger || !triggerLimiter.allow(`${worker.id}|${event.chat}`)) return;
-  const group = event.chat.endsWith('@g.us');
-  const senderPhone = displayPhoneFromJid(event.senderAlt || event.sender) || '';
+  const base = webBaseUrl(state.runtimeConfig?.webPublicUrl?.(), os.hostname(), IMPORTANT_PORT);
   const text = formatTriggerAlert({
     trigger,
-    worker: { id: worker.id, name: worker.name || '', phone: worker.phone ? displayPhoneFromJid(`${worker.phone}@s.whatsapp.net`) : '' },
-    sender: { name: event.pushName || '', phone: senderPhone },
-    group: group ? await triggerGroupName(worker.id, event.chat) : '',
-    ts: event.ts || Date.now(),
-    preview: event.text
+    worker: { id: worker.id },
+    link: messageLink(base, { workerId: worker.id, chat: event.chat, id: event.id, ts: event.ts || ts })
   });
   if (!await notifyViaSecond(text)) {
     await logger.warn('Trigger not delivered: no connected second worker', { workerId: worker.id, trigger });
   }
-}
-
-async function triggerGroupName(workerId, jid) {
-  const stored = await state.important?.store?.chat(workerId, jid).catch(() => null);
-  if (stored?.name) return stored.name;
-  const runtime = workerRuntimes.get(workerId);
-  const subject = runtime?.scope?.state?.groups?.get?.(jid)?.subject;
-  return subject || 'Grup';
 }
 
 // Sends `text` from the second worker to the main account's own number, so the phone rings.
@@ -5945,8 +5780,6 @@ async function main() {
   await state.runtimeConfig.load();
   state.changedMessages = new ChangedMessageStore();
   await state.changedMessages.load();
-  state.statusSave = new StatusSaveStore();
-  await state.statusSave.load();
   state.statusInbox = await new StatusInbox(path.join(ROOT_DIR, 'data', 'status-inbox.json')).load();
   try { state.contactNames = new Map(Object.entries(JSON.parse(await fs.readFile(path.join(ROOT_DIR, 'data', 'contact-names.json'), 'utf8')))); } catch (error) {
     if (error.code !== 'ENOENT') await logger.warn('contact-names.json unreadable; starting empty', { error: error.message });
@@ -6062,7 +5895,7 @@ process.on('uncaughtException', (error) => {
     .finally(() => shutdown('uncaughtException', 1));
 });
 
-export { collectDashboardStatus, backupSettings, setBackupSettings, deleteForEveryoneFromWeb, deliverWebhookMessage, webhookAdmin, composeFromWeb, sendStickerFromWeb, sendGifFromWeb, state, workerRuntimes, workerScope, createWorkerScope, onWorkerMessageUpsert, onWorkerReactions, onGameMessagesArrived, onMessageUpsert, onMessagesReaction, onMessagesUpdate, handleSetup, handleFailure, storageTarget, archiveStatus, handleStatusBrowse, resolveErrorGroup, runConfiguredBackup, expireListeningSessions, rememberContacts };
+export { collectDashboardStatus, backupSettings, setBackupSettings, deleteForEveryoneFromWeb, deliverWebhookMessage, webhookAdmin, composeFromWeb, sendStickerFromWeb, sendGifFromWeb, state, workerRuntimes, workerScope, createWorkerScope, onWorkerMessageUpsert, onWorkerReactions, onGameMessagesArrived, onMessageUpsert, onMessagesReaction, onMessagesUpdate, handleSetup, handleFailure, storageTarget, resolveErrorGroup, runConfiguredBackup, expireListeningSessions, rememberContacts };
 
 if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) main().catch(async (error) => {
   await logger.error('Fatal startup error', { error: error.message });

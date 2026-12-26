@@ -100,15 +100,23 @@ export class StickerLibrary extends EventEmitter {
   get indexFile() { return path.join(this.root, 'index.enc'); }
   file(id, audio = false) { return path.join(this.root, 'files', `${id}${audio ? '.audio' : ''}.enc`); }
 
+  // A missing index is never cached: it can mean the disk is not mounted yet, and a cached empty
+  // index would overwrite the real one on the first save after the disk comes back. Any other read
+  // error throws instead of starting from empty, so a damaged index is not replaced either.
   async load() {
     if (this.data) return this.data;
-    let data = emptyData();
+    let saved;
     try {
-      const saved = this.vault.decryptJson(await fs.readFile(this.indexFile));
-      data = Object.fromEntries(Object.entries(data).map(([key, empty]) => [key, saved[key] || empty]));
+      saved = this.vault.decryptJson(await fs.readFile(this.indexFile));
     } catch (error) {
-      if (error.code !== 'ENOENT') this.emit('warn', { error: error.message });
+      if (error.code === 'ENOENT') {
+        this.byPrint = new Map();
+        return emptyData();
+      }
+      this.emit('warn', { error: error.message });
+      throw error;
     }
+    const data = Object.fromEntries(Object.entries(emptyData()).map(([key, empty]) => [key, saved[key] || empty]));
     if (!this.data) {
       this.byPrint = new Map(Object.entries(data.prints).map(([id, print]) => [print, id]));
       this.data = data;

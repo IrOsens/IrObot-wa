@@ -15,9 +15,8 @@ import { UserInputError } from '../src/errors.js';
 import { persistRecordedEntries, recordMessageEntry, sendRecordedEntries } from '../src/recordedMessages.js';
 import { parseTaskRecordingArgs, TaskRecorder, TaskScheduler, createTask, formatTaskList, listTasks, previewTask, renumberTasks, updateTaskState } from '../src/tasks.js';
 import { parseTextSticker, makeTextSticker } from '../src/textSticker.js';
-import { state, onMessageUpsert, onMessagesReaction, handleFailure, handleSetup, expireListeningSessions, resolveErrorGroup, onMessagesUpdate, handleStatusBrowse, runConfiguredBackup } from '../src/index.js';
+import { state, onMessageUpsert, onMessagesReaction, handleFailure, expireListeningSessions, resolveErrorGroup, onMessagesUpdate, runConfiguredBackup } from '../src/index.js';
 import { ChangedMessageStore } from '../src/changedMessages.js';
-import { StatusSaveStore } from '../src/statusSave.js';
 import { SaveRecorder } from '../src/saved.js';
 import { AnticallStore } from '../src/anticall.js';
 import { CommandAccessStore } from '../src/commandAccess.js';
@@ -31,16 +30,17 @@ test('storage migrates legacy destinations, validates local paths, and keeps one
   const dir = await tmp();
   try {
     const config = new RuntimeConfigStore(path.join(dir, 'config.json')); await config.load();
-    assert.equal(config.storageTarget('statussave').mode, 'group');
+    assert.equal(config.storageTarget('backup').mode, 'group');
     await config.set('storage.root', dir);
-    await config.setStorage('statussave', 'local');
-    assert.deepEqual(config.storageTarget('statussave'), { mode: 'local', path: path.join(dir, 'statussave') });
-    await assert.rejects(config.setStorage('statussave', 'local', 'relative'), UserInputError);
-    assert.equal(config.storageTarget('statussave').mode, 'local');
-    await config.setStorage('statussave', 'group', { jid: '123@g.us', savedName: 'saved' });
-    assert.equal(config.storageTarget('statussave').mode, 'group');
+    await config.setStorage('logs', 'local');
+    assert.deepEqual(config.storageTarget('logs'), { mode: 'local', path: path.join(dir, 'logs') });
+    await assert.rejects(config.setStorage('logs', 'local', 'relative'), UserInputError);
+    assert.equal(config.storageTarget('logs').mode, 'local');
+    await config.setStorage('logs', 'group', { jid: '123@g.us', savedName: 'logs' });
+    assert.equal(config.storageTarget('logs').mode, 'group');
     const reloaded = new RuntimeConfigStore(config.filePath); await reloaded.load();
-    assert.equal(reloaded.destination('saved').jid, '123@g.us');
+    assert.equal(reloaded.destination('logs').jid, '123@g.us');
+    assert.throws(() => config.storageTarget('statussave'), UserInputError);
   } finally { await fs.rm(dir, { recursive: true, force: true }); }
 });
 
@@ -222,9 +222,7 @@ test('bot integration: local status, owner listening, prompt priority, error rou
     const sent = []; let id = 0;
     state.sock = { user: { id: phone }, sendMessage: async (jid, content) => { const message = { key: { remoteJid: jid, id: `sent-${++id}`, fromMe: true } }; sent.push({ jid, content, key: message.key }); return message; } };
     state.runtimeConfig = new RuntimeConfigStore(path.join(dir, 'config.json')); await state.runtimeConfig.load();
-    await state.runtimeConfig.setStorage('statussave', 'local', path.join(dir, 'statussave'));
     await state.runtimeConfig.set('changedmsg.enabled', false);
-    state.statusSave = new StatusSaveStore(path.join(dir, 'watched.json')); await state.statusSave.load(); await state.statusSave.add(phone);
     state.statusInbox = await new StatusInbox(path.join(dir, 'inbox.json')).load();
     state.saveRecorder = new SaveRecorder({ file: path.join(dir, 'saves.json'), mediaDir: path.join(dir, 'media') });
     state.taskRecorder = new TaskRecorder(); state.anticall = new AnticallStore(path.join(dir, 'anticall.json'), path.join(dir, 'anticall')); await state.anticall.load();
@@ -233,7 +231,7 @@ test('bot integration: local status, owner listening, prompt priority, error rou
     state.pdfSessions = emptySessions; state.toVideoSessions = emptySessions; state.stimpaSessions = emptySessions; state.qrSessions = emptySessions; state.restoreSessions = emptySessions;
     state.contactNames.set(phone, 'Contact Test');
     await onMessageUpsert({ messages: [status('integration')] });
-    assert.equal(sent.length, 0); assert.equal(state.statusInbox.list()[0].saved.length, 1);
+    assert.equal(sent.length, 0); assert.equal(state.statusInbox.list()[0].saved.length, 0, 'statuses are never saved automatically');
     const own = (text, fromMe = true) => ({ key: { remoteJid: '9@g.us', participant: fromMe ? phone : 'other@s.whatsapp.net', id: `in-${++id}`, fromMe }, message: { conversation: text } });
     await onMessageUpsert({ messages: [own(',save demo')] });
     const prompt = sent.at(-1);
@@ -248,19 +246,9 @@ test('bot integration: local status, owner listening, prompt priority, error rou
     await handleFailure(new Error('download failed'), { jid: '9@g.us' });
     assert.equal(sent.length, before); assert.equal(errors.length, 1);
     await handleFailure(new UserInputError('Format salah'), { jid: '9@g.us' }); assert.equal(sent.at(-1).content.text, '⚠️ Format salah');
-    await handleSetup({ key: { remoteJid: phone } }, { args: ['statussave', 'group', '123@g.us'] }, { isOwner: true, actorJid: phone });
-    assert.equal(state.runtimeConfig.storageTarget('statussave').mode, 'group');
     state.groups.set('dev@g.us', { id: 'dev@g.us', subject: 'dev' });
     state.groups.set('err@g.us', { id: 'err@g.us', subject: 'errormsg', linkedParent: 'dev@g.us' });
     await resolveErrorGroup(); assert.equal(state.runtimeConfig.destination('errors').jid, 'err@g.us');
-    await onMessageUpsert({ messages: [status('group-save')] });
-    assert.equal(sent.at(-1).jid, '123@g.us');
-    assert.ok(sent.at(-1).content.text.includes('Status WhatsApp'));
-    await handleStatusBrowse({ key: { remoteJid: phone } }, { args: ['active', phone] });
-    assert.ok(sent.at(-1).content.text.includes('Status aktif'));
-    const cached = state.statusInbox.list().find((item) => item.key.endsWith(':group-save'));
-    await handleStatusBrowse({ key: { remoteJid: phone } }, { args: ['dump', String(cached.id)] });
-    assert.ok(sent.at(-1).content.text.includes('1 sudah tersimpan'));
     state.changedMessages = new ChangedMessageStore(path.join(dir, 'changed.json')); await state.changedMessages.load();
     await state.runtimeConfig.set('changedmsg.enabled', true);
     await state.runtimeConfig.setStorage('logs', 'local', path.join(dir, 'logs'));
@@ -279,10 +267,28 @@ test('bot integration: local status, owner listening, prompt priority, error rou
     assert.equal(sent.length, beforeMirror);
     const backupRoot = await tmp();
     try {
+      // One parent folder: <root>/backup and <root>/auth-backup are created, or reused when they exist.
+      await fs.mkdir(path.join(backupRoot, 'backup'), { recursive: true });
       await state.runtimeConfig.setStorage('backup', 'local', backupRoot);
+      assert.equal(state.runtimeConfig.backupRoot(), backupRoot);
+      assert.equal(state.runtimeConfig.backupAuthDir(), path.join(backupRoot, 'auth-backup'));
+      assert.ok((await fs.stat(path.join(backupRoot, 'auth-backup'))).isDirectory());
       const files = await runConfiguredBackup();
-      assert.ok(files[0].endsWith('.zip')); assert.ok((await fs.stat(path.join(backupRoot, files[0]))).size > 0);
+      assert.ok(files[0].endsWith('.zip')); assert.ok((await fs.stat(path.join(backupRoot, 'backup', files[0]))).size > 0);
       assert.equal(sent.length, beforeMirror);
+      // Optional second parent folder: a copy after the main one; a bad second folder never fails the backup.
+      const second = path.join(backupRoot, 'disk2');
+      await state.runtimeConfig.set('backup.root2', second);
+      assert.equal(state.runtimeConfig.backupDataDir2(), path.join(second, 'backup'));
+      const again = await runConfiguredBackup();
+      assert.ok((await fs.stat(path.join(second, 'backup', again[0]))).size > 0);
+      await state.runtimeConfig.set('backup.root2', path.join(backupRoot, 'disk2b'));
+      await fs.rm(path.join(backupRoot, 'disk2b'), { recursive: true });
+      await fs.writeFile(path.join(backupRoot, 'disk2b'), 'not a folder');
+      assert.ok((await runConfiguredBackup())[0].endsWith('.zip'));
+      await assert.rejects(state.runtimeConfig.set('backup.root2', path.join(path.dirname(state.runtimeConfig.filePath), 'inside')), UserInputError);
+      await state.runtimeConfig.set('backup.root2', '');
+      assert.equal(state.runtimeConfig.backupDataDir2(), '');
     } finally { await fs.rm(backupRoot, { recursive: true, force: true }); }
     await state.runtimeConfig.set('changedmsg.enabled', false);
     await onMessageUpsert({ messages: [own(',anticall new')] });
@@ -295,29 +301,6 @@ test('bot integration: local status, owner listening, prompt priority, error rou
     await onMessageUpsert({ messages: [own(',save expire')] });
     state.sessionPrompts.get('9@g.us').lastActivity = Date.now() - 1800001;
     await expireListeningSessions(); assert.equal(state.saveRecorder.has('9@g.us'), false);
-    await state.runtimeConfig.setStorage('statussave', 'local', path.join(dir, 'statussave'));
-    await onMessageUpsert({ messages: [own(',statussave off')] });
-    const pending = status('off-pending');
-    await onMessageUpsert({ messages: [pending] });
-    const queued = state.statusInbox.list().find((item) => item.key.endsWith(':off-pending'));
-    assert.equal(queued.saved.length, 0);
-    await onMessageUpsert({ messages: [own(`,statussave add ${phone}`)] });
-    assert.equal(state.statusSave.list().length, 1);
-    assert.ok(sent.some((item) => item.content.text?.includes('sudah terdaftar')));
-    assert.equal(queued.saved.length, 0, 'add must respect auto-save off');
-    await onMessageUpsert({ messages: [own(',statussave on')] });
-    assert.equal(queued.saved.length, 1, 'on saves pending active statuses automatically');
-    const receipts = [...queued.saved];
-    for (const command of ['list', 'show']) {
-      const beforeShow = sent.length;
-      await onMessageUpsert({ messages: [own(`,statussave ${command} ${phone}`)] });
-      const shown = sent.slice(beforeShow);
-      assert.ok(shown.some((item) => item.content.text === 'Status test'));
-      assert.ok(shown.every((item) => item.jid === '9@g.us'));
-      assert.deepEqual(queued.saved, receipts);
-    }
-    await onMessageUpsert({ messages: [own(',statussave')] });
-    assert.ok(sent.at(-1).content.text.includes('otomatis aktif'));
     setErrorSink(null);
   } finally { await fs.rm(dir, { recursive: true, force: true }); }
 });

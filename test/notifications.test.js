@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { NotifyLimiter, formatTriggerAlert, matchTrigger, parseTriggers } from '../src/notifications.js';
+import { NotifyLimiter, formatTriggerAlert, matchTrigger, messageLink, parseTriggers, webBaseUrl } from '../src/notifications.js';
 import { RECORDING_SERVICES, WORKER_DEFAULT_COMMANDS, collectsOnlyStickers, findWorkerService, recordsChats, workerCommandAllowed, workerPublicCommandAllowed } from '../src/workerServices.js';
 import { ReminderScheduler } from '../src/reminders.js';
 import { BotStateStore } from '../src/botState.js';
@@ -25,21 +25,18 @@ test('matchTrigger: whole words, any case', () => {
   assert.equal(matchTrigger('', ['paket']), null);
 });
 
-test('formatTriggerAlert names the trigger, worker, sender, group and time', () => {
-  const text = formatTriggerAlert({
-    trigger: 'paket',
-    worker: { id: 2, name: 'Toko', phone: '+62 812-3456' },
-    sender: { name: 'Budi', phone: '+62 811' },
-    group: 'Keluarga',
-    ts: Date.parse('2026-12-19T07:05:00Z'),
-    preview: 'paket   sudah\nsampai'
-  });
-  assert.match(text, /^🔔 Trigger "paket"$/m);
-  assert.match(text, /^Worker: Toko \(\+62 812-3456\) · #2$/m);
-  assert.match(text, /^Dari: Budi \(\+62 811\) di grup Keluarga$/m);
-  assert.match(text, /^Jam: 19 Des 2026,? 14:05 WIB$/m);
-  assert.match(text, /\n\npaket sudah sampai$/);
-  assert.match(formatTriggerAlert({ trigger: 'x', worker: { id: 3 }, sender: { phone: '+62 1' } }), /^Dari: \+62 1$/m);
+test('formatTriggerAlert is short: trigger, worker id and a link, nothing else', () => {
+  const link = messageLink('http://minipc:8790', { workerId: 2, chat: '120@g.us', id: 'ABC', ts: 1700 });
+  assert.equal(link, 'http://minipc:8790/?w=2&chat=120%40g.us&msg=ABC&t=1700');
+  const text = formatTriggerAlert({ trigger: 'paket', worker: { id: 2, name: 'Toko', phone: '+62 812' }, link });
+  assert.equal(text, `🔔 Trigger "paket"\nWorker #2\n${link}`);
+  assert.doesNotMatch(text, /Toko|812/);
+});
+
+test('webBaseUrl uses the configured address, else the host name and port', () => {
+  assert.equal(webBaseUrl('', 'minipc', 8790), 'http://minipc:8790');
+  assert.equal(webBaseUrl('100.64.0.2:8790/', 'minipc', 8790), 'http://100.64.0.2:8790');
+  assert.equal(webBaseUrl('https://bot.ts.net', 'minipc', 8790), 'https://bot.ts.net');
 });
 
 test('NotifyLimiter allows one per key per window', () => {

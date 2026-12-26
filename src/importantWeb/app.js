@@ -2,6 +2,7 @@ import { $, ICONS, api, bindLogin, button, confirmDialog, el, formatBytes, icon,
 import { createStickerPanel } from './sticker-ui.js';
 import { createAssistant } from './assistant.js';
 import { createStats } from './stats.js';
+import { mergeLatest } from './merge.js';
 
 const state = {
   workers: [],
@@ -151,62 +152,97 @@ $('logout').addEventListener('click', async () => {
   showLogin();
 });
 
-// ---------- workers ----------
-// The worker tabs can be folded away with the arrow at their right; the main account's tab
-// stays (and so does the open tab). The choice is kept in localStorage so it survives reloads.
-function tabsHidden() {
-  return $('tabs').classList.contains('workers-hidden');
+// ---------- privacy blur (eye icon) ----------
+// normal -> chat list blurred -> list and everything in the chat blurred (hover shows) -> normal.
+const PRIVACY = [
+  { cls: '', label: 'Sembunyikan daftar chat', path: '<path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/>' },
+  { cls: 'blur-list', label: 'Sembunyikan isi chat (hover untuk melihat)', path: '<path d="M10.7 5.1A10 10 0 0 1 12 5c6.5 0 10 7 10 7a17 17 0 0 1-2.2 3M6.6 6.6A17 17 0 0 0 2 12s3.5 7 10 7a9.7 9.7 0 0 0 5.4-1.6M2 2l20 20"/><path d="M9.9 9.9a3 3 0 0 0 4.2 4.2"/>' },
+  { cls: 'blur-list blur-chat', label: 'Tampilkan semua', path: '<path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/><path d="M3 21 21 3"/>' }
+];
+let privacyMode = Number(sessionStorage.getItem('iw-privacy')) || 0;
+function applyPrivacy() {
+  const mode = PRIVACY[privacyMode];
+  $('app').classList.remove('blur-list', 'blur-chat');
+  for (const name of mode.cls.split(' ').filter(Boolean)) $('app').classList.add(name);
+  const button = $('privacy');
+  button.replaceChildren(icon(mode.path));
+  button.title = mode.label;
+  button.setAttribute('aria-label', mode.label);
+  button.setAttribute('aria-pressed', String(privacyMode > 0));
+  document.querySelectorAll('.peek').forEach((node) => node.classList.remove('peek'));
+  sessionStorage.setItem('iw-privacy', String(privacyMode));
 }
-function applyTabsHidden(hidden) {
-  const button = $('toggle-tabs');
-  $('tabs').classList.toggle('workers-hidden', hidden);
-  button.setAttribute('aria-expanded', String(!hidden));
-  const label = hidden ? 'Tampilkan worker' : 'Sembunyikan worker';
-  button.setAttribute('aria-label', label);
-  button.title = label;
-  button.replaceChildren(icon(hidden ? '<path d="m9 18 6-6-6-6"/>' : '<path d="m15 18-6-6 6-6"/>'));
-}
-applyTabsHidden(localStorage.getItem('iw-tabs-hidden') === '1');
-$('toggle-tabs').addEventListener('click', () => {
-  const hidden = !tabsHidden();
-  localStorage.setItem('iw-tabs-hidden', hidden ? '1' : '0');
-  applyTabsHidden(hidden);
-});
+$('privacy').addEventListener('click', () => { privacyMode = (privacyMode + 1) % PRIVACY.length; applyPrivacy(); });
+// Touch has no hover: the first tap on a blurred item only reveals it.
+document.addEventListener('click', (event) => {
+  if (!privacyMode || !matchMedia('(hover: none)').matches) return;
+  const item = event.target.closest?.('.chat-list li, .msg, .sticker-panel img, .sticker-panel canvas, .sticker-panel video');
+  document.querySelectorAll('.peek').forEach((node) => { if (node !== item) node.classList.remove('peek'); });
+  if (item && !item.classList.contains('peek')) { item.classList.add('peek'); event.preventDefault(); event.stopPropagation(); }
+}, true);
+applyPrivacy();
 
+// ---------- workers ----------
 function workerName(worker) {
   return worker.name || prettyNumber(worker.phone) || `Worker #${worker.id}`;
 }
 const workerInfo = (worker) => [worker.id === 'me' ? '' : `#${worker.id}`, prettyNumber(worker.phone)].filter(Boolean).join(' · ');
 
-function renderTabs() {
-  const tabs = $('tabs');
-  const focused = tabs.contains(document.activeElement) ? document.activeElement.dataset.worker : null;
-  tabs.replaceChildren();
-  for (const worker of state.workers) {
-    const tab = el('button', `tab${worker.id === state.workerId ? ' active' : ''}`);
-    tab.append(avatar(worker.hasAvatar ? `/api/w/${worker.id}/avatar` : '', worker.name || worker.phone, `w${worker.id}`));
-    const name = el('span', 'tab-name');
-    name.append(el('strong', '', worker.name || prettyNumber(worker.phone)));
-    if (worker.id === state.workerId) name.append(el('small', '', workerInfo(worker)));
-    tab.append(name, el('span', `dot${worker.status === 'online' ? ' online' : ''}`));
-    tab.dataset.worker = worker.id;
-    tab.setAttribute('aria-pressed', String(worker.id === state.workerId));
-    tab.title = `${workerName(worker)} · ${workerInfo(worker)} · ${worker.status}`;
-    tab.addEventListener('click', () => selectWorker(worker.id));
-    tabs.append(tab);
-    if (tab.dataset.worker === focused) tab.focus({ preventScroll: true });
-  }
-  // Many workers: the row scrolls sideways; keep the open one in view.
-  tabs.querySelector('.tab.active')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+// The account switch sits left of the title: the button shows the open account, and a click opens
+// a menu with the main account and the workers. Every fresh open starts on the main account.
+function accountItem(worker, active) {
+  const item = el('button', `account-item${active ? ' active' : ''}`);
+  item.type = 'button';
+  item.setAttribute('role', 'menuitemradio');
+  item.setAttribute('aria-checked', String(active));
+  item.dataset.worker = worker.id;
+  item.append(avatar(worker.hasAvatar ? `/api/w/${worker.id}/avatar` : '', worker.name || worker.phone, `w${worker.id}`));
+  const name = el('span', 'tab-name');
+  name.append(el('strong', '', workerName(worker)), el('small', '', workerInfo(worker)));
+  item.append(name, el('span', `dot${worker.status === 'online' ? ' online' : ''}`));
+  return item;
 }
 
-// A mouse wheel scrolls the worker row sideways (touch and trackpads already do).
-$('tabs').addEventListener('wheel', (event) => {
-  const tabs = event.currentTarget;
-  if (tabs.scrollWidth <= tabs.clientWidth || Math.abs(event.deltaX) > Math.abs(event.deltaY)) return;
-  tabs.scrollLeft += event.deltaY;
-  event.preventDefault();
-}, { passive: false });
+function setAccountMenu(open) {
+  $('account-menu').hidden = !open;
+  $('account-btn').setAttribute('aria-expanded', String(open));
+}
+
+function renderTabs() {
+  const named = state.workers.find((item) => item.id === state.workerId);
+  const title = named ? workerName(named) : '';
+  $('app-title').textContent = title || 'Log chat';
+  document.title = title ? `IrOBot · ${title}` : 'IrOBot · Log chat';
+  const menu = $('account-menu');
+  const current = state.workers.find((item) => item.id === state.workerId);
+  const button = $('account-btn');
+  button.replaceChildren();
+  if (current) {
+    button.append(avatar(current.hasAvatar ? `/api/w/${current.id}/avatar` : '', current.name || current.phone, `w${current.id}`));
+    button.title = `${workerName(current)} · ganti akun`;
+  }
+  menu.replaceChildren();
+  for (const worker of state.workers) {
+    const item = accountItem(worker, worker.id === state.workerId);
+    item.title = `${workerName(worker)} · ${workerInfo(worker)} · ${worker.status}`;
+    item.addEventListener('click', () => {
+      setAccountMenu(false);
+      if (worker.id !== state.workerId) selectWorker(worker.id);
+    });
+    menu.append(item);
+  }
+}
+
+$('account-btn').addEventListener('click', (event) => {
+  event.stopPropagation();
+  setAccountMenu($('account-menu').hidden);
+});
+document.addEventListener('click', (event) => {
+  if (!$('account-menu').hidden && !$('account-menu').contains(event.target)) setAccountMenu(false);
+});
+document.addEventListener('keydown', (event) => {
+  if (event.key === 'Escape' && !$('account-menu').hidden) { setAccountMenu(false); $('account-btn').focus(); }
+});
 
 async function selectWorker(id) {
   state.workerId = id;
@@ -632,11 +668,9 @@ async function loadMessages({ scroll = 'keep', before = null, date = '', anchor 
     state.messages = [...data.messages.filter((item) => !known.has(item.id)), ...state.messages];
     state.hasMore = data.hasMore;
   } else {
-    const first = data.messages[0];
-    const older = state.messages.filter((item) => first
-      && (item.ts < first.ts || (item.ts === first.ts && item.id < first.id)));
-    state.messages = [...older, ...data.messages];
-    if (!older.length) state.hasMore = data.hasMore;
+    const merged = mergeLatest(state.messages, data.messages, data.hasMore, state.hasMore);
+    state.messages = merged.messages;
+    state.hasMore = merged.hasMore;
   }
   renderMessages(scroll);
   const last = state.messages.at(-1);
@@ -1408,11 +1442,11 @@ $('trigger-form').addEventListener('submit', async (event) => {
 });
 
 // /?w=<worker>&chat=<jid> opens that chat.
-async function openChatLink(workerId, chat) {
+async function openChatLink(workerId, chat, msg = '', ts = 0) {
   const id = workerId === 'me' ? 'me' : Number(workerId);
   if (!state.workers.some((item) => item.id === id)) return;
   if (state.workerId !== id) await selectWorker(id);
-  await openChat(chat);
+  await openChat(chat, msg && ts > 0 ? { anchor: { id: msg, ts, chat } } : {});
 }
 
 // ---------- worker service switch ----------
@@ -1678,7 +1712,7 @@ async function boot() {
   $('login').hidden = true;
   $('app').hidden = false;
   if (!state.workers.length) {
-    $('tabs').replaceChildren(el('span', '', 'Belum ada worker dengan service important.'));
+    $('account-menu').replaceChildren(el('span', '', 'Belum ada worker dengan service important.'));
     $('open-search').disabled = true;
     $('open-settings').disabled = true;
     chatFeedback('Belum ada worker untuk ditampilkan.');
@@ -1688,15 +1722,15 @@ async function boot() {
   $('open-search').disabled = false;
   $('open-settings').disabled = false;
   $('last-live').textContent = '';
-  const savedId = localStorage.getItem('iw-worker');
-  const saved = savedId === 'me' ? 'me' : Number(savedId);
+  // Always start on the main account; only a chat link may point at a worker.
+  const start = state.workers.some((item) => item.id === 'me') ? 'me' : state.workers[0].id;
   const link = new URLSearchParams(location.search);
   if (link.get('w') && link.get('chat')) {
     history.replaceState(null, '', location.pathname);
-    await selectWorker(state.workers.some((item) => item.id === saved) ? saved : state.workers[0].id);
-    await openChatLink(link.get('w'), link.get('chat'));
+    await selectWorker(start);
+    await openChatLink(link.get('w'), link.get('chat'), link.get('msg') || '', Number(link.get('t')) || 0);
   } else {
-    await selectWorker(state.workers.some((item) => item.id === saved) ? saved : state.workers[0].id);
+    await selectWorker(start);
   }
   connectEvents();
 }
@@ -1726,10 +1760,12 @@ function setReply(message) {
   $('compose-reply-name').textContent = message.fromMe ? 'Kamu' : nameFor(message.sender, message.pushName);
   $('compose-reply-text').textContent = message.text || kindLabel(message.kind);
   $('compose-text').focus();
+  assistant.setFocus({ id: message.id, ts: message.ts, name: $('compose-reply-name').textContent, text: $('compose-reply-text').textContent });
 }
 
 function clearReply() {
   state.replyTo = null;
+  assistant.setFocus(null);
   $('compose-reply').hidden = true;
 }
 

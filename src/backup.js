@@ -1,3 +1,5 @@
+import fs from 'node:fs/promises';
+import path from 'node:path';
 import {
   AUTO_DAILY_BACKUP,
   BACKUP_PART_SIZE_BYTES,
@@ -23,7 +25,7 @@ export async function createDataBackupFiles(partSizeBytes = BACKUP_PART_SIZE_BYT
 export async function sendDataBackupToWhatsApp(sender, destinationJid, options = {}) {
   if (!sender?.sendMessage) throw new Error('Socket WhatsApp belum siap untuk backup.');
   if (!destinationJid) throw new Error('Destination backup belum diset. Gunakan ,config set dest.backup <group|nomor>.');
-  const files = await createDataBackupFiles(options.partSizeBytes);
+  const files = options.files || await createDataBackupFiles(options.partSizeBytes);
   for (const file of files) {
     await sender.sendMessage(destinationJid, {
       document: file.buffer,
@@ -33,6 +35,16 @@ export async function sendDataBackupToWhatsApp(sender, destinationJid, options =
     });
   }
   return files.map((file) => file.fileName);
+}
+
+// Writes the backup parts into a folder (created when missing); each file appears only when complete.
+export async function writeBackupFiles(dir, files) {
+  await fs.mkdir(dir, { recursive: true });
+  for (const file of files) {
+    const dest = path.join(dir, file.fileName);
+    await fs.writeFile(`${dest}.tmp`, file.buffer);
+    await fs.rename(`${dest}.tmp`, dest);
+  }
 }
 
 export class DailyBackupScheduler {

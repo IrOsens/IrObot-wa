@@ -80,15 +80,40 @@ function findIssues(data) {
 }
 
 function renderVerdict(data) {
-  const issues = findIssues(data);
+  const all = findIssues(data);
+  const hidden = dismissed();
+  for (const text of [...hidden]) if (!all.some(([, issue]) => issue === text)) hidden.delete(text);
+  saveDismissed(hidden);
+  const issues = all.filter(([, text]) => !hidden.has(text));
   const tone = issues.some(([level]) => level === 'bad') ? 'bad' : issues.length ? 'warn' : 'ok';
   $('verdict').className = `verdict ${tone}`;
   $('verdict-icon').replaceChildren(icon({ ok: ICONS.check, warn: ICONS.warn, bad: ICONS.close }[tone]));
+  const muted = all.length - issues.length;
   $('verdict-title').textContent = issues.length ? `${issues.length} hal perlu dicek` : 'Semua berjalan normal';
   const online = data.accounts.filter((account) => account.connected).length;
-  $('verdict-sub').textContent = `${data.bot.enabled ? 'Bot aktif' : 'Bot di-pause'} ${duration(data.bot.uptime)}, ${online} dari ${data.accounts.length} akun terhubung.`;
-  $('verdict-issues').replaceChildren(...issues.map(([level, text]) => el('li', level, text)));
+  $('verdict-sub').textContent = `${data.bot.enabled ? 'Bot aktif' : 'Bot di-pause'} ${duration(data.bot.uptime)} · ${online}/${data.accounts.length} akun terhubung${muted ? ` · ${muted} disembunyikan` : ''}`;
+  $('verdict-issues').replaceChildren(...issues.map(([level, text]) => {
+    const li = el('li', level);
+    const close = el('button', 'verdict-x');
+    close.type = 'button';
+    close.title = 'Sembunyikan peringatan ini';
+    close.setAttribute('aria-label', `Sembunyikan: ${text}`);
+    close.append(icon(ICONS.close));
+    close.addEventListener('click', () => dismissWarning(text));
+    li.append(el('span', '', text), close);
+    return li;
+  }));
+  const hide = $('verdict-hide');
+  hide.hidden = issues.length < 2;
+  hide.replaceChildren(icon(ICONS.close));
 }
+$('verdict-hide').addEventListener('click', () => {
+  if (!current) return;
+  const set = dismissed();
+  for (const [, text] of findIssues(current)) set.add(text);
+  saveDismissed(set);
+  renderVerdict(current);
+});
 
 function render(data) {
   current = data;
@@ -130,7 +155,9 @@ function render(data) {
     ['Backup data', data.backups.data ? `${fmtWhen(data.backups.data.at)}, ${data.backups.data.files.length} file` : 'belum sejak bot menyala'],
     ['Backup sesi', auth?.last ? `${fmtWhen(auth.last.at)}, ${formatBytes(auth.last.size)}` : 'belum ada', auth?.last ? '' : 'warn'],
     ['Salinan sesi', auth ? `${auth.count} arsip` : '-'],
-    ['Folder', auth?.dir || 'belum diset']
+    ['Folder', auth?.dir || 'belum diset'],
+    ...secondRow('Salinan kedua (data)', data.backups.data?.second),
+    ...secondRow('Salinan kedua (sesi)', data.backups.authSecond)
   ]);
 
   $('tools').replaceChildren(...Object.entries(data.tools).map(([name, ok]) => {
@@ -174,6 +201,11 @@ async function load() {
   timer = setTimeout(load, REFRESH_MS);
 }
 
+function secondRow(label, second) {
+  if (!second) return [];
+  return [[label, second.ok ? second.dir : `GAGAL: ${second.error}`, second.ok ? '' : 'bad']];
+}
+
 async function action(name, control) {
   control.disabled = true;
   try {
@@ -204,18 +236,33 @@ function showError(id, message = '') {
 
 // ---------- backup folders ----------
 // Loaded once, not with the 10-second refresh, so typing is never overwritten.
+function folderCheck(id, check) {
+  const note = $(id);
+  const missing = check?.folders.filter((folder) => !folder.exists).map((folder) => `${folder.name}/`) || [];
+  note.hidden = !check;
+  if (!check) return;
+  note.className = `field-hint ${missing.length ? 'warn' : 'ok'}`;
+  note.textContent = missing.length === check.folders.length
+    ? `Folder belum ada: ${missing.join(' dan ')} akan dibuat saat disimpan.`
+    : missing.length ? `Sudah ada dan dipakai: ${check.folders.filter((folder) => folder.exists).map((folder) => `${folder.name}/`).join(', ')}. Akan dibuat: ${missing.join(', ')}.`
+      : 'Folder backup/ dan auth-backup/ sudah ada, dipakai apa adanya.';
+}
 function renderBackup(data) {
   const group = $('backup-mode').querySelector('[value="group"]');
   group.textContent = data.group ? `Grup WhatsApp (${data.group})` : 'Grup WhatsApp (belum dipilih, atur dengan ,setup backup)';
   group.disabled = !data.group;
   $('backup-mode').value = data.mode;
-  $('backup-path').value = data.path || data.defaultPath;
-  $('backup-path').placeholder = data.defaultPath || '/home/…/backup';
-  $('backup-auth-dir').value = data.authDir;
-  $('backup-auth-dir').placeholder = data.defaultAuthDir || '/home/…/auth-backup';
-  $('backup-path-row').hidden = data.mode !== 'local';
+  $('backup-root').value = data.root || '';
+  $('backup-root2').value = data.root2 || '';
+  folderCheck('backup-check', data.check);
+  folderCheck('backup-check2', data.check2);
+  const legacy = $('backup-legacy');
+  legacy.hidden = !data.legacy?.length;
+  legacy.textContent = data.legacy?.length ? `Masih memakai folder lama: ${data.legacy.join(', ')}. Isi folder backup di atas untuk menggantinya.` : '';
+  $('backup-root').labels[0].querySelector('small').textContent = data.mode === 'group'
+    ? 'Dipakai untuk arsip sesi WhatsApp (data dikirim ke grup). Sama: backup/ dan auth-backup/ dipakai kalau sudah ada, kalau belum dibuat.'
+    : 'Satu path induk. Di dalamnya dipakai backup/ (data) dan auth-backup/ (sesi WhatsApp): kalau sudah ada dipakai, kalau belum dibuat.';
 }
-$('backup-mode').addEventListener('change', () => { $('backup-path-row').hidden = $('backup-mode').value !== 'local'; });
 $('backup-form').addEventListener('submit', async (event) => {
   event.preventDefault();
   $('backup-save').disabled = true;
@@ -223,7 +270,7 @@ $('backup-form').addEventListener('submit', async (event) => {
   try {
     renderBackup(await api('/api/backup', {
       method: 'PUT',
-      body: { mode: $('backup-mode').value, path: $('backup-path').value.trim(), authDir: $('backup-auth-dir').value.trim() }
+      body: { mode: $('backup-mode').value, root: $('backup-root').value.trim(), root2: $('backup-root2').value.trim() }
     }));
     toast('Folder backup disimpan.');
     load();
@@ -233,6 +280,14 @@ $('backup-form').addEventListener('submit', async (event) => {
     $('backup-save').disabled = false;
   }
 });
+
+// ---------- dismissible warnings ----------
+// A dismissed warning stays hidden by its exact text, so it comes back when the text changes
+// (a different disk percentage, another account). Entries for warnings that are gone are dropped.
+const DISMISS_KEY = 'iw-dismissed-warnings';
+const dismissed = () => { try { return new Set(JSON.parse(localStorage.getItem(DISMISS_KEY) || '[]')); } catch { return new Set(); } };
+function saveDismissed(set) { localStorage.setItem(DISMISS_KEY, JSON.stringify([...set].slice(-100))); }
+function dismissWarning(text) { const set = dismissed(); set.add(text); saveDismissed(set); if (current) renderVerdict(current); }
 
 // ---------- bot config ----------
 function renderConfig({ items }) {
@@ -442,12 +497,103 @@ $('hook-form').addEventListener('submit', async (event) => {
   }
 });
 
+// ---------- AI models (Claude + Ollama connections) ----------
+function renderAi(data) {
+  $('ai-count').textContent = data.connections.length ? String(data.connections.length) : '';
+  const select = $('ai-default');
+  select.replaceChildren(
+    ...data.claude.map((model) => new Option(model.name, model.id)),
+    ...data.connections.flatMap((item) => item.models.filter((model) => model.enabled).map((model) => new Option(`${model.name} (${item.name})`, model.id)))
+  );
+  select.value = data.defaultModel;
+  if (!data.connections.length) { $('ai-list').replaceChildren(el('p', 'empty-note', 'Belum ada koneksi Ollama. Hanya model Claude yang tersedia.')); return; }
+  $('ai-list').replaceChildren(...data.connections.map((item) => {
+    const box = el('div', 'service-row');
+    const title = el('span', 'row-text');
+    title.append(el('strong', '', item.name), el('small', '', `${item.baseUrl}${item.hasKey ? ' · pakai API key' : ''}`));
+    const actions = el('div', 'row-actions');
+    actions.append(
+      hookButton('Tes & muat model', 'ghost', async () => {
+        const result = await api(`/api/ai-providers/${item.id}/refresh`, { method: 'POST', body: {} });
+        renderAi(result);
+        toast(result.message);
+      }),
+      hookButton('Hapus', 'ghost danger', async () => {
+        if (!await confirmDialog({ title: `Hapus koneksi ${item.name}?`, text: 'Model dari koneksi ini hilang dari pilihan asisten.', action: 'Hapus', danger: true })) return;
+        renderAi(await api(`/api/ai-providers/${item.id}`, { method: 'DELETE' }));
+      })
+    );
+    box.append(title, actions);
+    const models = el('div', 'ai-models');
+    for (const model of item.models) {
+      const label = el('label', 'ai-model');
+      const toggle = el('input');
+      toggle.type = 'checkbox';
+      toggle.className = 'toggle';
+      toggle.checked = model.enabled;
+      toggle.addEventListener('change', async () => {
+        toggle.disabled = true;
+        try { renderAi(await api(`/api/ai-providers/${item.id}/models`, { method: 'PUT', body: { name: model.name, enabled: toggle.checked } })); }
+        catch (error) { toggle.checked = !toggle.checked; fail(error); }
+        finally { toggle.disabled = false; }
+      });
+      label.append(toggle, el('span', '', model.name), ...(model.vision ? [el('small', 'ai-vision', 'gambar')] : []));
+      models.append(label);
+    }
+    if (!item.models.length) models.append(el('p', 'empty-note', 'Belum ada model. Tekan "Tes & muat model" atau tambah nama model.'));
+    const add = el('input', 'field');
+    add.placeholder = 'Tambah nama model, mis. llava:13b (Enter)';
+    add.maxLength = 120;
+    add.addEventListener('keydown', async (event) => {
+      if (event.key !== 'Enter' || !add.value.trim()) return;
+      event.preventDefault();
+      try { renderAi(await api(`/api/ai-providers/${item.id}/models`, { method: 'POST', body: { name: add.value.trim() } })); }
+      catch (error) { fail(error); }
+    });
+    const wrap = el('div', 'rows pad');
+    wrap.append(models, add);
+    const row = el('div');
+    row.append(box, wrap);
+    return row;
+  }));
+}
+
+$('ai-default').addEventListener('change', async () => {
+  try { renderAi(await api('/api/ai-providers/default', { method: 'PUT', body: { model: $('ai-default').value } })); toast('Model bawaan disimpan.'); }
+  catch (error) { fail(error); load(); }
+});
+$('ai-add').addEventListener('click', () => {
+  showError('ai-error');
+  $('ai-form').hidden = false;
+  $('ai-add').hidden = true;
+  $('ai-name').focus();
+});
+$('ai-cancel').addEventListener('click', () => { $('ai-form').hidden = true; $('ai-add').hidden = false; });
+$('ai-form').addEventListener('submit', async (event) => {
+  event.preventDefault();
+  $('ai-save').disabled = true;
+  showError('ai-error');
+  try {
+    const result = await api('/api/ai-providers', { method: 'POST', body: { name: $('ai-name').value.trim(), baseUrl: $('ai-url').value.trim(), apiKey: $('ai-key').value.trim() } });
+    renderAi(result);
+    toast(result.warning ? `Koneksi disimpan, tapi: ${result.warning}` : 'Terhubung ke Ollama.', { error: Boolean(result.warning) });
+    $('ai-form').reset();
+    $('ai-form').hidden = true;
+    $('ai-add').hidden = false;
+  } catch (error) {
+    if (!error.unauth) showError('ai-error', error.message);
+  } finally {
+    $('ai-save').disabled = false;
+  }
+});
+
 async function loadForms() {
   try {
-    const [backup, hooks, config] = await Promise.all([api('/api/backup'), api('/api/webhooks'), api('/api/config')]);
+    const [backup, hooks, config, ai] = await Promise.all([api('/api/backup'), api('/api/webhooks'), api('/api/config'), api('/api/ai-providers')]);
     renderBackup(backup);
     renderWebhooks(hooks);
     renderConfig(config);
+    renderAi(ai);
   } catch (error) {
     if (!error.unauth) toast(`Pengaturan tidak bisa dimuat: ${error.message}`, { error: true });
   }

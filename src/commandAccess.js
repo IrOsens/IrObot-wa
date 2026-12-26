@@ -17,7 +17,6 @@ export const ADMIN_RESTRICTED_COMMANDS = new Set([
   'config',
   'webhook',
   'setup',
-  'statussave',
   'typing',
   'backup',
   'restore',
@@ -33,7 +32,8 @@ const DEFAULT_ACCESS = {
   chats: {},
   admins: [],
   nextAdminId: 1,
-  nsfwChats: {}
+  nsfwChats: {},
+  aiChats: {}
 };
 
 export class CommandAccessStore {
@@ -66,6 +66,8 @@ export class CommandAccessStore {
     const command = String(commandName || '').toLowerCase();
     if (!this.isOpen(jid)) return false;
     if (this.isAdmin(actorJid) && !ADMIN_RESTRICTED_COMMANDS.has(command)) return true;
+    // ,ai is open to everyone only in the chats where an admin switched it on.
+    if (command === 'ai' && this.isAiChat(jid)) return true;
     return PUBLIC_COMMANDS.has(command);
   }
 
@@ -80,6 +82,22 @@ export class CommandAccessStore {
 
   isAdmin(actorJid) {
     return Boolean(findAdmin(this.data.admins, actorJid));
+  }
+
+  isAiChat(jid) {
+    return Boolean(jid && this.data.aiChats?.[jid]);
+  }
+
+  aiChatList() {
+    return Object.keys(this.data.aiChats || {});
+  }
+
+  async setAiChat(jid, enabled) {
+    if (!jid) throw new UserInputError('Chat target tidak valid.');
+    this.data.aiChats ||= {};
+    if (enabled) this.data.aiChats[jid] = true;
+    else delete this.data.aiChats[jid];
+    await this.save();
   }
 
   // Chats where ,waifu -nsfw is allowed; keys come from nsfwKeys in commands/fun.js.
@@ -193,7 +211,8 @@ function normalizeAccess(value) {
     chats,
     admins,
     nextAdminId: Number.isInteger(value?.nextAdminId) && value.nextAdminId > 0 ? value.nextAdminId : admins.length + 1,
-    nsfwChats: enabledOnly(value?.nsfwChats)
+    nsfwChats: enabledOnly(value?.nsfwChats),
+    aiChats: enabledOnly(value?.aiChats)
   };
   renumberAdmins(normalized);
   return normalized;

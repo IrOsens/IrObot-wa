@@ -3,7 +3,7 @@
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { AUTH_BACKUP_KEEP, createAuthBackup, listAuthBackups } from '../authBackup.js';
+import { AUTH_BACKUP_KEEP, copyAuthBackup, createAuthBackup, listAuthBackups } from '../authBackup.js';
 import { ANTICALL_MEDIA_DIR, APP_CONFIG, DATA_DIR, IMPORTANT_ROOT, LOG_DIR, ROOT_DIR, TEMP_DIR } from '../config.js';
 import { cleanLeftovers, createStorageUsage } from '../housekeeping.js';
 import { UserInputError } from '../errors.js';
@@ -109,18 +109,25 @@ function formatNetworkInterfaces() {
 
 export function authBackupDir() {
   // The running config wins: the folder can be changed from the Web UI without a restart.
-  const configured = String((state.runtimeConfig ? state.runtimeConfig.get('backup.authDir') : APP_CONFIG.backup?.authDir) || '').trim();
-  if (configured) return configured;
-  const root = String(state.runtimeConfig?.get('storage.root') || '').trim();
+  if (state.runtimeConfig) return state.runtimeConfig.backupAuthDir();
+  const root = String(APP_CONFIG.backup?.root || APP_CONFIG.storage?.root || '').trim();
   return root ? path.join(root, 'auth-backup') : '';
 }
 
 export async function runAuthBackup() {
   const dir = authBackupDir();
-  if (!dir) throw new UserInputError('Folder backup auth belum diset: isi storage.root (,setup root <path>) atau backup.authDir di config.');
+  if (!dir) throw new UserInputError('Folder backup auth belum diset: isi folder backup di dashboard, atau backup.root / storage.root (,setup root <path>).');
   const keep = Math.max(1, Number(APP_CONFIG.backup?.authKeep) || AUTH_BACKUP_KEEP);
   const result = await createAuthBackup({ rootDir: ROOT_DIR, dir, keep });
-  ownerState.lastAuthBackup = { name: result.name, size: result.size, at: Date.now(), dir };
+  const dir2 = state.runtimeConfig?.backupAuthDir2?.() || '';
+  if (dir2) {
+    try { await copyAuthBackup({ file: result.file, dir: dir2, keep }); result.second = { dir: dir2, ok: true }; }
+    catch (error) {
+      result.second = { dir: dir2, ok: false, error: error.message };
+      await logger.error('Second auth backup failed', { dir: dir2, error: error.message });
+    }
+  }
+  ownerState.lastAuthBackup = { name: result.name, size: result.size, at: Date.now(), dir, second: result.second || null };
   await logger.info('Auth backup created', { file: result.file, size: result.size, removed: result.removed.length });
   return result;
 }
@@ -132,7 +139,7 @@ export async function authBackupStatus() {
   return { dir: dir || null, count: items.length, last: last ? { name: last.name, size: last.size, at: last.time } : null };
 }
 
-// The disks the bot writes to: project, storage root (statussave/backups), Important archive.
+// The disks the bot writes to: project, storage root (backups), Important archive.
 function dashboardDisks() {
   const entries = [['Project', ROOT_DIR], ['Storage', state.runtimeConfig?.get('storage.root')], ['Important', state.important?.store?.root || IMPORTANT_ROOT]];
   const seen = new Set();
@@ -191,7 +198,7 @@ export async function collectDashboardStatus() {
     disks,
     storage: await storageUsage().catch(() => []),
     accounts,
-    backups: { data: ownerState.lastDataBackup || null, auth: authBackup },
+    backups: { data: ownerState.lastDataBackup || null, auth: authBackup, authSecond: ownerState.lastAuthBackup?.second || null },
     errors: { pending: ownerState.errorReporter?.items?.length || 0, recent: recentErrors },
     tools: Object.fromEntries(Object.entries(ownerState.tools || {}).map(([key, value]) => [key, Boolean(value)]))
   };

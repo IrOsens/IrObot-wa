@@ -38,11 +38,68 @@ function picture(src, alt = '') {
   return img;
 }
 
+// Every sticker is shown as a still (its first frame); only the ones around the mouse play. The
+// still is drawn once per sticker, small, and kept as an object URL (the newest STILL_KEEP).
+const STILL_KEEP = 800;
+const STILL_SIZE = 256;
+const STILL_PARALLEL = 4;
+const stills = new Map(); // id -> Promise<url>
+const stillQueue = [];
+let stillRunning = 0;
+
+function stillPump() {
+  while (stillRunning < STILL_PARALLEL && stillQueue.length) {
+    const { id, resolve } = stillQueue.shift();
+    stillRunning += 1;
+    makeStill(id).then(resolve, () => resolve(`/api/stickers/${id}`)).finally(() => { stillRunning -= 1; stillPump(); });
+  }
+}
+
+async function makeStill(id) {
+  const response = await fetch(`/api/stickers/${id}`);
+  if (!response.ok) throw new Error('sticker');
+  const bitmap = await createImageBitmap(await response.blob()); // an animated picture decodes as its first frame
+  const scale = Math.min(1, STILL_SIZE / Math.max(bitmap.width, bitmap.height));
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.max(1, Math.round(bitmap.width * scale));
+  canvas.height = Math.max(1, Math.round(bitmap.height * scale));
+  canvas.getContext('2d').drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+  bitmap.close?.();
+  const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/png'));
+  if (!blob) throw new Error('sticker');
+  return URL.createObjectURL(blob);
+}
+
+function stillUrl(id) {
+  let promise = stills.get(id);
+  if (promise) {
+    stills.delete(id); // newest last
+    stills.set(id, promise);
+    return promise;
+  }
+  promise = new Promise((resolve) => { stillQueue.push({ id, resolve }); stillPump(); });
+  stills.set(id, promise);
+  while (stills.size > STILL_KEEP) {
+    const [oldId, old] = stills.entries().next().value;
+    stills.delete(oldId);
+    old.then((url) => { if (url.startsWith('blob:')) URL.revokeObjectURL(url); });
+  }
+  return promise;
+}
+
+// Shows the still of sticker `id` in img (unless the img has moved on meanwhile).
+function showStill(img, id) {
+  img.dataset.still = id;
+  stillUrl(id).then((url) => { if (img.dataset.still === id && img.dataset.playing !== '1') img.src = url; });
+}
+
 // A pack's cover: its first sticker, or a folder while it is empty. Redrawn only when that changes.
 function setCover(box, id = '') {
   if (box.dataset.cover === id) return;
   box.dataset.cover = id;
-  box.replaceChildren(id ? picture(`/api/stickers/${id}`) : icon(ICONS.folder));
+  const cover = id ? picture('') : null;
+  if (cover) { cover.removeAttribute('src'); showStill(cover, id); }
+  box.replaceChildren(cover || icon(ICONS.folder));
 }
 
 // A pack name with its save button. submit(name) may throw: the message shows under the field.
@@ -215,9 +272,12 @@ export function createStickerBrowser({ notify, pick, pickLabel, gif = false, arr
       const img = target.querySelector('.sticker-main img');
       if (!img) continue;
       if (isIntersecting) {
-        if (img.getAttribute('src') !== img.dataset.src) img.src = img.dataset.src;
+        if (img.hasAttribute('src')) continue;
+        if (img.dataset.animated === '1') showStill(img, img.dataset.id);
+        else img.src = img.dataset.src;
       } else if (img.hasAttribute('src')) {
         img.removeAttribute('src');
+        delete img.dataset.playing;
       }
     }
   }, { root: scroller, rootMargin: '800px 0px' });
@@ -236,6 +296,56 @@ export function createStickerBrowser({ notify, pick, pickLabel, gif = false, arr
   }
   showNote('Memuat stiker…');
 
+  // Hover: a 4x4 block of cells around the one under the mouse (one before it, two after) plays; everything else stays a still.
+  let playing = new Set();
+  let hoverFrame = 0;
+  let pointer = null;
+  function setPlaying(next) {
+    for (const cell of playing) {
+      if (next.has(cell)) continue;
+      const img = cell.querySelector('.sticker-main img');
+      if (!img) continue;
+      delete img.dataset.playing;
+      if (img.hasAttribute('src')) showStill(img, img.dataset.id);
+    }
+    for (const cell of next) {
+      if (playing.has(cell)) continue;
+      const img = cell.querySelector('.sticker-main img');
+      if (!img || img.dataset.animated !== '1' || !img.hasAttribute('src')) continue;
+      img.dataset.playing = '1';
+      img.src = img.dataset.src;
+    }
+    playing = next;
+  }
+  function hoverCells(target) {
+    const children = [...grid.children];
+    const index = children.indexOf(target);
+    const columns = getComputedStyle(grid).gridTemplateColumns.split(' ').filter(Boolean).length || 1;
+    const row = Math.floor(index / columns);
+    const col = index % columns;
+    const next = new Set();
+    for (let dr = -1; dr <= 2; dr += 1) {
+      for (let dc = -1; dc <= 2; dc += 1) {
+        const c = col + dc;
+        if (c < 0 || c >= columns) continue;
+        const cell = children[(row + dr) * columns + c];
+        if (cell && (row + dr) >= 0) next.add(cell);
+      }
+    }
+    return next;
+  }
+  grid.addEventListener('pointermove', (event) => {
+    if (event.pointerType !== 'mouse') return;
+    pointer = event.target.closest?.('.sticker-cell') || null;
+    if (hoverFrame) return;
+    hoverFrame = requestAnimationFrame(() => {
+      hoverFrame = 0;
+      setPlaying(pointer && pointer.parentNode === grid ? hoverCells(pointer) : new Set());
+    });
+  });
+  grid.addEventListener('pointerleave', () => { pointer = null; setPlaying(new Set()); });
+  scroller.addEventListener('scroll', () => { if (playing.size) setPlaying(new Set()); }, { passive: true });
+
   function buildCell(id) {
     const node = el('div', 'sticker-cell');
     node.dataset.id = id;
@@ -246,6 +356,8 @@ export function createStickerBrowser({ notify, pick, pickLabel, gif = false, arr
     img.alt = '';
     img.decoding = 'async';
     img.dataset.src = `/api/stickers/${id}`;
+    img.dataset.id = id;
+    if (item.animated) img.dataset.animated = '1';
     main.append(img);
     pictures.observe(node);
     const star = iconButton(ICONS.star, 'Favorit', 'sticker-corner sticker-star', () => setFavorites([id], !data.items[id].favorite));

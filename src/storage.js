@@ -2,8 +2,8 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { UserInputError } from './errors.js';
 
-export const STORAGE_FEATURES = ['statussave', 'backup', 'logs', 'changedmsg'];
-export const destinationAlias = (feature) => feature === 'statussave' ? 'saved' : feature;
+export const STORAGE_FEATURES = ['backup', 'logs', 'changedmsg'];
+export const destinationAlias = (feature) => feature;
 export function safeComponent(value, fallback = 'unknown') {
   const clean = String(value || '').normalize('NFKC').replace(/[<>:"/\\|?*\x00-\x1f]/g, '_').replace(/^\.+|[. ]+$/g, '').trim();
   return [...(clean || fallback)].slice(0, 90).join('');

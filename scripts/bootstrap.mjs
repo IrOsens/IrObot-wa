@@ -17,7 +17,6 @@ const CONFIG_FILE = path.join(DATA_DIR, 'config.json');
 const COMMAND_ACCESS_FILE = path.join(DATA_DIR, 'command-access.json');
 const BOT_STATE_FILE = path.join(DATA_DIR, 'bot-state.json');
 const CHANGED_MESSAGES_FILE = path.join(DATA_DIR, 'changed-messages.json');
-const STATUS_SAVE_FILE = path.join(DATA_DIR, 'status-save.json');
 const TASK_MEDIA_DIR = path.join(DATA_DIR, 'task-media');
 const SAVED_MESSAGES_DIR = path.join(DATA_DIR, 'saved-messages');
 const TASKS_FILE = path.join(DATA_DIR, 'tasks.json');
@@ -128,9 +127,8 @@ async function readDefaultConfig() {
       wol: { broadcastAddress: '255.255.255.255', port: 9 },
       sessions: { restoreTimeoutMs: 1800000 },
       backup: { partSizeMb: 45, autoDaily: true, dailyTimeWib: '00:00' },
-      destinations: { logs: 'logs', changedmsg: 'changedmsg', saved: 'saved', backup: 'backup' },
-      changedmsg: { enabled: true, indexMaxItems: 1000, maxMediaMb: 25 },
-      statussave: { enabled: true, maxMediaMb: 25 }
+      destinations: { logs: 'logs', changedmsg: 'changedmsg', backup: 'backup' },
+      changedmsg: { enabled: true, indexMaxItems: 1000, maxMediaMb: 25 }
     };
   }
 }
@@ -208,7 +206,6 @@ async function main() {
   const createdCommandAccess = await ensureJsonFile(COMMAND_ACCESS_FILE, { all: false, chats: {}, admins: [], nextAdminId: 1 });
   const createdBotState = await ensureJsonFile(BOT_STATE_FILE, { enabled: true, updatedAt: null });
   const createdChangedMessages = await ensureJsonFile(CHANGED_MESSAGES_FILE, { allowedChats: [], nextAllowedId: 1, index: [], updatedAt: null });
-  const createdStatusSave = await ensureJsonFile(STATUS_SAVE_FILE, { nextId: 1, items: [], updatedAt: null });
   const createdTasks = await ensureJsonFile(TASKS_FILE, { nextId: 1, tasks: [] });
   const createdSaved = await ensureJsonFile(SAVED_MESSAGES_FILE, { nextId: 1, items: [] });
   const createdNotes = await ensureJsonFile(NOTES_FILE, { nextId: 1, items: [] });
@@ -225,7 +222,6 @@ async function main() {
   if (createdCommandAccess) log('Membuat data/command-access.json');
   if (createdBotState) log('Membuat data/bot-state.json');
   if (createdChangedMessages) log('Membuat data/changed-messages.json');
-  if (createdStatusSave) log('Membuat data/status-save.json');
   if (createdTasks) log('Membuat data/tasks.json');
   if (createdSaved) log('Membuat data/saved-messages.json');
   if (createdNotes) log('Membuat data/notes.json');
