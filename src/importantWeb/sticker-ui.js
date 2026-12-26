@@ -296,7 +296,7 @@ export function createStickerBrowser({ notify, pick, pickLabel, gif = false, arr
   }
   showNote('Memuat stiker…');
 
-  // Hover: a 4x4 block of cells around the one under the mouse (one before it, two after) plays; everything else stays a still.
+  // Hover: a 5x5 block of cells centred on the one under the mouse plays; everything else stays a still.
   let playing = new Set();
   let hoverFrame = 0;
   let pointer = null;
@@ -324,8 +324,8 @@ export function createStickerBrowser({ notify, pick, pickLabel, gif = false, arr
     const row = Math.floor(index / columns);
     const col = index % columns;
     const next = new Set();
-    for (let dr = -1; dr <= 2; dr += 1) {
-      for (let dc = -1; dc <= 2; dc += 1) {
+    for (let dr = -2; dr <= 2; dr += 1) {
+      for (let dc = -2; dc <= 2; dc += 1) {
         const c = col + dc;
         if (c < 0 || c >= columns) continue;
         const cell = children[(row + dr) * columns + c];

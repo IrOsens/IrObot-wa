@@ -122,7 +122,7 @@ import {
   webContext, workerRuntimes, workerScope
 } from './runtime.js';
 import {
-  botSender, editText, isIgnoredOwnOutput, rememberOwnOutput, rememberSoundSticker, sendBotMessage, sendStickerResult, sendText
+  botSender, editText, guardSocketForCapture, isIgnoredOwnOutput, rememberOwnOutput, rememberSoundSticker, sendBotMessage, sendStickerResult, sendText
 } from './messaging.js';
 import { GifSearch } from './gifSearch.js';
 import { downloadAnime, handleJokes, handleWaifu } from './commands/fun.js';
@@ -4995,6 +4995,7 @@ async function setupImportant() {
     control: { restart: () => restartBotProcess('web') },
     compose: {
       send: (workerId, jid, payload) => composeFromWeb(workerId, jid, payload),
+      assistantCommand: (workerId, text) => assistantCommand(workerId, text),
       sendSticker: (workerId, jid, payload) => sendStickerFromWeb(workerId, jid, payload),
       sendGif: (workerId, jid, payload) => sendGifFromWeb(workerId, jid, payload),
       deleteForEveryone: (workerId, jid, id) => deleteForEveryoneFromWeb(workerId, jid, id),
@@ -5413,6 +5414,29 @@ async function composeFromWeb(workerId, chatJid, { text = '', quotedId = null, u
     const event = { type: 'notify', messages: [message], web: true };
     await webContext.run(ctx, () => (runtime ? onWorkerMessageUpsert(runtime, event) : onMessageUpsert(event)));
     return { ok: !ctx.errors.length, command: command?.name || null, session: feedsSession ? session : null, sent: ctx.sent, log: ctx.log, media: ctx.media, errors: ctx.errors };
+  });
+}
+
+// A command typed in the Web UI assistant panel. Main account only (the Web UI login is the admin
+// permission). It runs like a command typed on the phone, in a virtual chat, but everything it
+// says is captured and returned to the panel: nothing reaches any WhatsApp chat. `,ai` is off here.
+const ASSISTANT_CHAT_JID = 'web-assistant@s.whatsapp.net';
+const ASSISTANT_BLOCKED = new Set(['ai']);
+
+async function assistantCommand(workerId, text) {
+  if (workerId !== 'me') throw new UserInputError('Command dari panel hanya untuk akun utama.');
+  const body = String(text || '').trim();
+  const command = parseCommand(body);
+  if (!command) throw new UserInputError('Command diawali koma, contoh ,help.');
+  if (ASSISTANT_BLOCKED.has(command.name)) throw new UserInputError(`,${command.name} tidak aktif di panel ini.`);
+  return runAsOwner(async () => {
+    if (!state.sock || !state.connected) throw new UserInputError('Akun utama sedang tidak terhubung ke WhatsApp.');
+    if (!guardSocketForCapture(state.sock)) throw new UserInputError('Command tidak bisa dijalankan dari panel: pengaman kirim tidak terpasang.');
+    const syntheticId = newSyntheticId();
+    const message = buildSyntheticMessage({ chatJid: ASSISTANT_CHAT_JID, text: body, id: syntheticId });
+    const ctx = { syntheticId, heldIds: new Set(), capture: true, replies: [], captured: new Map(), log: [], media: [], errors: [], sent: [] };
+    await webContext.run(ctx, () => onMessageUpsert({ type: 'notify', messages: [message], web: true }));
+    return { ok: !ctx.errors.length, command: command.name, replies: ctx.replies, errors: ctx.errors };
   });
 }
 
@@ -5895,7 +5919,7 @@ process.on('uncaughtException', (error) => {
     .finally(() => shutdown('uncaughtException', 1));
 });
 
-export { collectDashboardStatus, backupSettings, setBackupSettings, deleteForEveryoneFromWeb, deliverWebhookMessage, webhookAdmin, composeFromWeb, sendStickerFromWeb, sendGifFromWeb, state, workerRuntimes, workerScope, createWorkerScope, onWorkerMessageUpsert, onWorkerReactions, onGameMessagesArrived, onMessageUpsert, onMessagesReaction, onMessagesUpdate, handleSetup, handleFailure, storageTarget, resolveErrorGroup, runConfiguredBackup, expireListeningSessions, rememberContacts };
+export { collectDashboardStatus, backupSettings, setBackupSettings, deleteForEveryoneFromWeb, deliverWebhookMessage, webhookAdmin, composeFromWeb, assistantCommand, sendStickerFromWeb, sendGifFromWeb, state, workerRuntimes, workerScope, createWorkerScope, onWorkerMessageUpsert, onWorkerReactions, onGameMessagesArrived, onMessageUpsert, onMessagesReaction, onMessagesUpdate, handleSetup, handleFailure, storageTarget, resolveErrorGroup, runConfiguredBackup, expireListeningSessions, rememberContacts };
 
 if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) main().catch(async (error) => {
   await logger.error('Fatal startup error', { error: error.message });

@@ -75,7 +75,7 @@
             <span id="chat-sub"></span>
           </div>
           <button id="chat-tools-toggle" type="button" class="btn ghost sm chat-tools-toggle" aria-controls="chat-tools" aria-expanded="false" title="Tanggal, media, ekspor, dan log chat ini"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/></svg><span>Menu</span></button>
-          <button id="open-assistant" type="button" class="btn ghost sm assistant-btn" aria-controls="assistant" aria-expanded="false" title="Tanya AI tentang chat ini (baca saja)"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9Z"/><path d="M19 15l.9 2.1L22 18l-2.1.9L19 21l-.9-2.1L16 18l2.1-.9Z"/></svg><span>AI</span></button>
+          <button id="open-assistant" type="button" class="btn ghost sm assistant-btn" aria-controls="assistant" aria-expanded="false" title="Chat dengan asisten tentang chat ini" aria-label="Chat"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9Z"/><path d="M19 15l.9 2.1L22 18l-2.1.9L19 21l-.9-2.1L16 18l2.1-.9Z"/></svg><span>Chat</span></button>
           <div id="chat-tools" class="chat-tools" role="group" aria-label="Menu chat">
             <form id="history-form">
               <label for="history-date">Ke tanggal</label>
@@ -93,6 +93,7 @@
           <div id="messages" class="messages" tabindex="0" role="log" aria-live="off" aria-label="Riwayat pesan"></div>
           <button id="latest" type="button" class="icon-btn latest" title="Ke pesan terbaru" aria-label="Ke pesan terbaru" hidden><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button>
         </div>
+        <div id="drop-overlay" class="drop-overlay" hidden><span>Lepas file di sini</span></div>
         <footer class="composer" id="composer">
           <div id="compose-log" class="compose-log" hidden>
             <div class="compose-log-head"><strong>Log bot</strong><span>tidak dikirim ke WhatsApp</span><button type="button" id="compose-log-close" class="icon-btn" aria-label="Tutup log"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button></div>
@@ -104,14 +105,14 @@
             <button type="button" id="compose-reply-cancel" class="icon-btn" aria-label="Batal balas"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
           </div>
           <div id="compose-file" class="compose-file" hidden>
-            <span id="compose-file-name"></span>
-            <button type="button" id="compose-file-cancel" class="icon-btn" aria-label="Hapus lampiran"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
+            <div id="compose-file-list" class="compose-file-list"></div>
+            <button type="button" id="compose-file-cancel" class="btn ghost sm" aria-label="Hapus semua lampiran" title="Hapus semua lampiran">Hapus semua</button>
           </div>
           <section id="sticker-panel" class="sticker-panel" aria-label="Stiker" hidden></section>
           <form id="compose-form" class="compose-form" autocomplete="off">
-            <label class="icon-btn compose-attach" title="Tambah media">
+            <label class="icon-btn compose-attach" title="Sisipkan file (atau seret ke chat)">
               <svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="m21.4 11.1-9.2 9.2a6 6 0 0 1-8.5-8.5l9.2-9.2a4 4 0 0 1 5.7 5.7l-9.2 9.2a2 2 0 0 1-2.8-2.8l8.5-8.5"/></svg>
-              <input id="compose-input-file" class="sr-only" type="file" aria-label="Tambah media">
+              <input id="compose-input-file" class="sr-only" type="file" multiple aria-label="Tambah file">
             </label>
             <button type="button" id="compose-sticker" class="icon-btn compose-attach" title="Stiker" aria-label="Stiker" aria-expanded="false" aria-controls="sticker-panel">
               <svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M15.5 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V8.5L15.5 3Z"/><path d="M15 3v4a2 2 0 0 0 2 2h4"/><path d="M8 13h.01M16 13h.01"/><path d="M10 16.5s.8 1 2 1 2-1 2-1"/></svg>
@@ -128,7 +129,7 @@
         </footer>
         <aside id="assistant" class="assistant" aria-labelledby="assistant-title" hidden>
           <div class="assistant-head">
-            <div class="assistant-title"><strong id="assistant-title">Asisten AI</strong><small>Baca saja · tidak disimpan</small></div>
+            <div class="assistant-title"><strong id="assistant-title">Obrolan &amp; command</strong><small>AI baca saja · command bot tidak terkirim ke chat</small></div>
             <button id="assistant-close" type="button" class="icon-btn" title="Tutup" aria-label="Tutup asisten"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
           </div>
           <div class="assistant-options">
@@ -156,7 +157,7 @@
           <div id="assistant-focus" class="assistant-focus" hidden></div>
           <div id="assistant-log" class="assistant-log" role="log" aria-live="polite"></div>
           <form id="assistant-form" class="assistant-form" autocomplete="off">
-            <textarea id="assistant-input" rows="2" placeholder="Tanya tentang chat ini (atau chat lain yang ditambahkan)…" aria-label="Pertanyaan untuk AI" maxlength="4000"></textarea>
+            <textarea id="assistant-input" rows="2" placeholder="Tanya AI tentang chat ini, atau ketik command diawali koma (,help)…" aria-label="Pertanyaan untuk AI atau command bot" maxlength="4000"></textarea>
             <div class="assistant-actions">
               <button id="assistant-clear" type="button" class="btn ghost sm">Bersihkan</button>
               <button id="assistant-send" class="btn sm">Tanya</button>

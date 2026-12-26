@@ -25,7 +25,7 @@ const state = {
   chatListLoad: 0,
   history: false,
   replyTo: null,
-  file: null,
+  files: [],
   sending: false
 };
 
@@ -74,7 +74,6 @@ function avatar(url, name, seed, size) {
   if (url) {
     const img = new Image();
     img.alt = '';
-    img.loading = 'lazy';
     img.onload = () => { box.textContent = ''; box.append(img); };
     img.src = url;
   }
@@ -157,7 +156,7 @@ $('logout').addEventListener('click', async () => {
 const PRIVACY = [
   { cls: '', label: 'Sembunyikan daftar chat', path: '<path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/>' },
   { cls: 'blur-list', label: 'Sembunyikan isi chat (hover untuk melihat)', path: '<path d="M10.7 5.1A10 10 0 0 1 12 5c6.5 0 10 7 10 7a17 17 0 0 1-2.2 3M6.6 6.6A17 17 0 0 0 2 12s3.5 7 10 7a9.7 9.7 0 0 0 5.4-1.6M2 2l20 20"/><path d="M9.9 9.9a3 3 0 0 0 4.2 4.2"/>' },
-  { cls: 'blur-list blur-chat', label: 'Tampilkan semua', path: '<path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/><path d="M3 21 21 3"/>' }
+  { cls: 'blur-list blur-chat', label: 'Tampilkan semua', path: '<path d="M10.733 5.076a10.744 10.744 0 0 1 11.205 6.575 1 1 0 0 1 0 .696 10.747 10.747 0 0 1-1.444 2.49"/><path d="M14.084 14.158a3 3 0 0 1-4.242-4.242"/><path d="M17.479 17.499a10.75 10.75 0 0 1-15.417-5.151 1 1 0 0 1 0-.696 10.75 10.75 0 0 1 4.446-5.143"/><path d="m2 2 20 20"/>' }
 ];
 let privacyMode = Number(sessionStorage.getItem('iw-privacy')) || 0;
 function applyPrivacy() {
@@ -169,6 +168,7 @@ function applyPrivacy() {
   button.title = mode.label;
   button.setAttribute('aria-label', mode.label);
   button.setAttribute('aria-pressed', String(privacyMode > 0));
+  button.classList.toggle('privacy-all', privacyMode === 2);
   document.querySelectorAll('.peek').forEach((node) => node.classList.remove('peek'));
   sessionStorage.setItem('iw-privacy', String(privacyMode));
 }
@@ -176,7 +176,7 @@ $('privacy').addEventListener('click', () => { privacyMode = (privacyMode + 1) %
 // Touch has no hover: the first tap on a blurred item only reveals it.
 document.addEventListener('click', (event) => {
   if (!privacyMode || !matchMedia('(hover: none)').matches) return;
-  const item = event.target.closest?.('.chat-list li, .msg, .sticker-panel img, .sticker-panel canvas, .sticker-panel video');
+  const item = event.target.closest?.('.chat-list li, .msg, .sticker-panel img, .sticker-panel canvas, .sticker-panel video, .chat-title, .contact-card, .result-item');
   document.querySelectorAll('.peek').forEach((node) => { if (node !== item) node.classList.remove('peek'); });
   if (item && !item.classList.contains('peek')) { item.classList.add('peek'); event.preventDefault(); event.stopPropagation(); }
 }, true);
@@ -1769,10 +1769,44 @@ function clearReply() {
   $('compose-reply').hidden = true;
 }
 
+// Attachments waiting to be sent: several files can be queued (picked, or dropped on the chat).
+const MAX_UPLOAD_BYTES = 64 * 1024 * 1024; // the same limit as the server (webCompose.js)
+const MAX_QUEUED_FILES = 10;
+
+function renderFiles() {
+  const list = $('compose-file-list');
+  list.replaceChildren();
+  for (const file of state.files) {
+    const row = el('div', 'compose-file-row');
+    row.append(el('span', '', `📎 ${file.name} · ${formatBytes(file.size)}`));
+    const remove = iconButton('<path d="M18 6 6 18M6 6l12 12"/>', `Hapus ${file.name}`, 'icon-btn', () => {
+      state.files = state.files.filter((item) => item !== file);
+      renderFiles();
+    });
+    row.append(remove);
+    list.append(row);
+  }
+  $('compose-file').hidden = !state.files.length;
+  $('compose-file-cancel').hidden = state.files.length < 2;
+}
+
+function addFiles(files) {
+  const rejected = [];
+  for (const file of files) {
+    if (!file || !file.size && !file.type && !file.name) continue;
+    if (file.size > MAX_UPLOAD_BYTES) { rejected.push(`${file.name} terlalu besar (maks 64 MB)`); continue; }
+    if (state.files.length >= MAX_QUEUED_FILES) { rejected.push(`maksimal ${MAX_QUEUED_FILES} file sekali kirim`); break; }
+    state.files.push(file);
+  }
+  renderFiles();
+  if (rejected.length) composeStatus(`Tidak ditambahkan: ${rejected.join('; ')}.`, { error: true });
+  if (state.files.length) $('compose-text').focus();
+}
+
 function clearFile() {
-  state.file = null;
+  state.files = [];
   $('compose-input-file').value = '';
-  $('compose-file').hidden = true;
+  renderFiles();
 }
 
 function resetComposer() {
@@ -1821,17 +1855,17 @@ function autoGrow() {
 // While the AI panel is open a message is easily sent to WhatsApp by mistake (typed in the wrong
 // box): the first Kirim/Enter only asks, a second one within a few seconds sends.
 const SEND_CONFIRM_MS = 6000;
-let sendArmed = null; // { text, file, until }
+let sendArmed = null; // { text, files, until }
 
 async function sendCompose() {
   if (state.sending || !state.chatJid) return;
   const text = $('compose-text').value.trim();
-  const file = state.file;
-  if (!text && !file) return;
+  const files = [...state.files];
+  if (!text && !files.length) return;
   if (assistant.isOpen()) {
-    const armed = sendArmed && sendArmed.text === text && sendArmed.file === file && Date.now() < sendArmed.until;
+    const armed = sendArmed && sendArmed.text === text && sendArmed.files === files.map((file) => file.name).join('|') && Date.now() < sendArmed.until;
     if (!armed) {
-      sendArmed = { text, file, until: Date.now() + SEND_CONFIRM_MS };
+      sendArmed = { text, files: files.map((file) => file.name).join('|'), until: Date.now() + SEND_CONFIRM_MS };
       composeStatus('⚠️ Panel AI sedang terbuka. Tekan Kirim atau Enter sekali lagi untuk mengirim pesan ini ke WhatsApp.');
       return;
     }
@@ -1844,18 +1878,35 @@ async function sendCompose() {
   $('compose-send').disabled = true;
   composeStatus(isCommand ? '⏳ Menjalankan command…' : '⏳ Mengirim…');
   try {
-    const result = file
-      ? await api(`${path}/send-media`, {
-        method: 'POST',
-        body: file,
-        headers: {
-          'Content-Type': file.type || 'application/octet-stream',
-          'X-File-Name': encodeURIComponent(file.name || 'file'),
-          'X-Caption': encodeURIComponent(text),
-          ...(quotedId ? { 'X-Quoted-Id': encodeURIComponent(quotedId) } : {})
+    let result;
+    if (files.length) {
+      // One request per file; the caption and the quoted message go with the first one.
+      const sentFiles = [];
+      try {
+        for (const [index, file] of files.entries()) {
+          if (files.length > 1) composeStatus(`⏳ Mengirim file ${index + 1}/${files.length}…`);
+          result = await api(`${path}/send-media`, {
+            method: 'POST',
+            body: file,
+            headers: {
+              'Content-Type': file.type || 'application/octet-stream',
+              'X-File-Name': encodeURIComponent(file.name || 'file'),
+              'X-Caption': encodeURIComponent(index === 0 ? text : ''),
+              ...(quotedId && index === 0 ? { 'X-Quoted-Id': encodeURIComponent(quotedId) } : {})
+            }
+          });
+          sentFiles.push(file);
         }
-      })
-      : await api(`${path}/send`, { method: 'POST', body: JSON.stringify({ text, quotedId }) });
+      } catch (error) {
+        // What went out is removed from the queue; the rest stays to try again.
+        state.files = state.files.filter((file) => !sentFiles.includes(file));
+        renderFiles();
+        if (sentFiles.length) { $('compose-text').value = ''; autoGrow(); clearReply(); }
+        throw new Error(`${sentFiles.length ? `${sentFiles.length} file terkirim, ` : ''}${files[sentFiles.length].name}: ${error.message}`);
+      }
+    } else {
+      result = await api(`${path}/send`, { method: 'POST', body: JSON.stringify({ text, quotedId }) });
+    }
     $('compose-text').value = '';
     autoGrow();
     clearReply();
@@ -1882,14 +1933,40 @@ $('compose-text').addEventListener('keydown', (event) => {
 });
 $('compose-text').addEventListener('input', autoGrow);
 $('compose-input-file').addEventListener('change', (event) => {
-  const file = event.target.files?.[0];
-  if (!file) return;
-  if (file.size > 64 * 1024 * 1024) { composeStatus('File terlalu besar (maks 64 MB).', { error: true }); clearFile(); return; }
-  state.file = file;
-  $('compose-file-name').textContent = `📎 ${file.name} · ${formatBytes(file.size)}`;
-  $('compose-file').hidden = false;
-  $('compose-text').focus();
+  addFiles([...(event.target.files || [])]);
+  event.target.value = '';
 });
+// Drag and drop: files dropped anywhere on the open chat join the attachment queue.
+const dropZone = $('chat-view');
+let dragDepth = 0;
+const hasFiles = (event) => [...(event.dataTransfer?.types || [])].includes('Files');
+const canDrop = () => Boolean(state.chatJid) && !state.sending && !$('chat-view').hidden;
+function endDrag() { dragDepth = 0; $('drop-overlay').hidden = true; }
+dropZone.addEventListener('dragenter', (event) => {
+  if (!hasFiles(event) || !canDrop()) return;
+  event.preventDefault();
+  dragDepth += 1;
+  $('drop-overlay').hidden = false;
+});
+dropZone.addEventListener('dragover', (event) => {
+  if (!hasFiles(event) || !canDrop()) return;
+  event.preventDefault();
+  event.dataTransfer.dropEffect = 'copy';
+});
+dropZone.addEventListener('dragleave', (event) => {
+  if (!hasFiles(event)) return;
+  dragDepth = Math.max(0, dragDepth - 1);
+  if (!dragDepth) $('drop-overlay').hidden = true;
+});
+dropZone.addEventListener('drop', (event) => {
+  if (!hasFiles(event)) return;
+  event.preventDefault();
+  endDrag();
+  if (canDrop()) addFiles([...event.dataTransfer.files]);
+});
+// A file dropped outside the chat must not make the browser navigate to it.
+window.addEventListener('dragover', (event) => { if (hasFiles(event)) event.preventDefault(); });
+window.addEventListener('drop', (event) => { if (hasFiles(event)) { event.preventDefault(); endDrag(); } });
 $('compose-reply-cancel').addEventListener('click', clearReply);
 $('compose-file-cancel').addEventListener('click', clearFile);
 $('compose-log-close').addEventListener('click', () => { $('compose-log').hidden = true; });

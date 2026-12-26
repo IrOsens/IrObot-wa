@@ -664,6 +664,10 @@ audio { display: block; width: 260px; max-width: 100%; margin-bottom: 2px; }
 .assistant-msg { max-width: 92%; padding: 8px 12px; border-radius: 12px; font-size: 14.5px; line-height: 1.5; overflow-wrap: anywhere; }
 .assistant-msg.from-user { align-self: flex-end; white-space: pre-wrap; background: color-mix(in srgb, var(--accent) 22%, var(--panel)); }
 .assistant-msg.from-assistant { align-self: flex-start; background: var(--panel-2); }
+.assistant-msg.from-bot { align-self: flex-start; display: grid; gap: 8px; background: var(--panel-2); }
+.assistant-msg.from-bot .bot-text { white-space: pre-wrap; }
+.assistant-msg.from-bot :is(img, video) { display: block; max-width: 100%; max-height: 260px; border-radius: 8px; }
+.assistant-msg.from-bot audio { width: 100%; }
 .assistant-msg.pending { color: var(--muted); font-style: italic; }
 .assistant-msg p { margin: 0 0 8px; }
 .assistant-msg p:last-child, .assistant-msg ul:last-child { margin-bottom: 0; }
@@ -706,10 +710,23 @@ audio { display: block; width: 260px; max-width: 100%; margin-bottom: 2px; }
 .ai-vision { padding: 1px 7px; border-radius: 10px; background: color-mix(in srgb, var(--accent) 22%, var(--panel)); font-size: 11px; }
 
 /* ===== Privacy blur (eye icon) ===== */
-.chat-list li, .msg, .sticker-panel :is(img, canvas, video), .chat-header .avatar, .quoted { transition: filter .15s; }
+/* Mode 1 blurs the chat list; mode 2 also blurs everything in the chat: messages, stickers, names,
+   group info, members and numbers. Hovering (or tapping on touch) shows one item. */
+.privacy-all { background: rgba(255,255,255,.22); }
+.chat-list li, .msg, .sticker-panel :is(img, canvas, video), .chat-header .avatar, .quoted, .chat-title, .appbar-title h1, .account-btn .avatar,
+.account-menu .tab-name, .contact-card, .result-item, #settings-account, .group-info, .member-list li { transition: filter .15s; }
 .blur-list .chat-list li { filter: blur(7px); }
-.blur-chat .msg, .blur-chat .sticker-panel :is(img, canvas, video), .blur-chat .chat-header .avatar, .blur-chat .quoted { filter: blur(8px); }
-/* Hover (or a tap on touch) shows one item; in the first mode the chat list stays hidden. */
-.blur-chat .chat-list li:hover, .blur-chat .msg:hover, .blur-chat .sticker-panel :is(img, canvas, video):hover, .blur-chat .chat-header .avatar:hover, .blur-chat .quoted:hover,
+.blur-chat :is(.msg, .chat-header .avatar, .quoted, .chat-title, .appbar-title h1, .account-btn .avatar, .account-menu .tab-name, .contact-card, .result-item, #settings-account, .group-info, .member-list li),
+.blur-chat .sticker-panel :is(img, canvas, video) { filter: blur(8px); }
+.blur-chat :is(.msg, .chat-header .avatar, .quoted, .chat-title, .appbar-title h1, .account-btn .avatar, .account-menu .tab-name, .contact-card, .result-item, #settings-account, .group-info, .member-list li):hover,
+.blur-chat .sticker-panel :is(img, canvas, video):hover, .blur-chat .chat-list li:hover,
 .blur-list .peek, .blur-chat .peek { filter: none; }
+/* Drag and drop of files onto the chat */
+.drop-overlay { position: absolute; inset: 0; z-index: 8; display: grid; place-items: center; border: 3px dashed var(--accent); border-radius: 12px; background: color-mix(in srgb, var(--panel) 82%, transparent); pointer-events: none; }
+.drop-overlay span { padding: 12px 22px; border-radius: 24px; color: #fff; background: var(--accent); font-weight: 600; }
+.drop-overlay[hidden] { display: none; }
+.compose-file { align-items: flex-start; }
+.compose-file-list { flex: 1; min-width: 0; display: grid; gap: 2px; }
+.compose-file-row { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.compose-file-row span { flex: 1; min-width: 0; }
 @media (prefers-reduced-motion: reduce) { .chat-list li, .msg { transition: none; } }

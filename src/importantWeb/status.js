@@ -568,7 +568,26 @@ $('ai-add').addEventListener('click', () => {
   $('ai-add').hidden = true;
   $('ai-name').focus();
 });
-$('ai-cancel').addEventListener('click', () => { $('ai-form').hidden = true; $('ai-add').hidden = false; });
+$('ai-cancel').addEventListener('click', () => { $('ai-form').hidden = true; $('ai-add').hidden = false; $('ai-check-result').hidden = true; });
+// Optional: test the address and key before saving anything. "Hubungkan" also works without it.
+$('ai-check').addEventListener('click', async () => {
+  const button = $('ai-check');
+  const result = $('ai-check-result');
+  button.disabled = true;
+  showError('ai-error');
+  result.hidden = false;
+  result.textContent = 'Memeriksa koneksi…';
+  try {
+    const data = await api('/api/ai-providers/check', { method: 'POST', body: { baseUrl: $('ai-url').value.trim(), apiKey: $('ai-key').value.trim() } });
+    const list = data.models.length ? `: ${data.models.join(', ')}${data.count > data.models.length ? ', …' : ''}` : '';
+    result.textContent = `✓ Terhubung. ${data.count} model ditemukan${list}.`;
+  } catch (error) {
+    result.hidden = true;
+    if (!error.unauth) showError('ai-error', error.message);
+  } finally {
+    button.disabled = false;
+  }
+});
 $('ai-form').addEventListener('submit', async (event) => {
   event.preventDefault();
   $('ai-save').disabled = true;
@@ -578,6 +597,7 @@ $('ai-form').addEventListener('submit', async (event) => {
     renderAi(result);
     toast(result.warning ? `Koneksi disimpan, tapi: ${result.warning}` : 'Terhubung ke Ollama.', { error: Boolean(result.warning) });
     $('ai-form').reset();
+    $('ai-check-result').hidden = true;
     $('ai-form').hidden = true;
     $('ai-add').hidden = false;
   } catch (error) {

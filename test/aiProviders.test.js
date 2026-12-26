@@ -115,6 +115,31 @@ test('an unreachable Ollama gives a readable error', async () => {
   } finally { await done(); }
 });
 
+test('check tests an address and key without saving, with readable errors', async () => {
+  const { store, ollama, dir, done } = await setup();
+  try {
+    const ok = await store.check({ baseUrl: ollama.url, apiKey: 'k' });
+    assert.equal(ok.ok, true);
+    assert.equal(ok.count, 2);
+    assert.deepEqual(ok.models, ['llava:13b', 'llama3.2:3b']);
+    assert.equal(store.view().connections.length, 0, 'nothing is saved');
+    await assert.rejects(store.check({ baseUrl: 'http://127.0.0.1:9' }), /Tidak bisa terhubung/);
+    await assert.rejects(store.check({ baseUrl: 'ftp://x' }), /http/);
+    await assert.rejects(store.check({ baseUrl: '' }), /wajib/);
+    const guarded = http.createServer((req, res) => { res.statusCode = req.headers.authorization === 'Bearer ok' ? 200 : 401; res.end(res.statusCode === 200 ? '{"models":[]}' : '{}'); });
+    await new Promise((resolve) => guarded.listen(0, '127.0.0.1', resolve));
+    try {
+      const url = `http://127.0.0.1:${guarded.address().port}`;
+      await assert.rejects(store.check({ baseUrl: url }), /API key/);
+      assert.equal((await store.check({ baseUrl: url, apiKey: 'ok' })).count, 0);
+    } finally { guarded.close(); }
+    const notOllama = http.createServer((req, res) => res.end('<html>hi</html>'));
+    await new Promise((resolve) => notOllama.listen(0, '127.0.0.1', resolve));
+    try { await assert.rejects(store.check({ baseUrl: `http://127.0.0.1:${notOllama.address().port}` }), /bukan Ollama/); } finally { notOllama.close(); }
+    assert.ok(dir);
+  } finally { await done(); }
+});
+
 test('Claude gets pictures as stream-json image blocks, still without tools', async () => {
   const args = claudeArgs('haiku', 'low', { images: true });
   assert.ok(args.join(' ').includes('--input-format stream-json'));

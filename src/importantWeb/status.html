@@ -129,7 +129,8 @@
             <label>Alamat <input id="ai-url" class="field" spellcheck="false" placeholder="http://192.168.1.10:11434"></label>
             <label class="full">API key <small>Opsional, untuk Ollama di balik proxy.</small> <input id="ai-key" class="field" type="password" spellcheck="false"></label>
             <p id="ai-error" class="error full" role="alert" hidden></p>
-            <div class="group-actions full"><button id="ai-cancel" type="button" class="btn ghost">Batal</button><button id="ai-save" class="btn">Hubungkan</button></div>
+            <p id="ai-check-result" class="group-desc full" role="status" hidden></p>
+            <div class="group-actions full"><button id="ai-cancel" type="button" class="btn ghost">Batal</button><button id="ai-check" type="button" class="btn ghost" title="Uji alamat dan API key tanpa menyimpan">Cek koneksi</button><button id="ai-save" class="btn">Hubungkan</button></div>
           </div>
         </form>
       </section>

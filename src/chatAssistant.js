@@ -17,6 +17,8 @@ import { CLAUDE_MODELS, aiProviders, defaultAssistantModel, listAssistantModels,
 export { defaultAssistantModel, listAssistantModels };
 // The Claude models; Ollama models connected on the dashboard come on top (listAssistantModels).
 export const ASSISTANT_MODELS = CLAUDE_MODELS;
+// Not a model: the assistant panel's "off" choice, where only bot commands work.
+export const ASSISTANT_OFF = 'off';
 // Hours of chat log the assistant may read; "all" (Semua) has no time limit. A shorter range
 // sends fewer tokens.
 export const ASSISTANT_RANGES = { '3h': 3, '6h': 6, '24h': 24, '3d': 72, '7d': 168, '14d': 336, '30d': 720, all: Infinity };

@@ -32,6 +32,7 @@ export function withAdminHeader(content) {
 // from the Web UI it goes to the log there, not to the chat.
 export async function sendBotMessage(jid, content, { plain = false, webPrompt = false, ...options } = {}) {
   const web = webContext.getStore();
+  if (web?.capture) return captureWebOutput(web, jid, content);
   if (web) {
     if (webPrompt || webOutputPolicy(content, web) === 'hold') return holdWebOutput(web, jid, content);
     options = rewriteQuotedOption(options, web);
@@ -59,6 +60,69 @@ export function holdWebOutput(web, jid, content) {
     web.media.push({ mimetype: content.mimetype || 'image/png', data: image.toString('base64'), caption: text || '' });
   }
   return { key: { remoteJid: jid, fromMe: true, id }, message: { conversation: text }, held: true };
+}
+
+const CAPTURE_MEDIA_MAX_BYTES = 8 * 1024 * 1024;
+const CAPTURE_KINDS = ['image', 'video', 'audio', 'sticker', 'document'];
+
+// The Web UI assistant panel runs a command with web.capture set: nothing it says is sent to
+// WhatsApp, every reply is collected in web.replies ({ text } or { kind, mimetype, data, ... }) for
+// the panel. A later edit of a captured text replaces it; reactions and deletes are dropped.
+export function captureWebOutput(web, jid, content) {
+  web.replies ||= [];
+  web.captured ||= new Map();
+  const id = `WEBCAP${web.captured.size + 1}${Date.now().toString(36).toUpperCase()}`;
+  const key = { remoteJid: jid, fromMe: true, id };
+  const text = outgoingText(content);
+  const editedId = content?.edit?.id;
+  if (editedId) {
+    const target = web.captured.get(editedId);
+    if (target && text) target.text = text;
+    return { key: { ...key, id: editedId }, message: { conversation: text }, held: true };
+  }
+  if (content?.react || content?.delete) return { key, message: { conversation: '' }, held: true };
+  const kind = CAPTURE_KINDS.find((name) => content?.[name] !== undefined && content?.[name] !== null);
+  let reply;
+  if (kind) {
+    const data = content[kind];
+    if (Buffer.isBuffer(data) && data.length <= CAPTURE_MEDIA_MAX_BYTES) {
+      reply = { kind, mimetype: content.mimetype || '', data: data.toString('base64'), text, fileName: content.fileName || '' };
+    } else reply = { kind, mimetype: content.mimetype || '', text: `${text ? `${text}\n` : ''}(${kind} tidak bisa ditampilkan di panel)` };
+  } else if (text) reply = { text };
+  else reply = { text: '(pesan khusus ini tidak bisa ditampilkan di panel)' };
+  web.replies.push(reply);
+  web.captured.set(id, reply);
+  if (looksLikeError(text)) (web.errors ||= []).push(text);
+  return { key, message: { conversation: text }, held: true };
+}
+
+// Makes the socket itself honour web.capture: commands that call sock.sendMessage / relayMessage
+// directly (not through sendBotMessage) are captured too instead of reaching WhatsApp. Installed
+// once per socket; returns false when the socket cannot be guarded.
+export function guardSocketForCapture(sock) {
+  if (!sock) return false;
+  if (sock.__captureGuard) return true;
+  try {
+    const send = sock.sendMessage;
+    const relay = sock.relayMessage;
+    if (typeof send !== 'function') return false;
+    sock.sendMessage = function guardedSendMessage(jid, content, ...rest) {
+      const web = webContext.getStore();
+      if (web?.capture) return Promise.resolve(captureWebOutput(web, jid, content));
+      return send.call(this, jid, content, ...rest);
+    };
+    if (typeof relay === 'function') {
+      sock.relayMessage = function guardedRelayMessage(jid, message, ...rest) {
+        const web = webContext.getStore();
+        if (web?.capture) { captureWebOutput(web, jid, { text: '(pesan khusus ini tidak bisa ditampilkan di panel)' }); return Promise.resolve(message?.key?.id || ''); }
+        return relay.call(this, jid, message, ...rest);
+      };
+    }
+    sock.__captureGuard = true;
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 // Sends a sticker; with audio it becomes a WhatsApp sound sticker. strict=false falls back to a silent sticker.

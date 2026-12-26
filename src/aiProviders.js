@@ -23,6 +23,7 @@ export const DEFAULT_MODEL = 'haiku';
 const MAX_CONNECTIONS = 10;
 const MAX_MODELS = 200;
 const REQUEST_TIMEOUT_MS = 15_000;
+const CHECK_TIMEOUT_MS = 6_000;
 const VISION_FAMILIES = ['clip', 'mllama'];
 
 export function parseOllamaModelId(id) {
@@ -169,6 +170,27 @@ export class AiProviderStore {
     const response = await this.fetch(`${connection.baseUrl}${pathname}`, { ...init, headers: headers(connection), signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) });
     if (!response.ok) throw new UserInputError(`Ollama menjawab ${response.status} untuk ${pathname}.`);
     return response.json();
+  }
+
+  // Tests an address (and key) without saving anything: reads /api/tags with a short timeout and
+  // says in plain words what went wrong.
+  async check({ baseUrl, apiKey } = {}) {
+    const url = normalizeBaseUrl(baseUrl);
+    const connection = { baseUrl: url, apiKey: String(apiKey ?? '').trim() };
+    let response;
+    try {
+      response = await this.fetch(`${url}/api/tags`, { headers: headers(connection), signal: AbortSignal.timeout(CHECK_TIMEOUT_MS) });
+    } catch (error) {
+      if (error?.name === 'TimeoutError' || error?.name === 'AbortError') throw new UserInputError(`Tidak ada jawaban dari ${url} dalam ${CHECK_TIMEOUT_MS / 1000} detik.`);
+      throw new UserInputError(`Tidak bisa terhubung ke ${url}: ${error.cause?.code || error.message}`);
+    }
+    if (response.status === 401 || response.status === 403) throw new UserInputError('Server menolak akses (401/403). Periksa API key.');
+    if (!response.ok) throw new UserInputError(`Server menjawab ${response.status}. Pastikan ini alamat Ollama.`);
+    let tags;
+    try { tags = await response.json(); } catch { throw new UserInputError('Jawaban server bukan Ollama (bukan JSON).'); }
+    if (!Array.isArray(tags?.models)) throw new UserInputError('Jawaban server bukan Ollama (tidak ada daftar model).');
+    const names = [...new Set(tags.models.map((item) => cleanName(item?.name || item?.model, 120)).filter(Boolean))];
+    return { ok: true, url, count: names.length, models: names.slice(0, 8) };
   }
 
   async detectVision(connection, model) {

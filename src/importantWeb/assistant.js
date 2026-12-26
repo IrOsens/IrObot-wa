@@ -6,6 +6,7 @@ import { $, el } from './ui.js';
 const MODEL_KEY = 'iw-assistant-model';
 const RANGE_KEY = 'iw-assistant-range';
 const EFFORT_KEY = 'iw-assistant-effort';
+const OFF = 'off';
 const FALLBACK_EFFORTS = [{ id: 'low', name: 'Ringan' }, { id: 'medium', name: 'Sedang' }, { id: 'high', name: 'Tinggi' }, { id: 'max', name: 'Maksimal' }];
 const fmtTime = new Intl.DateTimeFormat('id-ID', { timeZone: 'Asia/Jakarta', hour: '2-digit', minute: '2-digit', hour12: false });
 const fmtDay = new Intl.DateTimeFormat('id-ID', { timeZone: 'Asia/Jakarta', day: 'numeric', month: 'short' });
@@ -101,7 +102,7 @@ export function createAssistant({ chatPath, chatName, chatJid, listChats, openMe
   if (!effortSelect.value) effortSelect.value = 'low';
   effortSelect.addEventListener('change', () => localStorage.setItem(EFFORT_KEY, effortSelect.value));
   rangeSelect.addEventListener('change', () => localStorage.setItem(RANGE_KEY, rangeSelect.value));
-  modelSelect.addEventListener('change', () => localStorage.setItem(MODEL_KEY, modelSelect.value));
+  modelSelect.addEventListener('change', () => { localStorage.setItem(MODEL_KEY, modelSelect.value); busy(Boolean(running)); });
 
   // The message the owner is replying to in the chat becomes the main context of the question; it
   // is shown here as a quote that can be dismissed (the reply in the composer stays).
@@ -139,10 +140,11 @@ export function createAssistant({ chatPath, chatName, chatJid, listChats, openMe
       }
       modelsLoaded = true;
     } catch {
-      modelSelect.replaceChildren(new Option('Claude Haiku 5.5 (paling ringan)', 'haiku'));
+      modelSelect.replaceChildren(new Option('Claude Haiku 5.5 (paling ringan)', 'haiku'), new Option('Matikan (tanpa AI, hanya command)', OFF));
     }
     const saved = localStorage.getItem(MODEL_KEY);
     if (saved && [...modelSelect.options].some((option) => option.value === saved)) modelSelect.value = saved;
+    busy(Boolean(running));
   }
 
   function renderExtras() {
@@ -202,7 +204,7 @@ export function createAssistant({ chatPath, chatName, chatJid, listChats, openMe
   function renderEmpty() {
     if (turns.length || log.querySelector('.assistant-msg')) return;
     const box = el('div', 'assistant-empty');
-    box.append(el('p', '', `Tanya apa saja tentang chat ${chatName() || 'ini'}. Tambahkan grup atau kontak lain dengan "+ Chat lain" untuk membandingkan atau merujuknya. AI hanya membaca log chat di rentang Konteks, tidak bisa mengirim atau mengubah apa pun. Klik jam berwarna biru di jawaban untuk membuka pesannya. Percakapan ini hilang saat halaman dimuat ulang.`));
+    box.append(el('p', '', `Tanya apa saja tentang chat ${chatName() || 'ini'}. Tambahkan grup atau kontak lain dengan "+ Chat lain" untuk membandingkan atau merujuknya. AI hanya membaca log chat di rentang Konteks, tidak bisa mengirim atau mengubah apa pun. Ketik command bot diawali koma (mis. ,help) untuk menjalankannya sebagai akun utama: hasilnya muncul di sini dan tidak dikirim ke chat. Pilih model "Matikan" bila tidak ingin dijawab AI. Klik jam berwarna biru di jawaban untuk membuka pesannya. Percakapan ini hilang saat halaman dimuat ulang.`));
     const chips = el('div', 'assistant-chips');
     for (const text of SUGGESTIONS) {
       const chip = el('button', 'chip', text);
@@ -224,15 +226,83 @@ export function createAssistant({ chatPath, chatName, chatJid, listChats, openMe
   }
 
   function busy(on) {
-    send.textContent = on ? 'Berhenti' : 'Tanya';
+    send.textContent = on ? 'Berhenti' : modelSelect.value === OFF ? 'Kirim' : 'Tanya';
     send.classList.toggle('ghost', on);
     input.disabled = on;
+  }
+
+  // A bot command from the panel: run by the server as the main account, its replies captured here
+  // (never sent to the open chat). Not part of the AI conversation.
+  function showReplies(box, replies) {
+    box.classList.remove('pending');
+    box.replaceChildren();
+    for (const reply of replies) {
+      if (reply.data) {
+        const bytes = Uint8Array.from(atob(reply.data), (char) => char.charCodeAt(0));
+        const url = URL.createObjectURL(new Blob([bytes], { type: reply.mimetype || 'application/octet-stream' }));
+        let media = null;
+        if (reply.kind === 'image' || reply.kind === 'sticker') media = el('img');
+        else if (reply.kind === 'video') { media = el('video'); media.controls = true; }
+        else if (reply.kind === 'audio') { media = el('audio'); media.controls = true; }
+        if (media) { media.src = url; media.alt = ''; box.append(media); }
+        else {
+          const link = el('a', '', reply.fileName || 'Unduh file');
+          link.href = url;
+          link.download = reply.fileName || 'file';
+          box.append(link);
+        }
+      }
+      if (reply.text) box.append(el('div', 'bot-text', reply.text));
+    }
+    if (!box.childNodes.length) box.append(el('div', 'bot-text', '(command selesai tanpa balasan)'));
+  }
+
+  async function runCommand(text) {
+    const path = chatPath();
+    if (!path || running) return;
+    bubble('user', text);
+    input.value = '';
+    const answer = bubble('bot');
+    answer.classList.add('pending');
+    answer.textContent = 'Menjalankan command…';
+    log.scrollTop = log.scrollHeight;
+    const controller = new AbortController();
+    running = controller;
+    busy(true);
+    try {
+      const response = await fetch(path.replace(/\/chats\/[^/]+$/, '/assistant/command'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'iw' },
+        body: JSON.stringify({ text }),
+        signal: controller.signal
+      });
+      const body = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(response.status === 401 ? 'Sesi habis, login lagi.' : body.error || `Gagal (${response.status}).`);
+      const replies = [...(body.replies || [])];
+      for (const error of body.errors || []) if (!replies.some((reply) => reply.text === error)) replies.push({ text: error });
+      showReplies(answer, replies);
+    } catch (error) {
+      answer.remove();
+      const stopped = controller.signal.aborted;
+      log.append(el('div', `assistant-note${stopped ? '' : ' error'}`, stopped ? 'Dihentikan.' : `❌ ${error.message}`));
+      if (!stopped) input.value = text;
+    } finally {
+      if (running === controller) running = null;
+      busy(false);
+      input.focus();
+    }
   }
 
   async function ask(question) {
     const path = chatPath();
     const text = String(question || '').trim();
     if (!path || !text || running) return;
+    if (text.startsWith(',')) { await runCommand(text); return; }
+    if (modelSelect.value === OFF) {
+      log.querySelector('.assistant-empty')?.remove();
+      log.append(el('div', 'assistant-note', 'Model dimatikan: tidak dijawab AI. Ketik command diawali koma, atau pilih model di atas.'));
+      return;
+    }
     const history = turns.slice();
     turns.push({ role: 'user', text });
     bubble('user', text);

@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { fileTypeFromBuffer } from 'file-type';
 import { runTool } from './tools.js';
 import { isStickerId } from './stickerLibrary.js';
-import { ASSISTANT_EFFORTS, ASSISTANT_MAX_EXTRA_CHATS, ASSISTANT_MAX_MESSAGES, ASSISTANT_RANGES, defaultAssistantModel, listAssistantModels, ChatAssistant, MAX_TRANSCRIPT, buildPrompt, buildTranscript, createPeople, checkQuestion, effortFor, extraChatsFor, modelFor, rangeFor } from './chatAssistant.js';
+import { ASSISTANT_OFF, ASSISTANT_EFFORTS, ASSISTANT_MAX_EXTRA_CHATS, ASSISTANT_MAX_MESSAGES, ASSISTANT_RANGES, defaultAssistantModel, listAssistantModels, ChatAssistant, MAX_TRANSCRIPT, buildPrompt, buildTranscript, createPeople, checkQuestion, effortFor, extraChatsFor, modelFor, rangeFor } from './chatAssistant.js';
 import { aiProviders } from './aiProviders.js';
 import { UserInputError } from './errors.js';
 import { computeChatStats } from './chatStats.js';
@@ -341,6 +341,7 @@ export class ImportantWeb {
   // Dashboard: Ollama connections and which of their models the assistants may use.
   //   GET /api/ai-providers                              the connections, their models, the default
   //   POST /api/ai-providers {name, baseUrl, apiKey}     add one (and read its models)
+  //   POST /api/ai-providers/check {baseUrl, apiKey}     test an address before saving (saves nothing)
   //   DELETE /api/ai-providers/<id>
   //   POST /api/ai-providers/<id>/refresh                test the connection and re-read the models
   //   POST /api/ai-providers/<id>/models {name}          add a model by hand
@@ -350,6 +351,11 @@ export class ImportantWeb {
     try {
       const [first, second] = parts;
       if (!first && req.method === 'GET') { json(res, 200, this.ai.view()); return; }
+      if (first === 'check' && !second && req.method === 'POST') {
+        const body = await readJson(req);
+        json(res, 200, await this.ai.check({ baseUrl: body?.baseUrl, apiKey: body?.apiKey }));
+        return;
+      }
       if (!first && req.method === 'POST') {
         const body = await readJson(req);
         const id = await this.ai.add({ name: body?.name, baseUrl: body?.baseUrl, apiKey: body?.apiKey });
@@ -395,6 +401,7 @@ export class ImportantWeb {
     const refs = {};
     try {
       body = await readJson(req);
+      if (body?.model === ASSISTANT_OFF) throw new UserInputError('Asisten AI dimatikan. Pilih model, atau ketik command diawali koma.');
       const question = checkQuestion(body?.question);
       model = modelFor(body?.model);
       effort = effortFor(body?.effort);
@@ -987,7 +994,19 @@ export class ImportantWeb {
       return;
     }
     if (rest === 'assistant' && req.method === 'GET') {
-      json(res, 200, { models: await listAssistantModels(), defaultModel: defaultAssistantModel(), efforts: ASSISTANT_EFFORTS, ranges: Object.keys(ASSISTANT_RANGES), maxExtraChats: ASSISTANT_MAX_EXTRA_CHATS });
+      json(res, 200, { models: [...await listAssistantModels(), { id: ASSISTANT_OFF, name: 'Matikan (tanpa AI, hanya command)' }], defaultModel: defaultAssistantModel(), efforts: ASSISTANT_EFFORTS, ranges: Object.keys(ASSISTANT_RANGES), maxExtraChats: ASSISTANT_MAX_EXTRA_CHATS });
+      return;
+    }
+    // A bot command typed in the assistant panel: captured, never sent to a chat (main account only).
+    if (rest === 'assistant/command' && req.method === 'POST') {
+      if (workerId !== 'me') { json(res, 403, { error: 'Command dari panel hanya untuk akun utama.' }); return; }
+      if (!this.compose?.assistantCommand) { json(res, 501, { error: 'Tidak tersedia' }); return; }
+      const body = await readJson(req);
+      try {
+        json(res, 200, await this.compose.assistantCommand(workerId, String(body?.text || '')));
+      } catch (error) {
+        json(res, error.name === 'UserInputError' ? 400 : 500, { error: error.message || 'Command gagal.' });
+      }
       return;
     }
     const assistantRoute = rest.match(/^chats\/([^/]+)\/assistant$/);
