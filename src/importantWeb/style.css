@@ -730,3 +730,6 @@ audio { display: block; width: 260px; max-width: 100%; margin-bottom: 2px; }
 .compose-file-row { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .compose-file-row span { flex: 1; min-width: 0; }
 @media (prefers-reduced-motion: reduce) { .chat-list li, .msg { transition: none; } }
+
+.avatar.zoomable { cursor: zoom-in; }
+.avatar.zoomable:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }

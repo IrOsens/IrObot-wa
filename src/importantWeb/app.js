@@ -66,6 +66,7 @@ function initials(name) {
   return (parts[0][0] + (parts[1]?.[0] || '')).toUpperCase();
 }
 
+const loadedAvatars = new Set();
 function avatar(url, name, seed, size) {
   const box = el('div', 'avatar');
   if (size) { box.style.width = `${size}px`; box.style.height = `${size}px`; }
@@ -74,7 +75,9 @@ function avatar(url, name, seed, size) {
   if (url) {
     const img = new Image();
     img.alt = '';
-    img.onload = () => { box.textContent = ''; box.append(img); };
+    // A picture that loaded before is shown at once, so a re-rendered avatar does not flash initials.
+    if (loadedAvatars.has(url)) { box.textContent = ''; box.append(img); img.src = url; return box; }
+    img.onload = () => { loadedAvatars.add(url); box.textContent = ''; box.append(img); };
     img.src = url;
   }
   return box;
@@ -155,8 +158,8 @@ $('logout').addEventListener('click', async () => {
 // normal -> chat list blurred -> list and everything in the chat blurred (hover shows) -> normal.
 const PRIVACY = [
   { cls: '', label: 'Sembunyikan daftar chat', path: '<path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/>' },
-  { cls: 'blur-list', label: 'Sembunyikan isi chat (hover untuk melihat)', path: '<path d="M10.7 5.1A10 10 0 0 1 12 5c6.5 0 10 7 10 7a17 17 0 0 1-2.2 3M6.6 6.6A17 17 0 0 0 2 12s3.5 7 10 7a9.7 9.7 0 0 0 5.4-1.6M2 2l20 20"/><path d="M9.9 9.9a3 3 0 0 0 4.2 4.2"/>' },
-  { cls: 'blur-list blur-chat', label: 'Tampilkan semua', path: '<path d="M10.733 5.076a10.744 10.744 0 0 1 11.205 6.575 1 1 0 0 1 0 .696 10.747 10.747 0 0 1-1.444 2.49"/><path d="M14.084 14.158a3 3 0 0 1-4.242-4.242"/><path d="M17.479 17.499a10.75 10.75 0 0 1-15.417-5.151 1 1 0 0 1 0-.696 10.75 10.75 0 0 1 4.446-5.143"/><path d="m2 2 20 20"/>' }
+  { cls: 'blur-list', label: 'Sembunyikan isi chat (hover untuk melihat)', path: '<path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z"/><path d="M3 3l18 18"/>' },
+  { cls: 'blur-list blur-chat', label: 'Tampilkan semua', path: '<path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z"/><path d="M9 9l6 6M15 9l-6 6"/>' }
 ];
 let privacyMode = Number(sessionStorage.getItem('iw-privacy')) || 0;
 function applyPrivacy() {
@@ -602,8 +605,19 @@ function showMessageError(error, retry) {
 function renderChatHeader() {
   const chat = state.chats.find((item) => item.jid === state.chatJid) || { jid: state.chatJid };
   const box = $('chat-avatar');
-  const fresh = avatar(chat.avatarId ? `/api/w/${state.workerId}/avatar/${chat.avatarId}` : '', chatTitle(chat), chat.jid);
+  const pictureUrl = chat.avatarId ? `/api/w/${state.workerId}/avatar/${chat.avatarId}` : '';
+  const fresh = avatar(pictureUrl, chatTitle(chat), chat.jid);
   fresh.id = 'chat-avatar';
+  // Click the picture to see it full size, like a photo in the chat.
+  if (pictureUrl) {
+    fresh.classList.add('zoomable');
+    fresh.tabIndex = 0;
+    fresh.setAttribute('role', 'button');
+    fresh.setAttribute('aria-label', 'Lihat foto profil');
+    const view = () => { if (fresh.querySelector('img')) openViewer(pictureUrl); };
+    fresh.addEventListener('click', view);
+    fresh.addEventListener('keydown', (event) => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); view(); } });
+  }
   box.replaceWith(fresh);
   $('chat-name').textContent = chatTitle(chat);
   const parts = [];
