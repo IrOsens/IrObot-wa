@@ -63,13 +63,16 @@ test('the same sticker is stored once and received again keeps its position', as
   assert.deepEqual(ids(list.accounts.me), [2, 1].map((n) => stickerId(sticker(n))));
 });
 
-test('using a sticker from the web moves it back to the top so it survives new ones', async () => {
-  const { library } = await makeLibrary(3);
-  for (const n of [1, 2, 3]) await library.add('me', sticker(n));
-  assert.equal(await library.use('me', stickerId(sticker(1))), true);
-  await library.add('me', sticker(4));
-  const list = await library.list();
-  assert.deepEqual(ids(list.accounts.me), [4, 1, 3].map((n) => stickerId(sticker(n))));
+test('a blocked sticker is deleted everywhere and never stored again, whatever its metadata', async () => {
+  const { library } = await makeLibrary(null);
+  await library.add('me', sticker(1));
+  await library.add(2, sticker(2));
+  await library.setFavorites([stickerId(sticker(1))], true);
+  assert.equal(await library.block([stickerId(sticker(1))]), 1);
+  assert.equal(await library.add('me', sticker(1)), null);
+  assert.equal(await library.add(2, sticker(1)), null);
+  assert.deepEqual((await library.view()).all, [stickerId(sticker(2))]);
+  assert.equal(await library.read(stickerId(sticker(1))), null);
 });
 
 test('favorites are shared, never trimmed, and keep their file after the account drops them', async () => {
@@ -239,8 +242,6 @@ test('packs: create, add, rename, remove; they keep stickers their account dropp
   await assert.rejects(library.createPack('x'.repeat(61)), /maksimal/);
   await assert.rejects(library.addToPack('0'.repeat(12), [id(1)]), /tidak ditemukan/);
   assert.equal((await library.renamePack(pack.id, 'Kucing')).name, 'Kucing');
-  assert.equal(await library.use(null, id(1)), true);
-  assert.deepEqual((await library.view()).all, [id(1), id(2)], 'sending from a pack lifts it in All');
   assert.equal(await library.removeFromPack(pack.id, [id(1)]), 1);
   assert.equal(await library.read(id(1)), null, 'nothing uses it any more');
   assert.equal(await library.removePack(pack.id), 1);

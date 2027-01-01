@@ -528,6 +528,18 @@ export function createStickerBrowser({ notify, pick, pickLabel, gif = false, arr
     return change(() => bulk('delete', ids, { account: tab.account ?? 'all' }), ({ count }) => `${stickerCount(count)} dihapus${tab.account === undefined ? '' : ` dari daftar ${tab.name}`}.`);
   }
 
+  // Deleted everywhere, and the same picture is never collected again.
+  async function blockStickers(ids) {
+    const ok = await confirmDialog({
+      title: `Blokir ${several(ids)}?`,
+      text: 'Terhapus permanen dari semua akun, Favorit, dan sticker pack. Stiker yang sama tidak akan masuk ke daftar lagi.',
+      action: 'Blokir',
+      danger: true
+    });
+    if (!ok) return false;
+    return change(() => bulk('block', ids), ({ count }) => `${stickerCount(count)} diblokir dan dihapus.`);
+  }
+
   // ---------- ⋮ menu ----------
   // "Add to playlist" for stickers. For one sticker it also has the favorite and delete actions; for
   // a selection (bulk) only the packs, which then show how many of the stickers they hold.
@@ -638,6 +650,7 @@ export function createStickerBrowser({ notify, pick, pickLabel, gif = false, arr
       actions.append(favorite);
       if (tab.pack) actions.append(menuRow(PACK_REMOVE_ICON, 'Keluarkan dari pack ini', '', async () => { if (await removeFromPack(tab.pack, ids)) close(); }));
       actions.append(menuRow(ICONS.trash, tab.account === undefined ? 'Hapus stiker' : `Hapus dari daftar ${tab.name}`, 'danger', async () => { if (await removeStickers(ids)) close(); }));
+      actions.append(menuRow(ICONS.block, 'Blokir stiker', 'danger', async () => { if (await blockStickers(ids)) close(); }));
     }
 
     function refreshMenu() {
@@ -675,7 +688,7 @@ export function createStickerBrowser({ notify, pick, pickLabel, gif = false, arr
     data: () => data,
     current,
     shown: () => shown,
-    openStickerMenu, setFavorites, removeFromPack, removeStickers, change, lastPlaceText
+    openStickerMenu, setFavorites, removeFromPack, removeStickers, blockStickers, change, lastPlaceText
   };
 }
 

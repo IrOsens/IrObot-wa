@@ -50,12 +50,17 @@ export function stickerEffectSettings(flags) {
   if (value !== undefined) {
     const factor = Number(value);
     if ((flags.speed !== undefined && flags.slow !== undefined) ||
-        !/^(?:\d+(?:\.\d+)?|\.\d+)$/.test(value) || factor < 1 || factor > 4) {
-      throw new UserInputError('Pilih -speed 1–4 atau -slow 1–4, misalnya -speed 2 atau -slow 1.5.');
+        !/^(?:\d+(?:\.\d+)?|\.\d+)$/.test(value) || factor < (flags.speed === undefined ? 1 : 0.25) || factor > 4) {
+      throw new UserInputError('Pilih -speed 0.25–4 atau -slow 1–4, misalnya -speed 2, -speed 0.5, atau -slow 1.5.');
     }
     settings.speed = flags.slow === undefined ? factor : 1 / factor;
   }
   return settings;
+}
+
+// -speed / -slow for audio-only commands (,m ,sb ,dl -mp3). Returns the factor (1 = unchanged).
+export function audioSpeedFactor(flags) {
+  return stickerEffectSettings({ speed: flags.speed, slow: flags.slow }).speed ?? 1;
 }
 
 export function stickerAudioFilters({ effect, speed = 1 } = {}) {

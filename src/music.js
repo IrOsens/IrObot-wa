@@ -5,6 +5,7 @@ import { UserInputError } from './errors.js';
 import { lyricStart } from './lyrics.js';
 import { ensureYtdlp } from './socialAudio.js';
 import { runTool } from './tools.js';
+import { stickerAudioFilters } from './stickerEffects.js';
 
 // ,m <judul lagu>: the song from YouTube Music as an MP3 audio message.
 export const MUSIC_MAX_SECONDS = 15 * 60;
@@ -145,7 +146,7 @@ async function resolveCut(cut, song, fetchImpl) {
 
 // Downloads one song's best audio and converts it to MP3 (ID3 title/artist/album), cut to `cut`
 // when given. Returns null when it is longer than 15 minutes. The temp folder is always removed.
-export async function downloadMusic(tools, url, { quality = null, cut = null, run = runTool, fetchImpl = globalThis.fetch } = {}) {
+export async function downloadMusic(tools, url, { quality = null, cut = null, speed = 1, run = runTool, fetchImpl = globalThis.fetch } = {}) {
   await ensureYtdlp(tools);
   if (!tools?.ffmpeg) throw new UserInputError('ffmpeg belum terpasang di server.');
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'irobot-music-'));
@@ -183,7 +184,7 @@ export async function downloadMusic(tools, url, { quality = null, cut = null, ru
       '-hide_banner', '-loglevel', 'error', '-y',
       ...(range ? ['-ss', String(range.startSec)] : []), '-i', path.join(dir, source),
       ...(range?.endSec !== undefined ? ['-t', String(length)] : []),
-      '-vn', '-map_metadata', '-1', '-c:a', 'libmp3lame', '-b:a', `${kbps}k`, '-ar', '44100',
+      '-vn', ...(speed !== 1 ? ['-af', stickerAudioFilters({ speed }).join(',')] : []), '-map_metadata', '-1', '-c:a', 'libmp3lame', '-b:a', `${kbps}k`, '-ar', '44100',
       '-id3v2_version', '3',
       '-metadata', `title=${title}`, '-metadata', `artist=${artist}`,
       ...(info.album ? ['-metadata', `album=${info.album}`] : []),
@@ -207,13 +208,13 @@ export async function downloadMusic(tools, url, { quality = null, cut = null, ru
 // The index-th search result (wrapping around), skipping songs over 15 minutes.
 // onProgress(percent) hears the coarse steps: search done, each download attempt.
 // cut: see downloadMusic.
-export async function fetchMusic(tools, query, { index = 0, quality = null, cut = null, run = runTool, fetchImpl, onProgress = () => {} } = {}) {
+export async function fetchMusic(tools, query, { index = 0, quality = null, cut = null, speed = 1, run = runTool, fetchImpl, onProgress = () => {} } = {}) {
   const list = await searchMusic(tools, query, { run });
   onProgress(30);
   for (let attempt = 0; attempt < Math.min(MAX_ATTEMPTS, list.length); attempt += 1) {
     if (attempt) onProgress(30 + attempt * 10);
     const position = (index + attempt) % list.length;
-    const song = await downloadMusic(tools, list[position].url, { quality, cut, run, fetchImpl });
+    const song = await downloadMusic(tools, list[position].url, { quality, cut, speed, run, fetchImpl });
     if (song) return { ...song, index: position, total: list.length };
   }
   throw new UserInputError('Lagu yang ditemukan lebih dari 15 menit. Coba judul yang lebih spesifik.');

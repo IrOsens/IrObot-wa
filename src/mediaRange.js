@@ -2,6 +2,7 @@ import fs from 'node:fs/promises';
 import { makeTempPath } from './config.js';
 import { UserInputError } from './errors.js';
 import { runTool } from './tools.js';
+import { stickerAudioFilters } from './stickerEffects.js';
 
 function parsePosition(value, flag) {
   const text = String(value).trim();
@@ -38,8 +39,10 @@ export function mediaRangeLength(range, sourceSeconds) {
   return end - start;
 }
 
-export async function withTrimmedMedia(tools, media, range, use) {
-  if (!range) return use(media);
+export async function withTrimmedMedia(tools, media, range, use, { speed: requested = 1 } = {}) {
+  const speed = media.kind === 'audio' ? requested : 1; // speed only applies to audio
+  if (!range && speed === 1) return use(media);
+  range ||= { startSec: 0 };
   if (!tools?.ffmpeg || !tools?.ffprobe) throw new UserInputError('FFmpeg dan FFprobe diperlukan untuk memotong media.');
   const audio = media.kind === 'audio';
   const { stdout } = await runTool(tools.ffprobe, ['-v', 'error', '-show_entries', 'format=duration', '-of', 'default=nw=1:nk=1', media.path]);
@@ -49,8 +52,8 @@ export async function withTrimmedMedia(tools, media, range, use) {
   const file = makeTempPath('media-trim', audio ? '.m4a' : '.mp4');
   try {
     await runTool(tools.ffmpeg, [
-      '-y', '-ss', String(range.startSec), '-i', media.path, '-t', String(length),
-      ...(audio ? ['-vn', '-map', '0:a:0'] : ['-map', '0:v:0', '-map', '0:a:0?', '-c:v', 'libx264', '-vf', 'pad=ceil(iw/2)*2:ceil(ih/2)*2', '-pix_fmt', 'yuv420p']),
+      '-y', '-ss', String(range.startSec), '-i', media.path, '-t', String(length / speed),
+      ...(audio ? ['-vn', '-map', '0:a:0', ...(speed !== 1 ? ['-af', stickerAudioFilters({ speed }).join(',')] : [])] : ['-map', '0:v:0', '-map', '0:a:0?', '-c:v', 'libx264', '-vf', 'pad=ceil(iw/2)*2:ceil(ih/2)*2', '-pix_fmt', 'yuv420p']),
       '-c:a', 'aac', '-movflags', '+faststart', file
     ], { timeout: 120_000 });
     return await use({ ...media, path: file, mimetype: audio ? 'audio/mp4' : 'video/mp4' });

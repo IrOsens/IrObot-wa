@@ -123,7 +123,8 @@ const bulk = {
   unstar: bulkButton(UNSTAR_ICON, 'Lepas favorit', () => browser.setFavorites(chosen().filter((id) => browser.data().items[id].favorite), false, { ask: true })),
   pack: bulkButton(PACK_ADD_ICON, 'Tambah ke pack', () => browser.openStickerMenu(bulk.pack, chosen(), { bulk: true })),
   unpack: bulkButton(PACK_REMOVE_ICON, 'Keluarkan dari pack', () => browser.removeFromPack(browser.current().pack, chosen())),
-  remove: bulkButton(ICONS.trash, 'Hapus', () => browser.removeStickers(chosen()), ' danger')
+  remove: bulkButton(ICONS.trash, 'Hapus', () => browser.removeStickers(chosen()), ' danger'),
+  block: bulkButton(ICONS.block, 'Blokir', () => browser.blockStickers(chosen()), ' danger')
 };
 bulk.pack.setAttribute('aria-haspopup', 'dialog');
 const bulkButtons = el('div', 'bulk-buttons');

@@ -1,5 +1,6 @@
 import { UserInputError } from './errors.js';
 import { runToolBinaryOutput } from './tools.js';
+import { stickerAudioFilters } from './stickerEffects.js';
 
 // myinstants sound-effect lookup. We only ever read public pages and the public mp3 file, with a
 // plain browser User-Agent; nothing is written to disk by this module — the caller gets a Buffer
@@ -160,12 +161,13 @@ export async function fetchSfxBuffer(url, { fetchImpl = politeFetch, maxBytes = 
 // Transcode the downloaded mp3 to Ogg/Opus entirely in memory (pipe in, pipe out — no temp file),
 // which is WhatsApp's native voice codec and plays inline. Returns the original mp3 bytes if ffmpeg
 // is missing or the conversion yields nothing, so the feature still works without ffmpeg.
-export async function mp3ToOpus(mp3Buffer, ffmpegPath, { run = runToolBinaryOutput } = {}) {
+export async function mp3ToOpus(mp3Buffer, ffmpegPath, { run = runToolBinaryOutput, speed = 1 } = {}) {
+  if (speed !== 1 && !ffmpegPath) throw new UserInputError('FFmpeg diperlukan untuk mengubah kecepatan.');
   if (!ffmpegPath || !mp3Buffer?.length) return { buffer: mp3Buffer, mimetype: 'audio/mpeg', ext: 'mp3' };
   try {
     const { stdout } = await run(ffmpegPath, [
       '-hide_banner', '-loglevel', 'error', '-i', 'pipe:0',
-      '-vn', '-c:a', 'libopus', '-b:a', '96k', '-application', 'audio', '-f', 'ogg', 'pipe:1'
+      '-vn', ...(speed !== 1 ? ['-af', stickerAudioFilters({ speed }).join(',')] : []), '-c:a', 'libopus', '-b:a', '96k', '-application', 'audio', '-f', 'ogg', 'pipe:1'
     ], mp3Buffer);
     if (stdout?.length) return { buffer: stdout, mimetype: 'audio/ogg; codecs=opus', ext: 'opus' };
   } catch {

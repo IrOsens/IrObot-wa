@@ -90,6 +90,17 @@ test('sticker effect flags leave URL, metadata and quality intact', () => {
   }
 });
 
+test('-speed accepts 0.25-4 and -slow 1-4 for audio commands too', async () => {
+  const { audioSpeedFactor } = await import('../src/stickerEffects.js');
+  assert.equal(audioSpeedFactor({}), 1);
+  assert.equal(audioSpeedFactor({ speed: '0.5' }), 0.5);
+  assert.equal(audioSpeedFactor({ speed: '2' }), 2);
+  assert.equal(audioSpeedFactor({ slow: '2' }), 0.5);
+  for (const flags of [{ speed: '0.1' }, { speed: '5' }, { slow: '0.5' }, { speed: '2', slow: '2' }, { speed: 'x' }]) {
+    assert.throws(() => audioSpeedFactor(flags));
+  }
+});
+
 test('fx levels scale the effect and normalise level 1 to the plain name', () => {
   // Level 1 (plain name or explicit "1") keeps the old token, higher levels keep their number.
   assert.equal(parseStickerEffects('fx=chipmunk').settings.effect, 'chipmunk');

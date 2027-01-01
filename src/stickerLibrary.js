@@ -4,7 +4,7 @@
 //
 // The same picture is stored once, however often and under whatever author/title it arrives: a
 // sticker is recognized by its fingerprint (picture data without the metadata, plus its sound).
-// Receiving it again leaves it where it is; only sending it from the Web UI moves it up. Files are encrypted with the Important vault,
+// Receiving it again, or sending it from the Web UI, leaves it where it is. A blocked sticker's fingerprint is remembered and it is never stored again. Files are encrypted with the Important vault,
 // like the rest of the archive.
 import { createHash, randomBytes } from 'node:crypto';
 import { EventEmitter } from 'node:events';
@@ -50,7 +50,7 @@ export function stickerFingerprint(buffer, audio = null) {
 }
 
 const accountKey = (account) => String(account);
-const emptyData = () => ({ accounts: {}, favorites: [], packs: [], tags: {}, prints: {} });
+const emptyData = () => ({ accounts: {}, favorites: [], packs: [], tags: {}, prints: {}, blocked: [] });
 const exists = (file) => fs.access(file).then(() => true, () => false);
 
 export class StickerLibrary extends EventEmitter {
@@ -221,12 +221,13 @@ export class StickerLibrary extends EventEmitter {
 
   // A received sticker, put at the top of that account's list. One that is already in the library
   // (any account, any author/title) is not stored again and keeps its position: in the account's
-  // list if it is there, and in "all" always. Resolves to null when it was not kept.
+  // list if it is there, and in "all" always. Resolves to null when it was not kept (disk full, blocked).
   add(account, buffer, { animated = false, audio = null, audioSeconds = null, from = '', at = Date.now() } = {}) {
     if (!buffer?.length) return Promise.resolve(null);
     return this.serial(async (data) => {
       const tagged = await this.applyTag(buffer);
       const print = stickerFingerprint(tagged.buffer, audio);
+      if (data.blocked.includes(print)) return null;
       let id = this.byPrint.get(print);
       if (!id) {
         id = stickerId(buffer);
@@ -272,23 +273,44 @@ export class StickerLibrary extends EventEmitter {
     });
   }
 
-  // Sent from the Web UI: back to the top of that account's list (or, when it is not there, of every
-  // account that has it) and of favorites. Packs keep their own order.
-  use(account, id) {
+  // Blocked: deleted everywhere, and its fingerprint remembered so the same picture (whatever its
+  // author/title) is never stored again. Resolves to how many stickers were deleted.
+  block(ids) {
     return this.serial(async (data) => {
-      const at = Date.now();
-      const has = (items) => items?.some((item) => item.id === id);
-      const bump = (items) => [{ ...items.find((item) => item.id === id), at }, ...items.filter((item) => item.id !== id)];
-      const key = accountKey(account);
-      const keys = has(data.accounts[key]) ? [key] : Object.keys(data.accounts).filter((item) => has(data.accounts[item]));
-      const packs = data.packs.filter((pack) => has(pack.items));
-      if (!keys.length && !packs.length && !has(data.favorites)) return false;
-      for (const item of keys) data.accounts[item] = bump(data.accounts[item]);
-      if (has(data.favorites)) data.favorites = bump(data.favorites);
-      for (const pack of packs) pack.items = pack.items.map((item) => (item.id === id ? { ...item, at } : item));
-      await this.save(data);
-      this.emit('change', { account: key });
-      return true;
+      const blocked = new Set(data.blocked);
+      for (const id of ids) if (data.prints[id]) blocked.add(data.prints[id]);
+      data.blocked = [...blocked];
+      const wanted = new Set(ids);
+      const gone = new Set();
+      const without = (items = []) => items.filter((item) => {
+        if (!wanted.has(item.id)) return true;
+        gone.add(item.id);
+        return false;
+      });
+      for (const key of Object.keys(data.accounts)) data.accounts[key] = without(data.accounts[key]);
+      data.favorites = without(data.favorites);
+      for (const pack of data.packs) pack.items = without(pack.items);
+      await this.saveAndClean(data, [...wanted], 'all');
+      return gone.size;
+    });
+  }
+
+  // Blocks a sticker by its bytes (one seen in a chat, maybe never collected): the fingerprint is
+  // remembered, and the copy in the library, if any, is deleted everywhere. Resolves to how many were deleted.
+  blockMedia(buffer, audio = null) {
+    if (!buffer?.length) return Promise.resolve(0);
+    return this.serial(async (data) => {
+      const tagged = await this.applyTag(buffer);
+      const prints = new Set([stickerFingerprint(buffer, audio), stickerFingerprint(tagged.buffer, audio)]);
+      data.blocked = [...new Set([...data.blocked, ...prints])];
+      const ids = Object.keys(data.prints).filter((id) => prints.has(data.prints[id]));
+      const wanted = new Set(ids);
+      const without = (items = []) => items.filter((item) => !wanted.has(item.id));
+      for (const key of Object.keys(data.accounts)) data.accounts[key] = without(data.accounts[key]);
+      data.favorites = without(data.favorites);
+      for (const pack of data.packs) pack.items = without(pack.items);
+      await this.saveAndClean(data, ids, 'all');
+      return ids.length;
     });
   }
 

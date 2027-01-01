@@ -73,7 +73,7 @@ import {
   saveBufferToTemp
 } from './media.js';
 import { animatedStickerSeconds, applyStickerMetadata, crushStickerBuffer, detectBlackBars, isAnimatedMedia, makeSmemeSticker, makeSticker, parseSmemeArgs, parseStickerCommand, parseQualityValue, reverseSticker, stickerToAudioVideo, stickerToDownload } from './sticker.js';
-import { stickerEffectSettings, probeStickerStream, STICKER_DURATION_SECONDS } from './stickerEffects.js';
+import { audioSpeedFactor, stickerEffectSettings, probeStickerStream, STICKER_DURATION_SECONDS } from './stickerEffects.js';
 import { searchSfx, fetchSfxBuffer, mp3ToOpus, nextSfxIndex } from './sfx.js';
 import { lyricStart, songGuesses, splitLyricQuery } from './lyrics.js';
 import { fetchMusic, parseMusicQuality, searchMusic } from './music.js';
@@ -397,7 +397,7 @@ const HELP_DETAILS = {
     'Progres terlihat dari reaction di pesan command: 🤔 menunggu, 1️⃣–🔟 berjalan, ✅ selesai, ❌ gagal.',
     'Pakai ,s <link> untuk media langsung atau sosmed. Postingan carousel Instagram mengirim satu stiker per item, hingga 10.',
     'Efek audio: -fx chipmunk, -fx deep, -fx earrape, atau -fx off. Level 2–5 membuat efek lebih kuat, misalnya -fx deep4. Contoh: ,s -audio -fx chipmunk -q 80.',
-    '-speed 2 mempercepat animasi dan audionya, -slow 2 memperlambat. Faktor 1–4.',
+    '-speed 2 mempercepat animasi dan audionya, -speed 0.5 atau -slow 2 memperlambat. -speed 0.25–4, -slow 1–4.',
     'Potong media dengan -start 1:05 dan/atau -end 1:12. Keduanya posisi pada sumber.',
     'Stiker beraudio otomatis berhenti pas di frame terakhir animasinya (audio disinkronkan).',
     'Link media arsip Important tersedia untuk owner di chat sendiri dan admin bot lewat DM.'
@@ -408,6 +408,7 @@ const HELP_DETAILS = {
     'Kirim kata kunci yang sama lagi untuk hasil berikutnya (ke-2, ke-3, dst). Ganti kata kunci = mulai lagi dari hasil teratas.',
     'File tidak disimpan di server — hanya diteruskan sekali.',
     'Pakai SFX sebagai audio stiker: ,s -sb <kata kunci> (reply gambar/video/stiker). Pada ,stimpa: tambahkan -sb <kata kunci>.',
+    'Ubah tempo: ,sb <kata kunci> -speed 2 atau -slow 2 (-speed 0.25–4, -slow 1–4).',
     'Contoh: ,sb tung tung sahur'
   ],
   m: [
@@ -417,6 +418,7 @@ const HELP_DETAILS = {
     'Potong lagunya: ,m <judul> | <lirik> mulai dari baris lirik itu sampai lagu selesai (lirik bertimestamp dari lrclib.net; salah ketik sedikit tidak apa-apa). Atau pakai -start 1:05 dan/atau -end 2:10 seperti ,dl. -end juga bisa dipakai bersama | lirik.',
     'Pakai lagu sebagai audio stiker: ,s -m <judul lagu> (reply gambar/video/stiker).',
     'Kualitas otomatis: lagu ≤4 menit 192 kbps, ≤8 menit 128 kbps, lebih panjang 96 kbps. Atur sendiri dengan -q <kbps> (48–320), contoh ,m -q 320 evaluasi hindia.',
+    'Ubah tempo lagu dengan -speed 2 / -speed 0.5 atau -slow 2, bisa digabung -q, -start, -end.',
     'File tidak disimpan di server — hanya diteruskan sekali.',
     'Contoh: ,m hindia evaluasi · ,m hindia evaluasi | biarlah mengering sendiri · ,m hindia evaluasi -start 1:05'
   ],
@@ -434,7 +436,7 @@ const HELP_DETAILS = {
     'Pakai -q 1-99 saat membuka sesi untuk mengatur kualitas gambar dan audio.',
     'Selesaikan dengan ,end atau reaksi ✅/👍/❤️. Batalkan dengan ,cancel.'
   ],
-  dl: ['Format: ,dl <link> [-mp3] [-start 1:05] [-end 1:12]', 'Pakai -mp3 untuk audio saja.', 'Potong dari lirik: ,dl <link> | <lirik> mulai dari baris lirik itu sampai selesai (atau sampai -end). Hanya untuk video/audio lagu yang liriknya ada di lrclib.net dan durasinya cocok dengan versi rilisnya.', 'Alias: ,yt, ,ig, ,tt. Bisa juga reply pesan yang berisi link.', 'Video maks 720p dan 64 MB. Carousel IG/TikTok foto dikirim semua (maks 10). File langsung dihapus dari server setelah terkirim.'],
+  dl: ['Format: ,dl <link> [-mp3] [-start 1:05] [-end 1:12]', 'Pakai -mp3 untuk audio saja. Ubah tempo audio dengan -speed 0.25–4 atau -slow 1–4 (hanya dengan -mp3), bisa digabung -start/-end.', 'Potong dari lirik: ,dl <link> | <lirik> mulai dari baris lirik itu sampai selesai (atau sampai -end). Hanya untuk video/audio lagu yang liriknya ada di lrclib.net dan durasinya cocok dengan versi rilisnya.', 'Alias: ,yt, ,ig, ,tt. Bisa juga reply pesan yang berisi link.', 'Video maks 720p dan 64 MB. Carousel IG/TikTok foto dikirim semua (maks 10). File langsung dihapus dari server setelah terkirim.'],
   toimg: ['Format: ,toimg', 'Reply/kirim dokumen PDF, lalu bot mengirim tiap halaman sebagai gambar.'],
   note: ['Format: ,note list', 'Format: ,note add <judul> <teks>', 'Format: ,note get <id|judul>', 'Format: ,note del <id|judul>', 'Format: ,note rename <id|judul> <judul-baru>', 'Legacy: ,note <judul> <teks> dan ,note change tetap didukung.'],
   link: ['Format: ,link list', 'Format: ,link add <nama> <https://link>', 'Format: ,link get <id|nama>', 'Format: ,link del <id|nama>', 'Format: ,link rename <id|nama> <nama-baru>', 'Legacy: ,link <nama> <url> dan ,link change tetap didukung.'],
@@ -2091,7 +2093,9 @@ async function handleTopdf(message, command, actorJid) {
 // it. The file only lives in memory (a Buffer) and is never written to disk.
 async function handleSfx(message, command) {
   const jid = message.key.remoteJid;
-  const keyword = String(command.rawArgs || '').trim();
+  const { flags, rest } = readCommandFlags(command.rawArgs, { values: ['speed', 'slow'] });
+  const speed = audioSpeedFactor(flags);
+  const keyword = rest.trim();
   if (!keyword) throw new UserInputError(`Kasih kata kunci: ${cmd(`${COMMAND_PREFIX}sb <teks>`)}.`);
   // No progress/confirmation message: progress is the reaction on the command and the audio
   // reply itself is the result. Only errors get a message.
@@ -2102,7 +2106,7 @@ async function handleSfx(message, command) {
   const mp3 = await fetchSfxBuffer(url);
   progress.update(60);
   // Send as Ogg/Opus (WhatsApp voice codec), converted in memory with no file on the server.
-  const { buffer, mimetype, ext } = await mp3ToOpus(mp3, state.tools?.ffmpeg);
+  const { buffer, mimetype, ext } = await mp3ToOpus(mp3, state.tools?.ffmpeg, { speed });
   progress.update(90);
   await sendBotMessage(jid, {
     audio: buffer, mimetype, ptt: false, fileName: `${(title || keyword).slice(0, 80)}.${ext}`
@@ -2124,7 +2128,8 @@ function musicCut(flags, lyric) {
 
 async function handleMusic(message, command) {
   const jid = message.key.remoteJid;
-  const { flags, rest } = readCommandFlags(command.rawArgs, { values: ['q', 'start', 'end'] });
+  const { flags, rest } = readCommandFlags(command.rawArgs, { values: ['q', 'start', 'end', 'speed', 'slow'] });
+  const speed = audioSpeedFactor(flags);
   const { text: query, lyric } = splitLyricQuery(rest);
   if (!query) throw new UserInputError(`Kasih judul lagu: ${cmd(`${COMMAND_PREFIX}m <judul lagu>`)}.`);
   const quality = parseMusicQuality(flags.q);
@@ -2133,7 +2138,7 @@ async function handleMusic(message, command) {
   state.sock?.sendPresenceUpdate?.('recording', jid).catch(() => {});
   try {
     const progress = currentProgress();
-    const song = await fetchMusic(state.tools, query, { index, quality, cut, onProgress: (percent) => progress.update(percent) });
+    const song = await fetchMusic(state.tools, query, { index, quality, cut, speed, onProgress: (percent) => progress.update(percent) });
     progress.update(90);
     await sendBotMessage(jid, { audio: song.buffer, mimetype: 'audio/mpeg', ptt: false, fileName: song.fileName }, { quoted: message });
   } finally {
@@ -2160,7 +2165,7 @@ async function handleSocialDownload(message, command) {
   const jid = message.key.remoteJid;
   const quoted = extractQuotedMessage(message);
   const { flags, rest } = readCommandFlags(command.rawArgs, {
-    values: ['start', 'end'], switches: ['mp3'], aliases: { mp3: 'mp3', audio: 'mp3', '-audio': 'mp3', '-a': 'mp3' }, strict: true
+    values: ['start', 'end', 'speed', 'slow'], switches: ['mp3'], aliases: { mp3: 'mp3', audio: 'mp3', '-audio': 'mp3', '-a': 'mp3' }, strict: true
   });
   const { text, lyric } = splitLyricQuery(rest);
   if (lyric && flags.start !== undefined) throw new UserInputError('Pilih salah satu: | lirik atau -start, jangan keduanya.');
@@ -2168,6 +2173,8 @@ async function handleSocialDownload(message, command) {
   const url = firstUrl(text) || firstUrl(quoted ? getMessageText(quoted) : '');
   if (!url) throw new UserInputError(`Kirim link-nya: ${cmd(`${COMMAND_PREFIX}${command.name} <link>`)} atau ${cmd(`${COMMAND_PREFIX}${command.name} -mp3 <link>`)} untuk audio saja. Bisa juga reply pesan yang berisi link.`);
   const audioOnly = Boolean(flags.mp3);
+  const speed = audioSpeedFactor(flags);
+  if (speed !== 1 && !audioOnly) throw new UserInputError(`-speed/-slow hanya untuk audio. Tambahkan -mp3: ${cmd(`${COMMAND_PREFIX}${command.name} -mp3 -speed 2 <link>`)}.`);
   const progress = currentProgress();
   progress.update(10);
   await withSocialDownload(state.tools, url, { audioOnly }, async ({ title, uploader, track, artist, files }) => {
@@ -2179,17 +2186,17 @@ async function handleSocialDownload(message, command) {
     const errors = [];
     for (const [position, file] of files.entries()) {
       progress.update(50 + Math.floor((position / files.length) * 40));
-      if (range && file.kind === 'image') { skipped++; continue; }
+      if ((range || speed !== 1) && file.kind === 'image') { skipped++; continue; }
       const text = sent === 0 ? caption : '';
       try {
         await withTrimmedMedia(state.tools, file, range, async (output) => {
-          if (range && (await fs.stat(output.path)).size > SOCIAL_DOWNLOAD_MAX_BYTES) {
+          if ((range || speed !== 1) && (await fs.stat(output.path)).size > SOCIAL_DOWNLOAD_MAX_BYTES) {
             throw new UserInputError('Hasil potong terlalu besar untuk dikirim (maks 64 MB).');
           }
           if (output.kind === 'video') await sendBotMessage(jid, { video: { url: output.path }, mimetype: 'video/mp4', caption: text });
           else if (output.kind === 'image') await sendBotMessage(jid, { image: { url: output.path }, caption: text });
           else await sendBotMessage(jid, { audio: { url: output.path }, mimetype: output.mimetype === 'audio/mpeg' ? 'audio/mpeg' : 'audio/mp4' });
-        });
+        }, { speed });
         sent++;
       } catch (error) {
         if (!(error instanceof UserInputError) || files.length === 1) throw error;
@@ -4958,6 +4965,8 @@ async function setupImportant() {
       readPicture: (id) => stickers.readPicture(id),
       setFavorites: (ids, on) => stickers.setFavorites(ids, on),
       remove: (account, ids) => stickers.remove(account, ids),
+      block: (ids) => stickers.block(ids),
+      blockMedia: (buffer, audio) => stickers.blockMedia(buffer, audio),
       createPack: (name, ids) => stickers.createPack(name, ids),
       renamePack: (id, name) => stickers.renamePack(id, name),
       removePack: (id) => stickers.removePack(id),
@@ -5470,7 +5479,6 @@ async function sendStickerFromWeb(workerId, chatJid, { sticker = '', from = null
     if (webDeleteForMeEnabled(workerId)) await inAccount(() => deleteSentForMe(workerId, jid, result));
     return result;
   });
-  await library.use(from ?? workerId, item.id).catch(() => {});
   return { ok: true, sent: sent?.key?.id ? [sent.key.id] : [] };
 }
 

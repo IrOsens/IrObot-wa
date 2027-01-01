@@ -849,7 +849,27 @@ function stickerMenu(media) {
     link.append(icon(ICONS.download), el('span', '', `Download ${format}`));
     // Closed a moment later: a link that is no longer on the page does not start its download.
     link.addEventListener('click', () => { toast('Menyiapkan unduhan…'); setTimeout(close); });
-    return link;
+    const block = button(null, 'menu-item danger', async () => {
+      close();
+      const ok = await confirmDialog({
+        title: 'Blokir stiker ini?',
+        text: 'Terhapus permanen dari semua akun, Favorit, dan sticker pack. Stiker yang sama tidak akan masuk ke daftar lagi. Pesan di chat tidak berubah.',
+        action: 'Blokir',
+        danger: true
+      });
+      if (!ok) return;
+      try {
+        await api(`/api/w/${state.workerId}/sticker/${media.id}/block`, { method: 'POST', body: JSON.stringify({ audio: media.audioId || undefined }) });
+        toast('Stiker diblokir.');
+        if (!$('sticker-panel').hidden) stickerPanel.changed();
+      } catch (failure) {
+        if (!failure.unauth) toast(failure.message);
+      }
+    });
+    block.append(icon(ICONS.block), el('span', '', 'Blokir stiker'));
+    const box = el('div');
+    box.append(link, block);
+    return box;
   }, { label: 'Opsi stiker' }));
   return more;
 }

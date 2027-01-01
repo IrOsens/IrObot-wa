@@ -233,7 +233,7 @@ test('a worker tab sends as that worker: plain text for real, a command with onl
   });
 });
 
-test('a library sticker is sent from the tab account, quoting when asked, and moves back to the top', async () => {
+test('a library sticker is sent from the tab account, quoting when asked, and keeps its place in the list', async () => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'web-stickers-'));
   const vault = await new ImportantVault(path.join(dir, 'secret.json')).load();
   const library = new StickerLibrary(path.join(dir, 'stickers'), vault, { limit: 3 });
@@ -249,12 +249,11 @@ test('a library sticker is sent from the tab account, quoting when asked, and mo
     assert.equal(sent.length, 1);
     assert.equal(Buffer.compare(sent[0].content.sticker, webp), 0);
     assert.equal(sent[0].options.quoted.key.id, 'T1');
-    assert.equal((await library.list()).accounts.me[0].id, entry.id, 'used sticker is back on top');
-    // From the All, Favorites or a pack tab (no account): it moves up wherever it is.
-    await library.add(5, webp);
-    await library.add(5, Buffer.from('newer'));
+    const newest = (await library.list()).accounts.me[0].id;
+    assert.notEqual(newest, entry.id, 'sending does not move the sticker');
+    // From the All, Favorites or a pack tab (no account): the order stays there too.
     await sendStickerFromWeb('me', jid, { sticker: entry.id, from: null });
-    assert.equal((await library.view()).all[0], entry.id);
+    assert.equal((await library.list()).accounts.me[0].id, newest);
     await assert.rejects(sendStickerFromWeb('me', jid, { sticker: 'f'.repeat(32) }), /tidak ditemukan/);
   });
 });

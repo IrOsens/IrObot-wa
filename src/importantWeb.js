@@ -519,6 +519,7 @@ export class ImportantWeb {
         unfavorite: () => this.stickers.setFavorites(ids, false),
         'pack-add': () => this.stickers.addToPack(String(pack), ids),
         'pack-remove': () => this.stickers.removeFromPack(String(pack), ids),
+        block: () => this.stickers.block(ids),
         // account "all" = everywhere, favorites and packs included
         delete: () => {
           if (!/^(?:all|me|\d+)$/.test(String(account ?? ''))) throw new Error('Akun stiker tidak valid.');
@@ -1143,6 +1144,18 @@ export class ImportantWeb {
         'Content-Disposition': `attachment; filename="sticker-${sticker[1].slice(-8)}.${result.ext}"`
       });
       res.end(result.buffer);
+      return;
+    }
+    // Block a sticker seen in this chat: same list as the sticker tab's "Blokir".
+    const blockSticker = rest.match(/^sticker\/([A-Za-z0-9_-]+)\/block$/);
+    if (blockSticker && req.method === 'POST') {
+      if (!this.stickers?.blockMedia) { json(res, 501, { error: 'Blokir stiker tidak tersedia' }); return; }
+      const image = await this.store.readMedia(workerId, blockSticker[1]);
+      if (!image) { json(res, 404, { error: 'Stiker tidak ada' }); return; }
+      const body = await readJson(req).catch(() => ({})) || {};
+      const audioId = typeof body.audio === 'string' && /^[A-Za-z0-9_-]+$/.test(body.audio) ? body.audio : null;
+      const audio = audioId ? await this.store.readMedia(workerId, audioId) : null;
+      json(res, 200, { ok: true, count: await this.stickers.blockMedia(image, audio) });
       return;
     }
     const avatar = rest.match(/^avatar\/([a-f0-9]{40})$/);
